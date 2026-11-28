@@ -1,7 +1,7 @@
 # Agradecimientos a patrocinadores (tools_web/patrocinadores.py): una vez al día lee los patrocinios públicos y activos de
 # GitHub Sponsors y pone los nombres en la web (10 USD al mes o más) y en los README (25 USD o más). Si cambió algo, lo
-# guarda en main y vuelve a publicar la web. Necesita el secreto SPONSORS_TOKEN (token clásico con permiso read:user);
-# sin él no hace nada.
+# guarda en main y vuelve a publicar la web. Necesita el secreto SPONSORS_TOKEN (token clásico con permiso read:user;
+# con read:org también nombra a las organizaciones patrocinadoras); sin él no hace nada.
 name: Agradecer a los patrocinadores
 
 on:

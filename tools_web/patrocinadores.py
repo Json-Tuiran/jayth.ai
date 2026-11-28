@@ -9,7 +9,8 @@ Lo ejecuta .github/workflows/patrocinadores.yml una vez al día. Lee los patroci
 
 Escribe solo entre las marcas <!-- patrocinadores:… --> de cada archivo. Sin cambios no toca nada.
 
-Uso:  SPONSORS_TOKEN=… python tools_web/patrocinadores.py            (token clásico con permiso read:user)
+Uso:  SPONSORS_TOKEN=… python tools_web/patrocinadores.py            (token clásico con permiso read:user; con
+                                                                       read:org también nombra a las organizaciones)
       python tools_web/patrocinadores.py --prueba datos.json          (sin red: lista de prueba)
 """
 import os, re, sys, json, html, argparse, urllib.request
@@ -27,23 +28,35 @@ query($login: String!, $cursor: String) {
         privacyLevel
         tier { monthlyPriceInDollars isOneTime }
         sponsorEntity {
-          ... on User { login name url }
-          ... on Organization { login name url }
+          ... on User { login name url }%s
         }
       }
     }
   }
 }"""
+# los datos de una organización patrocinadora piden además el permiso read:org en el token
+ORGANIZACION = "\n          ... on Organization { login name url }"
 
 
-def leer(token):
-    """Patrocinios públicos y activos: [{"login", "nombre", "url", "usd"}] (usd: lo que aporta al mes)."""
+def _sin_permiso(errores):
+    return bool(errores) and all(e.get("type") == "INSUFFICIENT_SCOPES" for e in errores)
+
+
+def leer(token, organizaciones=True):
+    """Patrocinios públicos y activos: [{"login", "nombre", "url", "usd"}] (usd: lo que aporta al mes).
+
+    Si el token solo tiene read:user, se repite la consulta sin las organizaciones (sus nombres no se pueden leer)."""
     out, cursor = [], None
+    consulta = CONSULTA % (ORGANIZACION if organizaciones else "")
     while True:
-        body = json.dumps({"query": CONSULTA, "variables": {"login": CUENTA, "cursor": cursor}}).encode()
+        body = json.dumps({"query": consulta, "variables": {"login": CUENTA, "cursor": cursor}}).encode()
         req = urllib.request.Request("https://api.github.com/graphql", data=body,
                                      headers={"Authorization": "bearer " + token, "User-Agent": "jayth-patrocinadores"})
         d = json.load(urllib.request.urlopen(req, timeout=30))
+        if d.get("errors") and organizaciones and _sin_permiso(d["errors"]):
+            print("Aviso: el token no tiene el permiso read:org, así que las organizaciones patrocinadoras no se "
+                  "pueden nombrar. Se listan solo las personas.")
+            return leer(token, organizaciones=False)
         if d.get("errors"):
             raise SystemExit("GitHub respondió con errores: %s" % d["errors"])
         s = d["data"]["user"]["sponsorshipsAsMaintainer"]
