@@ -1,5 +1,6 @@
 // Jayth · web del proyecto. Sin bibliotecas ni servicios de terceros: elige la descarga para el sistema del visitante,
-// da movimiento a la portada y muestra la última versión publicada (API pública de GitHub). No guarda nada.
+// da movimiento a la portada y muestra en directo la última versión, las estrellas y las descargas (API pública de
+// GitHub, sin claves). No guarda nada.
 (function () {
   var doc = document.documentElement;
   doc.classList.add("js");
@@ -67,13 +68,45 @@
   });
   if (MAIN[os]) $$("[data-direct]").forEach(function (a) { a.href = REL + MAIN[os]; });
 
-  // ---- última versión
+  // ---- cifras en directo de GitHub: estrellas, descargas de los instaladores, versiones y la última publicada.
+  // Si la API no responde (p. ej., límite de 60 consultas por hora), se quedan las cifras escritas en la página.
+  var API = "https://api.github.com/repos/Json-Tuiran/jayth.ai";
   var ver = document.querySelector("[data-version]");
-  if (ver && window.fetch) {
-    fetch("https://api.github.com/repos/Json-Tuiran/jayth.ai/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (j) { if (j && j.tag_name) ver.textContent = T.ver + j.tag_name.replace(/^v/, ""); })
-      .catch(function () {});
+  var INSTALADOR = /^Jayth-.*(Setup.*\.exe|portable\.zip|\.dmg|\.AppImage|\.tar\.gz|\.msix)$/;  // sin parches ni manifiestos
+  function num(n) { try { return n.toLocaleString(es ? "es" : "en"); } catch (e) { return String(n); } }
+  function pon(clave, valor) { $$("[data-gh='" + clave + "']").forEach(function (el) { el.textContent = valor; }); }
+  function pedir(url) {
+    return fetch(url, { headers: { Accept: "application/vnd.github+json" } }).then(function (r) { return r.ok ? r.json() : null; });
+  }
+  function versiones(pag, todas) {                    // todas las páginas de versiones (100 por página)
+    return pedir(API + "/releases?per_page=100&page=" + pag).then(function (rs) {
+      if (!rs) return todas.length ? todas : null;
+      todas = todas.concat(rs);
+      return rs.length === 100 && pag < 10 ? versiones(pag + 1, todas) : todas;
+    });
+  }
+  if (window.fetch && (ver || document.querySelector("[data-gh]"))) {
+    pedir(API).then(function (j) {
+      if (!j || typeof j.stargazers_count !== "number") return;
+      pon("stars", num(j.stargazers_count));
+      $$("[data-gh-show]").forEach(function (el) { el.hidden = false; });
+    }).catch(function () {});
+    versiones(1, []).then(function (rs) {
+      if (!rs || !rs.length) return;
+      var total = 0, ultima = null;
+      rs.forEach(function (r) {
+        if (!ultima && !r.prerelease && !r.draft) ultima = r.tag_name;
+        (r.assets || []).forEach(function (a) {
+          if (INSTALADOR.test(a.name) && a.name.indexOf("parche") < 0) total += a.download_count || 0;
+        });
+      });
+      pon("downloads", num(total));
+      pon("releases", num(rs.length));
+      if (ultima) {
+        pon("version", ultima.replace(/^v/, ""));
+        if (ver) ver.textContent = T.ver + ultima.replace(/^v/, "");
+      }
+    }).catch(function () {});
   }
 
   // ---- el vídeo: quien pide menos movimiento lo ve parado, con sus controles
