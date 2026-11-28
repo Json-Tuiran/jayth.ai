@@ -1,10 +1,10 @@
 # Política de firma del código (Code signing policy)
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+**Estado actual:** los paquetes de Jayth todavía **no están firmados** con un certificado de código. Cada versión
+publica `SHA256SUMS.txt` con la huella SHA-256 de cada archivo para comprobar las descargas (ver
+[SECURITY.md](SECURITY.md)). Cuando se active la firma, se aplicará esta política.
 
-(Firma de código gratuita proporcionada por SignPath.io, certificado de SignPath Foundation.)
-
-## Qué se firma
+## Qué se firmará
 
 - Los instaladores y paquetes de Windows de cada versión publicada en
   [Releases](https://github.com/Json-Tuiran/jayth.ai/releases): el instalador `Jayth-Setup-<versión>-x64.exe` y el
@@ -20,7 +20,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io/), certifi
 | Autor, colaboradores con permiso de escritura y revisores | [Json-Tuiran](https://github.com/Json-Tuiran) (Ing. Jeison Tuiran) |
 | Aprobación de cada firma | [Json-Tuiran](https://github.com/Json-Tuiran) (Ing. Jeison Tuiran) |
 
-Todas las personas del equipo usan autenticación en dos pasos en GitHub y en SignPath.
+Todas las personas del equipo usan autenticación en dos pasos en GitHub y en el servicio de firma.
 
 ## Privacidad
 
@@ -44,16 +44,16 @@ producen a petición o con la aprobación del usuario o de la persona que lo ins
 
 ## English summary
 
-**Code signing policy.** Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by
-[SignPath Foundation](https://signpath.org/).
+**Code signing policy.** Current status: Jayth packages are **not signed** with a code signing certificate yet. Every
+release ships `SHA256SUMS.txt` to verify downloads. Once signing is enabled, this policy applies.
 
-- **What is signed:** the Windows installer (`Jayth-Setup-<version>-x64.exe`) and `Jayth.exe` inside the portable package
+- **What will be signed:** the Windows installer (`Jayth-Setup-<version>-x64.exe`) and `Jayth.exe` inside the portable package
   of each release published on [GitHub Releases](https://github.com/Json-Tuiran/jayth.ai/releases). Binaries are built
   only by GitHub Actions from the source code in this repository
   ([`.github/workflows/release.yml`](.github/workflows/release.yml)); nothing is built or signed manually.
 - **Team roles:** committers and reviewers: [Json-Tuiran](https://github.com/Json-Tuiran) (Ing. Jeison Tuiran).
   Approvers: [Json-Tuiran](https://github.com/Json-Tuiran) (Ing. Jeison Tuiran). Every signing request is approved
-  manually. All team members use multi-factor authentication on GitHub and SignPath.
+  manually. All team members use multi-factor authentication on GitHub and on the signing service.
 - **License:** [GNU GPL-3.0](LICENSE) for all components; no commercial dual-licensing.
 
 **Privacy policy.** Jayth runs on the user's computer and collects no telemetry or usage data. On its own it only checks

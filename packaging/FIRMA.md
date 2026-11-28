@@ -3,6 +3,10 @@
 Mientras no se configure, los paquetes salen **sin firmar** y Windows muestra «Editor desconocido». La compilación ya
 está preparada: en cuanto existan las claves de abajo, cada versión se firma sola (tras tu aprobación en SignPath).
 
+> **Estado (28-11-2026):** SignPath Foundation rechazó la primera solicitud por falta de visibilidad pública (estrellas,
+> forks, artículos, menciones). Se puede volver a pedir cuando Jayth sea más conocido, o usar su plan de pago. Mientras
+> tanto, los paquetes siguen saliendo sin firmar.
+
 ## 1. Solicitarlo (lo haces tú, una vez)
 
 1. Activa la **verificación en dos pasos** en tu cuenta de GitHub (SignPath la exige a todo el equipo).

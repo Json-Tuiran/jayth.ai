@@ -113,7 +113,7 @@ Not sure whether your Mac is Apple Silicon or Intel? Apple menu → *About This 
 On first launch, a **setup wizard** detects your hardware, downloads the engine and the model (resumable, verified with
 SHA-256) and configures everything.
 
-> The packages are not signed yet (free signing by SignPath Foundation is in progress). **Windows:** if «Windows protected
+> The packages are not signed with a code signing certificate yet. **Windows:** if «Windows protected
 > your PC» appears, click *More info → Run anyway*. **macOS:** the first time, right-click Jayth → *Open* (or *System
 > Settings → Privacy & Security → Open Anyway*).
 >
@@ -278,7 +278,6 @@ Contributions to the repository are accepted under the same GPL-3.0 license and 
 [Contributor License Agreement](CLA.md#jayth-contributor-license-agreement-cla). How to contribute:
 [CONTRIBUTING.md](CONTRIBUTING.md#contributing-to-jayth).
 
-**[Code signing policy](CODE_SIGNING_POLICY.md#english-summary):** free code signing provided by
-[SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). Windows packages
-will be signed with SignPath, after manual approval by the author, once signing is enabled; until then they are
-published unsigned.
+**[Code signing policy](CODE_SIGNING_POLICY.md#english-summary):** packages are still published unsigned; every release
+ships `SHA256SUMS.txt` to verify downloads. Once signing is enabled, only what GitHub Actions builds will be signed,
+and the author will approve each release manually.

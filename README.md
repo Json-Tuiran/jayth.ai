@@ -113,7 +113,7 @@ No hace falta instalar Python ni nada más.
 En el primer arranque, un **asistente** detecta tu hardware, descarga el motor y el modelo (con reanudación y
 verificación SHA-256) y deja todo configurado.
 
-> Los paquetes aún no están firmados (la firma gratuita de SignPath Foundation está en trámite). **Windows:** si aparece
+> Los paquetes todavía no están firmados con un certificado de código. **Windows:** si aparece
 > «Windows protegió su PC», pulsa *Más información → Ejecutar de todas formas*. **macOS:** la primera vez, clic derecho
 > sobre Jayth → *Abrir* (o *Ajustes del Sistema → Privacidad y seguridad → Abrir igualmente*).
 >
@@ -300,10 +300,10 @@ Es software libre con la licencia **[GNU GPL-3.0](LICENSE)**:
 Las contribuciones al repositorio se aceptan bajo la misma licencia GPL-3.0 y con el
 [acuerdo de colaborador](CLA.md). Cómo contribuir: [CONTRIBUTING.md](CONTRIBUTING.md).
 
-**Firma del código — [Code signing policy](CODE_SIGNING_POLICY.md):** free code signing provided by
-[SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). Los paquetes de
-Windows se firmarán con SignPath, tras la aprobación manual del autor, en cuanto se active la firma; hasta entonces se
-publican sin firmar. Detalles, equipo y privacidad en la [política de firma](CODE_SIGNING_POLICY.md).
+**Firma del código — [política de firma](CODE_SIGNING_POLICY.md):** los paquetes todavía se publican sin firmar; cada
+versión incluye `SHA256SUMS.txt` para comprobar las descargas. Cuando se active la firma, solo se firmará lo que
+compile GitHub Actions y cada versión la aprobará a mano el autor. Detalles, equipo y privacidad en la
+[política de firma](CODE_SIGNING_POLICY.md).
 
 ## Estructura
 

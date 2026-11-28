@@ -60,7 +60,7 @@ python -m unittest discover -s tests -v
 
 ## Paquetes y firma
 
-Los instaladores aún **no están firmados** (la firma gratuita con SignPath Foundation está en trámite; ver
+Los instaladores todavía **no están firmados** con un certificado de código (ver
 [`CODE_SIGNING_POLICY.md`](CODE_SIGNING_POLICY.md)). Mientras tanto, cada versión publica **`SHA256SUMS.txt`** con la huella de
 cada archivo. Para comprobar una descarga:
 
@@ -88,7 +88,7 @@ lo antes posible y publicamos el arreglo en una versión nueva.
   typical injection phrases, Jayth warns you and, until the end of that reply, every action that changes something
   needs your approval. No detector is perfect, so the list above always asks; prefer *Ask* mode for unknown sites.
 - **Tests:** [`tests/test_seguridad.py`](tests/test_seguridad.py) runs on every build; a failure blocks the release.
-- **Unsigned packages:** signing via SignPath Foundation is in progress; each release ships `SHA256SUMS.txt` to verify
+- **Unsigned packages:** there is no code signing certificate yet; each release ships `SHA256SUMS.txt` to verify
   downloads.
 - **Report a vulnerability** privately through GitHub security advisories or the in-app "Report a bug" (it goes to a
   private repository; start the text with "Security:").
