@@ -52,7 +52,11 @@ Each link downloads the latest version for that system. All versions and their n
   own account (you sign in on their page; Jayth never sees your password and keeps the permission encrypted). Anything
   that changes something in your account —sending, publishing, spending credits— always asks you first.
 - **Any model:** download GGUF models from Hugging Face inside the app (it lists the quantizations and marks which ones
-  fit your machine), use a `.gguf` you already have, or connect to an OpenAI-compatible server (Ollama, LM Studio, another PC).
+  fit your machine), use a `.gguf` you already have, or connect to an OpenAI-compatible server (Ollama, LM Studio, vLLM,
+  SGLang, llama.cpp; on your network or over Tailscale). For huge models like Kimi K3, it splits one across several computers.
+- **Audio, video and voice:** the file viewer and the canvas play audio and video, and it reads its answers aloud with
+  natural voices that work offline (Kokoro: female and male, in English and Spanish) or with Microsoft Azure voices using
+  your key.
 - **Adapts to your hardware:** detects RAM, CPU and GPU; downloads the right official llama.cpp build (Metal on Apple
   Silicon Macs, CUDA for NVIDIA, Vulkan for AMD/Intel Arc, or CPU) and recommends a quantization.
 - **No cloud:** once the model is downloaded it works offline. Web tools are only used when there is a connection.
@@ -60,7 +64,8 @@ Each link downloads the latest version for that system. All versions and their n
   memory (hybrid models included), with nothing to calculate.
 - **Knows the app itself:** ask it where a setting is or how to do something in Jayth; it checks its built-in guide and
   your installation's details instead of guessing.
-- **Full control:** permission modes, Allow/Deny buttons for each action, a Stop button and a mouse failsafe. Your
+- **Full control:** permission modes, Allow/Deny buttons for each action (with “Always in this conversation” and “Always
+  allow”, so you don't answer the same thing over and over), a Stop button and a mouse failsafe. Your
   messages can be **edited and resent**, **retried**, **rewound to that point** (undoing the file changes or not) or opened
   as a **new conversation from there**.
 - **Two modes:** Chat for any task and **Jayth Code** for projects (file tree, editor with autosave, terminal and agent).
@@ -183,8 +188,12 @@ irm https://raw.githubusercontent.com/Json-Tuiran/jayth.ai/main/install.ps1 | ie
 | Chat | The agent says what it is doing; each action is a line with its icon that unfolds to show the exact command or change and its result |
 | Jayth browser (globe button) | Websites the agent uses in plain sight: search, click, fill in forms (you type passwords yourself) |
 
-**Permission modes:** sensitive actions (deleting, installing, `sudo`, touching the system or protected paths) **always**
-ask for confirmation, even in Automatic mode. To stop mouse control instantly, move the pointer to the top-left corner of the screen.
+**Permission modes:** sensitive actions (deleting, installing, closing programs, scripts that use the network, acting on
+your accounts) ask for confirmation, even in Automatic mode, until you answer “Always in this conversation” or “Always
+allow” (you can forget them in Settings › Agent and permissions). Serious ones — formatting, `sudo`, the registry, system folders, Jayth's
+private data, card numbers — are confirmed every time. If you leave Jayth working alone and nobody answers a permission
+request within 10 minutes (configurable), that action is skipped, the agent carries on and tells you at the end. To stop
+mouse control instantly, move the pointer to the top-left corner of the screen.
 
 ## Agent tools
 
@@ -237,10 +246,15 @@ card. More power means faster answers and more capable models, which are the one
 | **Minimum:** 4-core processor (2018 or newer), 8 GB of RAM (16 recommended), no graphics card, about 10 GB free | Small models, like Gemma 4 E4B (about 4 GB). It reads about 22 tokens/s and writes about 5 (measured, see [Measured speed](#measured-speed)). Fine for short, focused tasks; the first answer in each conversation can take a few minutes, and long tasks quite a bit more. |
 | **Recommended:** 16 GB of RAM or more and a graphics card with 8 GB (NVIDIA, AMD or Intel Arc), or an Apple-chip Mac with 16 GB | Medium models (around 8 to 14 billion parameters), more capable and several times faster. Integrated graphics usually don't help. |
 | **Ideal:** a graphics card with 16–24 GB, or an Apple-chip Mac with 32 GB or more | Big models (27–32 billion, like Qwen3.8 27B) with smooth answers. They also run without a GPU, but very slowly (under 1 token/s on the test laptop). |
+| **No limits:** workstations or servers with lots of RAM (256 GB to over 1 TB) and several GPUs, a Mac Studio with 192–512 GB, or several computers together | Huge models like Qwen3.5 397B, GLM-5, DeepSeek V4 or Kimi K3 (2.8 trillion parameters; from 466 GB at 1-bit). Jayth splits the model across your GPUs and RAM, can split it across several computers on your network (llama.cpp RPC) and takes advanced engine options: Settings › Performance › Big machines and multiple computers. |
 | **No powerful computer** | An API model (Claude, Gemini, OpenRouter): fast on any computer; you pay the service for what you use and your messages go through it. |
 
 On first launch, the setup assistant shows which models fit your computer and their approximate speed, and **Optimize
 for this computer** (Settings › Performance) measures yours and picks the fastest settings.
+
+Already running your own model server (llama.cpp, vLLM, SGLang, Ollama or LM Studio) on your network or over Tailscale?
+Connect it under **API models › Other OpenAI-compatible server**: Jayth treats it as your own server (no key required,
+and with whatever reasoning effort it supports).
 
 ## Security
 

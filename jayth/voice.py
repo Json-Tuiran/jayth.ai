@@ -244,11 +244,256 @@ def speakable(md):
     return re.sub(r"[ \t]+", " ", re.sub(r"\n{2,}", ". ", t)).replace("\n", " ").strip()
 
 
+def is_spanish(txt):
+    return len(re.findall(r"\b(el|la|los|las|que|de|y|en|es|para|con|una?|por|no|se)\b", txt.lower())) >= max(2, len(txt.split()) // 14)
+
+
+def chunks(txt, first=160, rest=420):
+    """Trozos por frases para leer de corrido: el primero corto (empieza a sonar enseguida) y el resto más largos."""
+    parts = [p.strip() for p in re.split(r"(?<=[.!?…;:])\s+", txt) if p.strip()]
+    out, cur = [], ""
+    for p in parts:
+        while len(p) > rest:                              # una frase larguísima: se corta por comas o espacios
+            cut = max(p.rfind(", ", 0, rest), p.rfind(" ", 0, rest))
+            cut = cut if cut > 40 else rest
+            out.append((cur + " " + p[:cut]).strip()) if cur else out.append(p[:cut].strip())
+            cur, p = "", p[cut:].strip(" ,")
+        limit = first if not out else rest
+        if cur and len(cur) + len(p) + 1 > limit:
+            out.append(cur)
+            cur = p
+        else:
+            cur = (cur + " " + p).strip()
+    if cur:
+        out.append(cur)
+    return out
+
+
+# ---------------------------------------------------------------- voces naturales
+# Kokoro-82M (Apache 2.0): voces neuronales que funcionan en este equipo, sin internet; se descargan una vez (~400 MB)
+# en un Python aislado, como el dictado. Azure Speech (Microsoft): las mismas voces de Edge, por su servicio oficial con
+# la clave del usuario (tiene un nivel gratuito); el texto se envía a Microsoft.
+VOICES = {"kokoro:f": {"es": "ef_dora", "en": "af_heart"}, "kokoro:m": {"es": "em_alex", "en": "am_michael"},
+          "azure:f": {"es": "es-MX-DaliaNeural", "en": "en-US-AvaNeural"},
+          "azure:m": {"es": "es-MX-JorgeNeural", "en": "en-US-AndrewNeural"}}
+TTS_HOME = os.path.join(paths.RUNTIME_DIR, "tts")
+KOKORO_FILES = (("https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx", "kokoro-v1.0.onnx",
+                 325532387, "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5"),
+                ("https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin", "voices-v1.0.bin",
+                 28214398, "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"))
+KOKORO_PKG = "kokoro-onnx==0.4.9"
+
+# proceso que mantiene el modelo cargado y convierte cada trozo de texto en un WAV (una petición JSON por línea)
+KOKORO_SERVER = r'''
+import sys, json, wave
+import numpy as np
+from kokoro_onnx import Kokoro
+k = Kokoro(sys.argv[1], sys.argv[2])
+print("JAYTH_READY", flush=True)
+for line in sys.stdin:
+    try:
+        q = json.loads(line)
+        audio, sr = k.create(q["text"], voice=q["voice"], speed=float(q.get("speed", 1.0)), lang=q["lang"])
+        with wave.open(q["out"], "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr)
+            w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
+        print("JAYTH_OK " + q["out"], flush=True)
+    except Exception as e:
+        print("JAYTH_ERR " + str(e).replace("\n", " ")[:300], flush=True)
+'''
+
+
+def tts_python():
+    return os.path.join(TTS_HOME, "env", "Scripts", "python.exe") if osys.WIN else os.path.join(TTS_HOME, "env", "bin", "python")
+
+
+def kokoro_ready():
+    return (os.path.isfile(tts_python()) and os.path.isfile(os.path.join(TTS_HOME, "ready.json"))
+            and all(os.path.isfile(os.path.join(TTS_HOME, "models", f[1])) and os.path.getsize(os.path.join(TTS_HOME, "models", f[1])) == f[2]
+                    for f in KOKORO_FILES))
+
+
+def ensure_kokoro(progress=None, stop=None):
+    """Prepara (una vez) las voces naturales: Python aislado con kokoro-onnx y el modelo con sus voces (~400 MB)."""
+    from . import analysis
+    from .provision import download
+    pr = progress or (lambda *a: None)
+    if not os.path.isfile(tts_python()) or not os.path.isfile(os.path.join(TTS_HOME, "ready.json")):
+        analysis.make_env(TTS_HOME, [KOKORO_PKG], progress, stop)
+        with open(os.path.join(TTS_HOME, "ready.json"), "w") as f:
+            json.dump({"ok": True, "pkg": KOKORO_PKG}, f)
+    total = sum(f[2] for f in KOKORO_FILES)
+    base = 0
+    for url, name, size, sha in KOKORO_FILES:
+        download(url, os.path.join(TTS_HOME, "models", name), size, sha,
+                 lambda d, t, ph, b=base: pr(b + d, total, ph), stop)
+        base += size
+    if not kokoro_ready():
+        raise RuntimeError(tr("No se pudieron preparar las voces naturales."))
+
+
+class KokoroWorker:
+    """El proceso de Kokoro, con el modelo cargado mientras Jayth está abierto (cargarlo cuesta unos segundos)."""
+
+    def __init__(self):
+        import threading
+        self.proc = None
+        self.lock = threading.Lock()
+
+    def _start(self):
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        script = os.path.join(TTS_HOME, "leer.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(KOKORO_SERVER)
+        m = os.path.join(TTS_HOME, "models")
+        self.proc = subprocess.Popen([tts_python(), script, os.path.join(m, KOKORO_FILES[0][1]), os.path.join(m, KOKORO_FILES[1][1])],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=_env(),
+                                     text=True, encoding="utf-8", bufsize=1, **osys.popen_kwargs())
+        line = self.proc.stdout.readline()
+        if not line.startswith("JAYTH_READY"):
+            self.close()
+            raise RuntimeError(tr("No se pudo iniciar la voz natural."))
+
+    def synth(self, text, voice, lang, speed, out):
+        with self.lock:
+            self._start()
+            self.proc.stdin.write(json.dumps({"text": text, "voice": voice, "lang": "es" if lang == "es" else "en-us",
+                                              "speed": speed, "out": out}, ensure_ascii=False) + "\n")
+            self.proc.stdin.flush()
+            line = self.proc.stdout.readline().strip()
+        if line.startswith("JAYTH_OK"):
+            return out
+        if line.startswith("JAYTH_ERR"):
+            raise RuntimeError(line[10:])
+        self.close()                                       # el proceso se cerró: la próxima vez se vuelve a abrir
+        raise RuntimeError(tr("La voz natural se cerró."))
+
+    def close(self):
+        if self.proc is not None and self.proc.poll() is None:
+            osys.kill_tree(self.proc.pid)
+        self.proc = None
+
+
+KOKORO = KokoroWorker()
+
+
+def azure_synth(text, voice, lang, rate, key, region, out):
+    """Un trozo de texto con una voz de Azure Speech (servicio oficial de Microsoft, con la clave del usuario) → MP3."""
+    import urllib.request, urllib.error
+    from html import escape
+    region = re.sub(r"[^a-z0-9]", "", (region or "eastus").lower()) or "eastus"
+    ssml = ("<speak version='1.0' xml:lang='%s'><voice name='%s'><prosody rate='%+d%%'>%s</prosody></voice></speak>"
+            % ("es-MX" if lang == "es" else "en-US", voice, int(round(rate * 50)), escape(text)))
+    req = urllib.request.Request("https://%s.tts.speech.microsoft.com/cognitiveservices/v1" % region, data=ssml.encode("utf-8"),
+                                 headers={"Ocp-Apim-Subscription-Key": key, "Content-Type": "application/ssml+xml",
+                                          "X-Microsoft-OutputFormat": "audio-24khz-96kbitrate-mono-mp3", "User-Agent": "Jayth"})
+    try:
+        data = urllib.request.urlopen(req, timeout=30).read()
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise RuntimeError(tr("Azure rechazó la clave o la región (HTTP %d). Revísalas en Ajustes › Personalización › Voz.") % e.code)
+        if e.code == 429:
+            raise RuntimeError(tr("Azure: se alcanzó el límite de uso de tu clave. Prueba más tarde o cambia a una voz natural de tu equipo."))
+        raise RuntimeError(tr("Azure respondió con un error (HTTP %d).") % e.code)
+    except Exception as e:
+        raise RuntimeError(tr("No se pudo conectar con Azure: %s") % e)
+    with open(out, "wb") as f:
+        f.write(data)
+    return out
+
+
+class NeuralSpeaker:
+    """Lee con una voz natural (Kokoro o Azure): prepara el texto por frases en segundo plano y las reproduce seguidas
+    con Qt Multimedia mientras prepara la siguiente."""
+
+    def __init__(self):
+        self.player = self.audio = self.timer = None
+        self.queue, self.gen, self.busy, self.error = [], 0, False, ""
+
+    def _ensure_player(self):
+        if self.player is None:
+            from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
+            from PySide6.QtCore import QTimer
+            self.player = QMediaPlayer()
+            self.audio = QAudioOutput()
+            self.player.setAudioOutput(self.audio)
+            self.timer = QTimer(interval=120)
+            self.timer.timeout.connect(self._tick)
+
+    def speaking(self):
+        if self.player is None:
+            return False
+        from PySide6.QtMultimedia import QMediaPlayer
+        return self.busy or bool(self.queue) or self.player.playbackState() == QMediaPlayer.PlayingState
+
+    def speak(self, txt, engine, rate, cfg):
+        import threading, shutil
+        self.stop()
+        self._ensure_player()
+        self.gen += 1
+        gen, lang = self.gen, ("es" if is_spanish(txt) else "en")
+        voice = VOICES[engine][lang]
+        if lang == "es":                                   # en español el nombre se dice «Yait» (como en los vídeos)
+            txt = re.sub(r"\bJayth\b", "Yait", txt)
+        tmp = os.path.join(TTS_HOME, "cache", "lectura")
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(tmp, exist_ok=True)
+        self.busy, self.error = True, ""
+        kind = engine.split(":")[0]
+        key, region = cfg.get("azure_speech_key") or "", cfg.get("azure_speech_region") or ""
+
+        def work():
+            try:
+                for i, part in enumerate(chunks(txt)):
+                    if gen != self.gen:
+                        return
+                    out = os.path.join(tmp, "%03d.%s" % (i, "wav" if kind == "kokoro" else "mp3"))
+                    if kind == "kokoro":
+                        KOKORO.synth(part, voice, lang, max(0.5, min(1.6, 1.0 + rate * 0.5)), out)
+                    else:
+                        azure_synth(part, voice, lang, rate, key, region, out)
+                    if gen == self.gen:
+                        self.queue.append(out)
+            except Exception as e:
+                if gen == self.gen:
+                    self.error = str(e)
+            finally:
+                if gen == self.gen:
+                    self.busy = False
+        threading.Thread(target=work, daemon=True).start()
+        self.timer.start()
+        return True
+
+    def _tick(self):
+        from PySide6.QtMultimedia import QMediaPlayer
+        from PySide6.QtCore import QUrl
+        if self.player.playbackState() == QMediaPlayer.PlayingState:
+            return
+        if self.queue:
+            self.player.setSource(QUrl.fromLocalFile(self.queue.pop(0)))
+            self.player.play()
+        elif not self.busy:
+            self.timer.stop()
+
+    def stop(self):
+        self.gen += 1
+        self.queue, self.busy = [], False
+        if self.player is not None:
+            from PySide6.QtCore import QUrl
+            self.timer.stop()
+            self.player.stop()
+            self.player.setSource(QUrl())                 # suelta el archivo (se borra en la próxima lectura)
+
+
 class Speaker:
-    """Lee texto con una voz del sistema, prefiriendo una en el idioma del texto."""
+    """Lee texto en voz alta con la voz elegida en Ajustes: una natural (Kokoro en este equipo o Azure) o la del
+    sistema (si la natural aún no está preparada, también la del sistema, y se avisa en `note`)."""
 
     def __init__(self):
         self.tts = None
+        self.neural = NeuralSpeaker()
+        self.note = ""
 
     def _engine(self):
         if self.tts is None:
@@ -271,24 +516,46 @@ class Speaker:
             return False
 
     def speaking(self):
+        if self.neural.speaking():
+            return True
         from PySide6.QtTextToSpeech import QTextToSpeech
         return self.tts is not None and self.tts.state() in (QTextToSpeech.Speaking, QTextToSpeech.Synthesizing)
 
-    def speak(self, text, rate=0.0):
-        t = self._engine()
-        t.stop()
+    def speak(self, text, rate=0.0, engine=None, cfg=None):
+        """Empieza a leer. `engine`: 'system', 'kokoro:f', 'kokoro:m', 'azure:f' o 'azure:m' (por defecto, el de Ajustes)."""
+        self.stop()
+        self.note = ""
         txt = speakable(text)
         if not txt:
             return False
-        spanish = len(re.findall(r"\b(el|la|los|las|que|de|y|en|es|para|con|una?|por|no|se)\b", txt.lower())) >= max(2, len(txt.split()) // 14)
-        want = "es" if spanish else "en"
+        if cfg is None:
+            from . import core
+            cfg = core.SET.snapshot()
+        engine = engine or cfg.get("tts_voice") or "system"
+        rate = max(-1.0, min(1.0, float(rate)))
+        if engine in VOICES:
+            if engine.startswith("kokoro") and not kokoro_ready():
+                self.note = tr("Las voces naturales aún no están preparadas: se usa la del sistema. Prepáralas en "
+                               "Ajustes › Personalización › Voz.")
+            elif engine.startswith("azure") and not cfg.get("azure_speech_key"):
+                self.note = tr("Falta la clave de Azure Speech: se usa la voz del sistema. Escríbela en Ajustes › "
+                               "Personalización › Voz.")
+            else:
+                return self.neural.speak(txt[:12000], engine, rate, cfg)
+        t = self._engine()
+        want = "es" if is_spanish(txt) else "en"
         voices = [v for v in t.availableVoices() if v.locale().name().lower().startswith(want)]
         if voices:
             t.setVoice(voices[0])
-        t.setRate(max(-1.0, min(1.0, float(rate))))
+        t.setRate(rate)
         t.say(txt[:6000])
         return True
 
     def stop(self):
+        self.neural.stop()
         if self.tts is not None:
             self.tts.stop()
+
+    def error(self):
+        """Lo que falló en la última lectura con voz natural ('' si nada)."""
+        return self.neural.error

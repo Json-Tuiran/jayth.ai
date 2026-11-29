@@ -15,8 +15,9 @@ ASSETS = os.path.join(ROOT, "assets")
 hidden = ["PySide6.QtSvg", "PySide6.QtSvgWidgets", "certifi", "pypdf",
           # navegador integrado del lienzo (se importa solo cuando hace falta, por eso se nombra aqui)
           "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebChannel", "PySide6.QtNetwork", "PySide6.QtPrintSupport",
-          # voz: leer en voz alta (voces del sistema) y grabar del micrófono para el dictado
-          "PySide6.QtTextToSpeech", "PySide6.QtMultimedia",
+          # voz: leer en voz alta (voces del sistema) y grabar del micrófono para el dictado; reproductor de audio y vídeo
+          # del visor de archivos y del lienzo
+          "PySide6.QtTextToSpeech", "PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets",
           # imágenes (se importan al usarse y en el autodiagnóstico por su nombre)
           "jayth.imagegen", "jayth.imagen_ui",
           # servicios con la cuenta del usuario (conectores con inicio de sesión)
@@ -61,13 +62,12 @@ a = Analysis(
     # dependencias opcionales que pypdf/mss/Qt arrastran si estan instaladas y Jayth no usa
     excludes=["tkinter", "unittest", "test", "pydoc_data", "lib2to3", "numpy", "PIL", "cryptography", "scipy", "matplotlib",
               "pandas", "IPython", "PySide6.QtPdf", "PySide6.QtWebEngineQuick", "PySide6.Qt3DCore", "PySide6.QtCharts",
-              "PySide6.QtMultimediaWidgets", "PySide6.QtDataVisualization", "PySide6.QtBluetooth", "PySide6.QtSensors"],
+              "PySide6.QtDataVisualization", "PySide6.QtBluetooth", "PySide6.QtSensors"],
     noarchive=False,
 )
 # Partes de Qt que Jayth no necesita: PDF y teclado virtual. (Qt Quick/QML se quedan: el navegador integrado los usa.)
-_DROP = ("qt6pdf", "qt6virtualkeyboard", "virtualkeyboard", "qpdf", "qt6quick3d", "qt6charts", "qt6multimediawidgets", "qt6multimediaquick", "qt6datavis",
-         # el micrófono usa el sistema de sonido nativo: no hace falta FFmpeg (~60 MB)
-         "avcodec", "avformat", "avutil", "swresample", "swscale", "ffmpegmediaplugin",
+# FFmpeg (~20 MB en Windows) se queda: el reproductor de audio y vídeo lo usa para MP4, MKV, WebM, MP3, FLAC, OGG…
+_DROP = ("qt6pdf", "qt6virtualkeyboard", "virtualkeyboard", "qpdf", "qt6quick3d", "qt6charts", "qt6multimediaquick", "qt6datavis",
          "opengl32sw", "qt6quickcontrols2", "qt6quickdialogs2", "qt6quicktemplates2", "qt6quicklayouts", "qt6quickeffects",
          "qt6quickparticles", "qt6quickshapes", "qt6quicktest", "qt6quicktimeline", "qt6webenginequick", "qt6labs")
 a.binaries = [b for b in a.binaries if not any(d in os.path.basename(b[0]).lower() for d in _DROP)]

@@ -1906,7 +1906,48 @@ class Run:
             return {"name": name, "category": "mcp", "parameters": schema, "fn": fn}
         return T.TOOLS.get(name)
 
-    def _needs_approval(self, tool, name, args):
+    def _perm_info(self, tool, name, args):
+        """Qué permiso pide esta acción y hasta dónde se puede recordar la respuesta del usuario:
+        {'kind', 'label', 'session': clave para «Siempre en esta conversación» ('' si no se puede),
+         'always': clave para «Permitir siempre» (se guarda en Ajustes; '' si no se puede)}."""
+        cat = tool["category"]
+        dk = T.danger_kind(name, args, self.ctx)
+        if dk:
+            label, scope = T.DANGER_KINDS[dk]
+            key = "peligro:" + dk
+            return {"kind": key, "label": label, "session": "" if scope == "never" else key, "always": key if scope == "always" else ""}
+        if getattr(self, "_tainted", "") and cat not in ("read", "agent"):
+            # tras leer algo que intentaba darle órdenes, lo que cambia algo lo aprueba el usuario cada vez
+            return {"kind": "aviso", "label": tr("Después de un contenido sospechoso"), "session": "", "always": ""}
+        acc = self._account_of(name)
+        if acc:            # publicar, enviar o gastar créditos en una cuenta: como mucho, para esta conversación
+            return {"kind": "cuenta:" + acc, "label": tr("Acciones en tu cuenta de %s") % acc, "session": "cuenta:" + acc, "always": ""}
+        return {"kind": cat, "label": T.CATEGORIES.get(cat, cat), "session": cat, "always": "cat:" + cat}
+
+    def _remembered(self, info):
+        """¿El usuario ya dijo que esto se permita siempre (en esta conversación o en Ajustes)?"""
+        return bool((info["session"] and info["session"] in self.s.setdefault("allowed", []))
+                    or (info["always"] and info["always"] in (self.cfg.get("always_allow") or [])))
+
+    def _remember(self, info, decision):
+        """Guarda la respuesta «Siempre en esta conversación» o «Permitir siempre»."""
+        if decision in ("allow_session", "allow_category", "allow_always") and info["session"]:
+            if info["session"] not in self.s.setdefault("allowed", []):
+                self.s["allowed"].append(info["session"])
+        if decision == "allow_always" and info["always"]:
+            keep = list(self.cfg.get("always_allow") or [])
+            if info["always"] not in keep:
+                keep.append(info["always"])
+                self.cfg["always_allow"] = keep
+                try:
+                    from . import core
+                    saved = list(core.SET.snapshot().get("always_allow") or [])
+                    if info["always"] not in saved:
+                        core.SET.update({"always_allow": saved + [info["always"]]})
+                except Exception:
+                    pass
+
+    def _needs_approval(self, tool, name, args, info=None):
         mode, cat = self.cfg["mode"], tool["category"]
         if name in (self.cfg.get("tools_disabled") or []):
             return "blocked"
@@ -1914,13 +1955,11 @@ class Run:
             return "blocked"
         if mode == "plan" and cat not in ("read", "agent", "net"):
             return "blocked"
-        if T.is_dangerous(name, args, self.ctx):
-            return "pending"
-        if getattr(self, "_tainted", "") and cat not in ("read", "agent"):
-            return "pending"        # tras leer algo que intentaba darle órdenes, lo que cambia algo lo aprueba el usuario
-        if self._account_of(name):
-            return "pending"        # cambia algo en una cuenta del usuario (publicar, enviar, gastar créditos): siempre se pregunta
-        if cat in ("read", "agent") or cat in self.s.setdefault("allowed", []) or mode == "auto" or (mode == "edits" and cat == "write"):
+        info = info or self._perm_info(tool, name, args)
+        if info["kind"].startswith(("peligro:", "cuenta:")) or info["kind"] == "aviso":
+            # delicado: se pregunta en todos los modos, salvo que el usuario lo haya permitido siempre
+            return "auto" if self._remembered(info) else "pending"
+        if cat in ("read", "agent") or self._remembered(info) or mode == "auto" or (mode == "edits" and cat == "write"):
             return "auto"
         if name == "run_command":   # comandos que el usuario marco como seguros (p. ej. "git status", "npm test")
             cmd = str(args.get("command", "")).strip().lower()
@@ -1938,11 +1977,17 @@ class Run:
         t = next((t for t in srv.tools if t.get("name") == real), {}) or {}
         return "" if (t.get("annotations") or {}).get("readOnlyHint") is True else srv.name
 
-    def _wait(self, cid):
+    def _wait(self, cid, minutes=0):
+        """Espera la respuesta del usuario. Con `minutes`, si nadie responde en ese tiempo se da por denegada
+        («timeout») y el agente sigue con lo demás: un permiso no deja parado un trabajo largo sin nadie delante."""
         ev = {"event": threading.Event(), "decision": None}
         self.pending[cid] = ev
+        end = time.time() + minutes * 60 if minutes else None
         while not ev["event"].wait(0.3):
             if self.stop.is_set():
+                break
+            if end and time.time() > end:
+                ev["decision"] = "timeout"
                 break
         self.pending.pop(cid, None)
         return ev["decision"]
@@ -2060,24 +2105,33 @@ class Run:
             return True, "Respuesta del usuario: " + ans, None, {}
         if name == "delegate":                          # el permiso que se pide es el de lo que podrá hacer el ayudante
             tool = dict(tool, category=SUB_MODES[sub_mode(args.get("mode"))][0])
-        approval = self._needs_approval(tool, name, args)
+        info = self._perm_info(tool, name, args)
+        approval = self._needs_approval(tool, name, args, info)
         if approval == "pending" and self.cfg.get("_sub"):     # un ayudante no puede pedir permisos al usuario
             self.emit({"t": "tool_call", "id": cid, "name": name, "args": args, "category": tool["category"], "approval": "blocked"})
             return False, ("Esta acción necesita el permiso del usuario y un ayudante no puede pedirlo. No la intentes de otra forma: "
                            "di en tu informe que hace falta, para que la haga el agente principal."), None, {}
+        wait_min = int(self.cfg.get("approval_timeout") or 0)
         self.emit({"t": "tool_call", "id": cid, "name": name, "args": args, "category": tool["category"], "approval": approval,
-                   "danger": T.is_dangerous(name, args, self.ctx), "account": self._account_of(name)})
+                   "danger": T.is_dangerous(name, args, self.ctx), "account": self._account_of(name),
+                   "perm": {"label": info["label"], "session": bool(info["session"]), "always": bool(info["always"]),
+                            "timeout": wait_min}})
         if approval == "blocked":
             why = "el modo Planificar solo permite investigar" if self.cfg["mode"] == "plan" else "el modo actual es solo lectura o la herramienta está desactivada"
             return False, "Bloqueado: %s." % why, None, {}
         if approval == "pending":
-            d = self._wait(cid)
+            d = self._wait(cid, wait_min)
             if self.stop.is_set() and d is None:
                 self.emit({"t": "approval", "id": cid, "decision": "cancel"})
                 return False, "Cancelado por el usuario.", None, {}
             self.emit({"t": "approval", "id": cid, "decision": d})
-            if d == "allow_category":
-                self.s.setdefault("allowed", []).append(tool["category"])
+            if d == "timeout":                           # nadie respondió: no se hace y el trabajo sigue
+                self.s.setdefault("unanswered", []).append(info["label"])
+                return False, ("Nadie respondió a este permiso en %d minutos, así que no se hizo. No lo intentes de otra forma "
+                               "que necesite el mismo permiso: sigue con el resto de la tarea y, al terminar, di al usuario "
+                               "qué quedó pendiente de su permiso." % wait_min), None, {}
+            if d in ("allow_session", "allow_category", "allow_always"):
+                self._remember(info, d)
             elif d != "allow":
                 said = d[5:].strip() if d and d.startswith("deny:") else ""
                 if said:                                 # «no, y haz esto otro»: lo que dijo manda sobre lo que iba a hacer

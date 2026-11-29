@@ -5,22 +5,22 @@ conectas, tus cuentas. Este documento explica qué lo frena, qué no, y cómo in
 
 *English summary at the end.*
 
-## Qué pide siempre tu permiso
+## Qué pide tu permiso
 
 En el modo **Preguntar** se pide permiso para todo lo que cambia algo. En el modo **Automático**, Jayth actúa sin preguntar
-**salvo** en estas acciones, que siempre se confirman:
+**salvo** en las acciones delicadas, que se confirman en todos los modos. Cada una es de un tipo, y el tipo decide si la
+respuesta se puede recordar (tarjeta de permiso: «Siempre en esta conversación» o «Permitir siempre»; lo permitido siempre
+se ve y se olvida en Ajustes › Agente y permisos):
 
-- **Borrar** archivos o carpetas (también `Remove-Item`, `rm`, `del`…), **formatear** discos, `diskpart`, `dd` sobre un disco.
-- **Apagar o reiniciar** el equipo, **parar procesos** (`taskkill`, `kill`…), crear **tareas programadas** o servicios.
-- Cambiar el **registro de Windows**, la política de ejecución, los permisos de archivos (`icacls`, `chmod -R`, `chown`) o
-  la configuración de seguridad (`Set-MpPreference`, `csrutil`…).
-- Comandos con **`sudo`**, **instalar o desinstalar** programas (`winget`, `apt`, `brew`…), descargar y ejecutar un
-  script (`curl … | sh`), `git reset --hard`, `git push --force`.
-- Scripts de Python que usan la **red**, lanzan **programas** o **borran** archivos.
-- Escribir en carpetas del **sistema** (Windows, Archivos de programa, `/etc`, `/usr`…).
-- Leer o cambiar los **datos privados de Jayth**: sus ajustes y la bóveda de credenciales.
-- Escribir en un formulario web algo que parece un **número de tarjeta**.
-- Cualquier acción en una **cuenta conectada** que no sea solo de lectura (publicar, enviar, gastar créditos).
+| Se confirman | Se puede recordar |
+|---|---|
+| **Borrar** archivos o carpetas con Jayth (van a la papelera); **instalar o desinstalar** programas (`winget`, `apt`, `brew`, `pip uninstall`…); **cerrar programas** (`taskkill`, `kill`…); scripts de Python que usan la **red**, lanzan **programas** o **borran** archivos; abrir programas **con argumentos** | En la conversación o para siempre |
+| Borrar **con comandos** (`Remove-Item`, `rm`, `del`…: sin papelera); `git reset --hard`, `git clean -f`, `git push --force`; crear **tareas programadas**; escribir en carpetas del **sistema** (Windows, Archivos de programa, `/etc`, `/usr`…); cualquier acción en una **cuenta conectada** que no sea solo de lectura (publicar, enviar, gastar créditos) | Solo en esa conversación |
+| **Formatear** discos, `diskpart`, `dd` sobre un disco; **apagar o reiniciar**; cambiar el **registro de Windows**, la política de ejecución, los permisos de archivos (`icacls`, `chmod -R`, `chown`), servicios o la configuración de seguridad (`Set-MpPreference`, `csrutil`…); comandos con **`sudo`**; descargar y ejecutar un script (`curl … \| sh`); leer o cambiar los **datos privados de Jayth** (sus ajustes y la bóveda de credenciales); escribir en un formulario web algo que parece un **número de tarjeta** | Nunca: se confirman cada vez |
+
+Si un comando mezcla varios tipos, manda el más estricto. Si nadie responde a un permiso en el tiempo elegido en Ajustes
+› Agente y permisos (10 minutos por defecto; también «Esperar mi respuesta»), esa acción **no se hace**: el agente sigue con el resto
+de la tarea y al final dice qué quedó pendiente. Así nunca se aprueba nada por falta de respuesta.
 
 Las **contraseñas** las escribe siempre la persona, nunca el agente.
 
@@ -79,11 +79,15 @@ lo antes posible y publicamos el arreglo en una versión nueva.
 
 ## English summary
 
-- **Always asks first**, even in Automatic mode: deleting, formatting, shutting down, killing processes, scheduled tasks,
+- **Asks first**, even in Automatic mode: deleting, formatting, shutting down, killing processes, scheduled tasks,
   registry and permission changes, `sudo`, installing software, `curl | sh`, `git reset --hard`/`push --force`, Python
   scripts that use the network or launch programs, writing to system folders, touching Jayth's settings or credential
-  vault, card-like numbers in web forms and any non-read-only action on connected accounts. Passwords are always typed
-  by the person.
+  vault, card-like numbers in web forms and any non-read-only action on connected accounts. The person can answer
+  “Always in this conversation” or “Always allow” for some kinds (deleting to the recycle bin, installing, closing
+  programs, network scripts; account actions and irreversible ones only for that conversation); formatting, system
+  changes, `sudo`, `curl | sh`, Jayth's private data and card numbers are confirmed every time. An unanswered request
+  is denied after the time set in Settings › Agent and permissions (10 minutes by default) and the agent carries on: nothing is ever
+  approved by silence. Passwords are always typed by the person.
 - **Prompt injection:** content from the web or connected services is marked as data, not instructions. If it contains
   typical injection phrases, Jayth warns you and, until the end of that reply, every action that changes something
   needs your approval. No detector is perfect, so the list above always asks; prefer *Ask* mode for unknown sites.

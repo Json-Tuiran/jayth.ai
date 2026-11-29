@@ -247,7 +247,14 @@ function handle(ev) {
         (ev.danger ? '<span class="badge warn">⚠ acción delicada</span>' : '') + '<span class="st run">' + (pend ? 'esperando tu aprobación' : ev.approval === 'blocked' ? 'bloqueada' : 'ejecutando…') + '</span></div><div class="bd">' + toolBody(ev.name, ev.args || {}) + '</div>';
       if (pend) {
         const ac = mk('', 'actions');
-        ac.innerHTML = '<button class="ok" data-d="allow">Permitir</button><button data-d="allow_category">Permitir siempre «' + esc(S.categories[ev.category] || ev.category) + '» en esta conversación</button><button class="danger" data-d="deny">Denegar</button><span class="hint">el agente espera tu respuesta</span>';
+        const pm = ev.perm || {};
+        let bt = '<button class="ok" data-d="allow">Permitir</button>';
+        if (pm.session) bt += '<button data-d="allow_session">Siempre en esta conversación</button>';
+        if (pm.always) bt += '<button data-d="allow_always">Permitir siempre</button>';
+        if (!ev.perm && !ev.danger && !ev.account) bt += '<button data-d="allow_category">Permitir siempre «' + esc(S.categories[ev.category] || ev.category) + '» en esta conversación</button>';
+        bt += '<button class="danger" data-d="deny">Denegar</button><span class="hint">' + (pm.label ? esc(pm.label) + ' · ' : '') + 'el agente espera tu respuesta' +
+          (pm.timeout ? ' (si no respondes en ' + pm.timeout + ' min, no se hace y sigue con lo demás)' : '') + '</span>';
+        ac.innerHTML = bt;
         ac.onclick = e => { const d = e.target.dataset && e.target.dataset.d; if (!d) return; ac.querySelectorAll('button').forEach(b => b.disabled = true); api('/api/approve', {sid, id: ev.id, decision: d}).catch(x => alert(x.message)); };
         c.appendChild(ac); waiting++; refreshChip();
       }
@@ -259,8 +266,8 @@ function handle(ev) {
       k.el.classList.remove('pending');
       const ac = k.el.querySelector('.actions'); if (ac) ac.remove();
       const st = k.el.querySelector('.st');
-      if (ev.decision === 'allow' || ev.decision === 'allow_category') { st.textContent = 'aprobada · ejecutando…'; }
-      else { st.className = 'st bad'; st.textContent = ev.decision === 'cancel' ? 'cancelada' : 'denegada'; }
+      if (['allow', 'allow_category', 'allow_session', 'allow_always'].includes(ev.decision)) { st.textContent = 'aprobada · ejecutando…'; }
+      else { st.className = 'st bad'; st.textContent = ev.decision === 'cancel' ? 'cancelada' : ev.decision === 'timeout' ? 'sin respuesta: no se hizo' : 'denegada'; }
       break;
     }
     case 'tool_result': {

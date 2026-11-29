@@ -119,5 +119,64 @@ class LoDichoFrenteALoHecho(unittest.TestCase):
         self.assertEqual(A.claimed_missing("Creé `hecho.py`.", CTX), [])
 
 
+class PermisosRecordados(unittest.TestCase):
+    """«Siempre en esta conversación» y «Permitir siempre»: lo que el usuario ya permitió no se vuelve a preguntar, pero
+    lo grave (cambios del sistema, datos privados de Jayth, tarjetas) se confirma cada vez, en todos los modos."""
+
+    def run_(self, mode="auto", always=None):
+        from jayth import agent as A
+        r = A.Run.__new__(A.Run)                       # sin el resto del agente: solo la lógica de permisos
+        r.s, r.ctx, r._tainted = {}, CTX, ""
+        r.cfg = {"mode": mode, "always_allow": list(always or [])}
+        r.stop = __import__("threading").Event()
+        r.pending = {}
+        return r
+
+    def pide(self, r, name, args, cat="exec"):
+        tool = {"category": cat}
+        return r._needs_approval(tool, name, args, r._perm_info(tool, name, args))
+
+    def test_en_esta_conversacion(self):
+        r = self.run_()
+        self.assertEqual(self.pide(r, "delete_path", {"path": "a.txt"}, "write"), "pending")
+        r._remember(r._perm_info({"category": "write"}, "delete_path", {"path": "a.txt"}), "allow_session")
+        self.assertEqual(self.pide(r, "delete_path", {"path": "b.txt"}, "write"), "auto")
+        self.assertEqual(self.pide(self.run_(), "delete_path", {"path": "b.txt"}, "write"), "pending")   # otra conversación
+
+    def test_siempre(self):
+        r = self.run_()
+        info = r._perm_info({"category": "exec"}, "run_command", {"command": "winget install 7zip"})
+        self.assertEqual(info["always"], "peligro:instalar")
+        r._remember(info, "allow_always")
+        otra = self.run_(always=r.cfg["always_allow"])
+        self.assertEqual(self.pide(otra, "run_command", {"command": "winget install git"}), "auto")
+        self.assertEqual(self.pide(otra, "delete_path", {"path": "x"}, "write"), "pending")        # otro tipo: pregunta
+
+    def test_lo_grave_siempre_pregunta(self):
+        for cmd in ("format c: /q", "sudo apt install x", "reg delete HKCU\\Software\\x /f", "shutdown /s"):
+            r = self.run_()
+            info = r._perm_info({"category": "exec"}, "run_command", {"command": cmd})
+            self.assertEqual((info["session"], info["always"]), ("", ""), cmd)
+            r._remember(info, "allow_always")
+            self.assertEqual(self.pide(r, "run_command", {"command": cmd}), "pending", cmd)
+        r = self.run_(always=["peligro:privado", "peligro:tarjeta", "peligro:sistema"])
+        self.assertEqual(self.pide(r, "browser_type", {"text": "4111 1111 1111 1111"}, "control"), "pending")
+
+    def test_borrar_con_comandos_solo_en_la_conversacion(self):
+        r = self.run_()
+        info = r._perm_info({"category": "exec"}, "run_command", {"command": "rm -rf build"})
+        self.assertEqual((info["session"], info["always"]), ("peligro:borrar_cmd", ""))
+
+    def test_modo_preguntar(self):
+        r = self.run_("ask")
+        self.assertEqual(self.pide(r, "write_file", {"path": "x.md", "content": "a"}, "write"), "pending")
+        r._remember(r._perm_info({"category": "write"}, "write_file", {"path": "x.md"}), "allow_always")
+        self.assertEqual(self.pide(self.run_("ask", r.cfg["always_allow"]), "write_file", {"path": "y.md"}, "write"), "auto")
+
+    def test_sin_respuesta_se_deniega(self):
+        r = self.run_()
+        self.assertEqual(r._wait("x", minutes=0.005), "timeout")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

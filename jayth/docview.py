@@ -8,15 +8,16 @@
   tablas e imágenes).
 - PDF con el visor del navegador integrado (páginas y zoom); sin navegador, su texto.
 - Imágenes ajustadas a la ventana con zoom; SVG dibujado; HTML como página; CSV como tabla.
+- Audio y vídeo con su reproductor (Qt Multimedia con FFmpeg): MP4, MOV, MKV, WebM, AVI, MP3, WAV, M4A, FLAC, OGG…
 Las de texto (Markdown, HTML, SVG, CSV) también se pueden ver como código y editar; las demás son de solo lectura."""
 import os, re, csv, html, io, zipfile, hashlib, datetime, posixpath
 import xml.etree.ElementTree as ET
 from PySide6.QtCore import Qt, QUrl, QSize, Signal, QByteArray
 from PySide6.QtGui import QPixmap, QPainter, QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextBrowser, QScrollArea, QFrame, QToolButton, QTableWidget,
-                               QTableWidgetItem, QHeaderView, QAbstractItemView, QSizePolicy)
+                               QTableWidgetItem, QHeaderView, QAbstractItemView, QSizePolicy, QSlider)
 from . import paths, osys
-from .theme import C, icon
+from .theme import C, icon, pix
 from .i18n import tr
 
 TEXT_PREVIEW = {".md", ".markdown", ".html", ".htm", ".svg", ".csv"}      # texto con vista previa (y «Código» para editarlo)
@@ -25,6 +26,11 @@ DOC_KIND = {".docx": tr("Documento de Word"), ".docm": tr("Documento de Word"), 
             ".pptx": tr("Presentación de PowerPoint"), ".pdf": tr("Documento PDF"), ".md": "Markdown", ".markdown": "Markdown",
             ".html": tr("Página web"), ".htm": tr("Página web"), ".svg": tr("Dibujo SVG"), ".csv": tr("Tabla CSV")}
 MAX_DOC = 80 * 1024 * 1024
+AUDIO = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".oga", ".opus", ".wma", ".aif", ".aiff", ".mka"}
+VIDEO = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".mpg", ".mpeg", ".3gp", ".ogv", ".m2ts"}   # sin .ts/.mts: son TypeScript
+MEDIA = AUDIO | VIDEO
+DOC_KIND.update({e: tr("Audio") for e in AUDIO})
+DOC_KIND.update({e: tr("Vídeo") for e in VIDEO})
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
@@ -693,6 +699,198 @@ class CsvView(QTableWidget):
         for j in range(n):
             self.setColumnWidth(j, min(self.columnWidth(j), 320))
         self.setUpdatesEnabled(True)
+
+
+def hms(ms):
+    """Milisegundos como 1:05 o 1:02:05."""
+    s = max(0, int(ms or 0) // 1000)
+    h, s = divmod(s, 3600)
+    m, s = divmod(s, 60)
+    return "%d:%02d:%02d" % (h, m, s) if h else "%d:%02d" % (m, s)
+
+
+class MediaView(QWidget):
+    """Reproductor de audio y vídeo del visor de archivos y del lienzo (Qt Multimedia). Nunca empieza a sonar solo: se
+    reproduce al pulsar ▶ o la barra espaciadora (←/→ saltan 5 s, M silencia). Al pasar a otra pestaña se pausa y, si el
+    archivo cambia en el disco, se suelta y se vuelve a abrir (Windows no deja reemplazar un archivo abierto)."""
+
+    def __init__(self, path, parent=None):
+        super().__init__(parent)
+        from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
+        self.QMP = QMediaPlayer
+        self.path = path
+        self.is_video = os.path.splitext(path)[1].lower() in VIDEO
+        self._seeking = False
+        self._shown_frame = False
+        self.player = QMediaPlayer(self)
+        self.audio = QAudioOutput(self)
+        self.audio.setVolume(0.8)
+        self.player.setAudioOutput(self.audio)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        self.screen = None
+        if self.is_video:
+            try:
+                from PySide6.QtMultimediaWidgets import QVideoWidget
+                self.screen = QVideoWidget()
+                self.screen.setAttribute(Qt.WA_StyledBackground, True)
+                self.screen.setStyleSheet("background:#000")
+                self.player.setVideoOutput(self.screen)
+                v.addWidget(self.screen, 1)
+            except Exception:                                   # sin la pieza de vídeo: por lo menos el sonido
+                self.screen = None
+        if self.screen is None:
+            card = QWidget()
+            cv = QVBoxLayout(card)
+            cv.setAlignment(Qt.AlignCenter)
+            cv.setSpacing(10)
+            ic = QLabel()
+            ic.setPixmap(pix("voz_altavoz", C["acc"], 72))
+            ic.setAlignment(Qt.AlignCenter)
+            cv.addWidget(ic)
+            name = QLabel(os.path.basename(path))
+            name.setAlignment(Qt.AlignCenter)
+            name.setWordWrap(True)
+            cv.addWidget(name)
+            v.addWidget(card, 1)
+        self.info = QLabel("")
+        self.info.setObjectName("faint")
+        self.info.setAlignment(Qt.AlignCenter)
+        self.info.setWordWrap(True)
+        self.info.hide()
+        v.addWidget(self.info)
+        bar = QWidget()
+        bar.setObjectName("fileBar")
+        bar.setAttribute(Qt.WA_StyledBackground, True)
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(10, 6, 10, 6)
+        h.setSpacing(8)
+        self.b_play = self._tool("med_reproducir", tr("Reproducir (barra espaciadora)"), self.toggle)
+        h.addWidget(self.b_play)
+        self.pos = QSlider(Qt.Horizontal)
+        self.pos.setRange(0, 0)
+        self.pos.setCursor(Qt.PointingHandCursor)
+        self.pos.sliderPressed.connect(lambda: setattr(self, "_seeking", True))
+        self.pos.sliderReleased.connect(self._seek_done)
+        self.pos.sliderMoved.connect(lambda x: self.time.setText("%s / %s" % (hms(x), hms(self.player.duration()))))
+        h.addWidget(self.pos, 1)
+        self.time = QLabel("0:00 / 0:00")
+        self.time.setObjectName("faint")
+        h.addWidget(self.time)
+        self.b_mute = self._tool("voz_altavoz", tr("Silenciar (M)"), self.toggle_mute)
+        h.addWidget(self.b_mute)
+        self.vol = QSlider(Qt.Horizontal)
+        self.vol.setRange(0, 100)
+        self.vol.setValue(80)
+        self.vol.setFixedWidth(90)
+        self.vol.setToolTip(tr("Volumen"))
+        self.vol.valueChanged.connect(lambda x: (self.audio.setVolume(x / 100), self.audio.setMuted(False), self._mute_icon()))
+        h.addWidget(self.vol)
+        v.addWidget(bar)
+        self.player.positionChanged.connect(self._pos)
+        self.player.durationChanged.connect(self._dur)
+        self.player.playbackStateChanged.connect(self._state)
+        self.player.mediaStatusChanged.connect(self._status)
+        self.player.errorOccurred.connect(self._error)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.player.setSource(QUrl.fromLocalFile(path))
+
+    def _tool(self, ico, tip, cb):
+        b = QToolButton()
+        b.setAutoRaise(True)
+        b.setIcon(icon(ico, C["tx"], 16))
+        b.setIconSize(QSize(16, 16))
+        b.setToolTip(tip)
+        b.setCursor(Qt.PointingHandCursor)
+        b.clicked.connect(cb)
+        return b
+
+    # ---- control
+    def toggle(self):
+        if self.player.playbackState() == self.QMP.PlayingState:
+            self.player.pause()
+        else:
+            if self.player.mediaStatus() == self.QMP.EndOfMedia:
+                self.player.setPosition(0)
+            self.player.play()
+
+    def toggle_mute(self):
+        self.audio.setMuted(not self.audio.isMuted())
+        self._mute_icon()
+
+    def _mute_icon(self):
+        self.b_mute.setIcon(icon("voz_silencio" if self.audio.isMuted() or self.vol.value() == 0 else "voz_altavoz", C["tx"], 16))
+
+    def seek_by(self, ms):
+        d = self.player.duration()
+        self.player.setPosition(max(0, min(d or 0, self.player.position() + ms)))
+
+    def _seek_done(self):
+        self._seeking = False
+        self.player.setPosition(self.pos.value())
+
+    def stop(self):
+        """Para y suelta el archivo."""
+        self.player.stop()
+        self.player.setSource(QUrl())
+
+    def reload(self):
+        """El archivo cambió (p. ej. el agente lo volvió a crear): se vuelve a abrir en el mismo punto, en pausa."""
+        at = self.player.position()
+        self.stop()
+        self._shown_frame = False
+        self.info.hide()
+        self.player.setSource(QUrl.fromLocalFile(self.path))
+        if at:
+            self.player.setPosition(at)
+
+    # ---- avisos del reproductor
+    def _pos(self, ms):
+        if not self._seeking:
+            self.pos.setValue(int(ms))
+        self.time.setText("%s / %s" % (hms(ms), hms(self.player.duration())))
+
+    def _dur(self, ms):
+        self.pos.setRange(0, int(ms))
+        self.time.setText("%s / %s" % (hms(self.player.position()), hms(ms)))
+
+    def _state(self, st):
+        playing = st == self.QMP.PlayingState
+        self.b_play.setIcon(icon("med_pausa" if playing else "med_reproducir", C["tx"], 16))
+        self.b_play.setToolTip(tr("Pausa (barra espaciadora)") if playing else tr("Reproducir (barra espaciadora)"))
+
+    def _status(self, st):
+        # un vídeo recién abierto muestra su primer fotograma (en pausa, sin sonido) en vez de una pantalla negra
+        if st == self.QMP.LoadedMedia and self.is_video and self.screen is not None and not self._shown_frame:
+            self._shown_frame = True
+            self.player.pause()
+
+    def _error(self, err, text=""):
+        if err == self.QMP.NoError:
+            return
+        self.info.setText(tr("No se pudo reproducir: %s") % (text or self.player.errorString() or tr("formato no admitido")))
+        self.info.show()
+
+    # ---- teclado y visibilidad
+    def keyPressEvent(self, e):
+        k = e.key()
+        if k == Qt.Key_Space:
+            self.toggle()
+        elif k == Qt.Key_Left:
+            self.seek_by(-5000)
+        elif k == Qt.Key_Right:
+            self.seek_by(5000)
+        elif k == Qt.Key_M:
+            self.toggle_mute()
+        else:
+            return super().keyPressEvent(e)
+        e.accept()
+
+    def hideEvent(self, e):
+        if self.player.playbackState() == self.QMP.PlayingState:
+            self.player.pause()
+        super().hideEvent(e)
 
 
 def web_preview():

@@ -53,7 +53,8 @@ Next to the message box is the **permissions chip**:
 
 - **Ask** (recommended at first): Jayth asks before changing anything. You click **Allow** or **Deny**.
 - **Automatic:** works without asking, except for sensitive things (deleting, installing software, touching the
-  system…), which always ask.
+  system…), which ask until you answer **Always in this conversation** or **Always allow**; serious ones (formatting,
+  `sudo`, system changes) ask every time. If nobody answers within 10 minutes, that action is skipped and Jayth carries on.
 
 If the agent reads a web page that tries to give it hidden orders, Jayth warns you and asks permission for everything
 else in that reply.

@@ -296,36 +296,81 @@ def injection_hint(text):
     return " ".join(s.split())[:140]
 
 
-def is_dangerous(name, args, ctx):
-    """Acciones que siempre piden confirmacion, incluso en modo automatico."""
+# Tipos de acción delicada. Cada uno dice hasta dónde se puede recordar el permiso que da el usuario:
+#   "always"  → «Siempre en esta conversación» o «Permitir siempre» (se guarda en Ajustes; se puede olvidar)
+#   "session" → solo «Siempre en esta conversación» (lo que no se deshace o toca el sistema no se guarda para siempre)
+#   "never"   → se pregunta cada vez (cambios graves del sistema, datos privados de Jayth, números de tarjeta)
+DANGER_KINDS = {
+    "borrar": (tr("Borrar archivos (van a la papelera)"), "always"),
+    "instalar": (tr("Instalar o desinstalar programas"), "always"),
+    "procesos": (tr("Cerrar programas o procesos"), "always"),
+    "script": (tr("Scripts que usan la red, archivos o programas"), "always"),
+    "abrir": (tr("Abrir programas con argumentos"), "always"),
+    "borrar_cmd": (tr("Borrar con comandos (sin papelera)"), "session"),
+    "git": (tr("Cambios de Git que no se deshacen"), "session"),
+    "programar": (tr("Tareas programadas"), "session"),
+    "carpeta_sistema": (tr("Escribir en carpetas del sistema"), "session"),
+    "sistema": (tr("Cambios graves en el sistema"), "never"),
+    "privado": (tr("Datos privados de Jayth"), "never"),
+    "tarjeta": (tr("Números de tarjeta"), "never"),
+}
+_CMD_KINDS = [   # qué tipo es cada comando peligroso; los que no están aquí son «sistema» (se preguntan siempre)
+    ("borrar_cmd", (r"\bRemove-Item\b", r"(^|[\s;|&(])(del|erase|rmdir|rd|rm|ri)\s", r"\bClear-Content\b", r"\bfind\b.*\s-delete\b",
+                    r"\bshred\b")),
+    ("instalar", (r"\bpip3?\s+uninstall\b", r"\bwinget\s+(uninstall|install)\b", r"\bchoco\s+(uninstall|install)\b",
+                  r"\b(apt|apt-get|dnf|yum|pacman|zypper|snap|flatpak)\s+(install|remove|purge|-S|-R)", r"\bbrew\s+(install|uninstall|remove)\b")),
+    ("procesos", (r"\btaskkill\b", r"\bStop-Process\b", r"(^|[\s;|&(])(kill|pkill|killall)\s")),
+    ("git", (r"\bgit\s+(clean\s+-\w*f|reset\s+--hard|push\s+.*(--force|-f\b))",)),
+]
+
+
+def _cmd_kind(cmd):
+    """Tipo de un comando peligroso (None si no lo es). Si mezcla varios, manda el más estricto."""
+    kinds = set()
+    for p in DANGEROUS_CMD:
+        if re.search(p, cmd, re.I):
+            kinds.add(next((k for k, pats in _CMD_KINDS if p in pats), "sistema"))
+    if not kinds:
+        return None
+    order = {"never": 0, "session": 1, "always": 2}
+    return min(kinds, key=lambda k: order[DANGER_KINDS[k][1]])
+
+
+def danger_kind(name, args, ctx):
+    """Tipo de acción delicada (clave de DANGER_KINDS) o None si no lo es. Las delicadas se confirman también en el modo
+    automático, salvo que el usuario haya dicho que se permitan siempre (en la conversación o en Ajustes)."""
     try:
         if name in ("run_command", "run_python") and _mentions_private(args.get("command") or args.get("code") or ""):
-            return True                         # leer los ajustes o la bóveda de Jayth: lo aprueba el usuario
+            return "privado"                    # leer los ajustes o la bóveda de Jayth: lo aprueba el usuario
         if isinstance(args, dict):
             ps = [v for k in ("path", "source", "dest", "folder") for v in [args.get(k)] if isinstance(v, str) and v]
             ps += [v for v in args.get("paths") or [] if isinstance(v, str)] if isinstance(args.get("paths"), list) else []
             if any(_private(ctx.path(p)) for p in ps):
-                return True
+                return "privado"
         if name == "run_command":
-            cmd = str(args.get("command", ""))
-            return any(re.search(p, cmd, re.I) for p in DANGEROUS_CMD)
+            return _cmd_kind(str(args.get("command", "")))
         if name == "browser_type":              # algo que parece un número de tarjeta: siempre lo confirma el usuario
-            return bool(re.search(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)", str(args.get("text", ""))))
+            return "tarjeta" if re.search(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)", str(args.get("text", ""))) else None
         if name == "run_python":                # un script de análisis no debería borrar, lanzar programas ni usar la red
-            return bool(re.search(r"\b(os\.(remove|unlink|rmdir|system|popen|startfile)|shutil\.(rmtree|move)|subprocess|socket|urllib|requests|"
-                                  r"ctypes|winreg|eval\(|exec\(|__import__)", str(args.get("code", ""))))
+            return "script" if re.search(r"\b(os\.(remove|unlink|rmdir|system|popen|startfile)|shutil\.(rmtree|move)|subprocess|socket|urllib|requests|"
+                                         r"ctypes|winreg|eval\(|exec\(|__import__)", str(args.get("code", ""))) else None
         if name == "schedule_task":
-            return True                         # una tarea que se ejecutará sola siempre la aprueba el usuario
+            return "programar"                  # una tarea que se ejecutará sola
         if name == "delete_path":
-            return True                         # borrar siempre se confirma
+            return "borrar"
         if name in ("write_file", "edit_file", "multi_edit", "download_file", "move_path"):
             ps = [args.get("path") or args.get("dest") or args.get("source") or "x"] + ([args["dest"]] if args.get("dest") else [])
-            return any(ctx.path(p).lower().startswith(x) or _private(ctx.path(p)) for p in ps for x in PROTECTED_PATHS)
+            return "carpeta_sistema" if any(ctx.path(p).lower().startswith(x) for p in ps for x in PROTECTED_PATHS) else None
         if name == "open_target":
-            return bool(args.get("args"))
+            return "abrir" if args.get("args") else None
     except Exception:
-        return True
-    return False
+        return "sistema"
+    return None
+
+
+def is_dangerous(name, args, ctx):
+    """Acciones que piden confirmación incluso en modo automático (salvo que el usuario las haya permitido siempre)."""
+    return danger_kind(name, args, ctx) is not None
 
 
 # ---------------------------------------------------------------- archivos

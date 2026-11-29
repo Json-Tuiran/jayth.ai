@@ -46,6 +46,9 @@ DEFAULTS = {
     "cache_type": "auto",        # auto | f16 | q8_0 | q4_0 (contexto comprimido: menos memoria; auto = 8 bits solo si no cabe)
     "mmap": True,
     "mlock": False,
+    "rpc_servers": [],           # otros equipos que prestan su gráfica o su RAM al motor (ggml-rpc-server), «IP:puerto»
+    "rpc_port": 50052,           # puerto en el que este equipo se presta a otro Jayth
+    "llama_extra_args": "",      # argumentos extra para llama-server (equipos grandes: -sm, -ts, -ot, --numa…)
     "spec_type": "auto",         # decodificación especulativa: auto (lo que eligió el ajuste medido) | none | draft-mtp | ngram-mod | …
     "tuning": {},                # último ajuste medido (ajuste.py): hilos, flash attention, velocidades y aceleración elegida
     "engine_caps": {},           # qué admite el llama-server instalado (se lee de su ayuda una vez por versión)
@@ -92,6 +95,9 @@ DEFAULTS = {
     "voice_model": "base",       # modelo de dictado: tiny, base o small
     "voice_lang": "",            # idioma del dictado ("" = detectar)
     "voice_rate": 0.0,           # velocidad de lectura en voz alta (-1 a 1)
+    "tts_voice": "system",       # voz para leer: system | kokoro:f | kokoro:m (naturales, en este equipo) | azure:f | azure:m
+    "azure_speech_key": "",      # clave de Azure Speech (va a la bóveda, como las de API)
+    "azure_speech_region": "eastus",
     "download_connections": 6,   # conexiones simultáneas al descargar modelos (1 = una sola, como antes)
     "tasks": [],             # tareas programadas (ver schedule.py)
     "memory_enabled": True,      # usar y guardar la memoria entre conversaciones
@@ -116,6 +122,8 @@ DEFAULTS = {
     "max_tool_output": 8000,
     "command_timeout": 60,
     "auto_allow_commands": [],   # prefijos de comandos que se permiten sin preguntar (p. ej. "git status")
+    "always_allow": [],          # permisos que el usuario dijo «Permitir siempre»: cat:exec, peligro:instalar… (agent._perm_info)
+    "approval_timeout": 10,      # minutos sin respuesta a un permiso: se da por denegado y el agente sigue (0 = esperar siempre)
     "tools_disabled": [],
     "tools_mode": "auto",        # auto: herramientas básicas + grupos a demanda (agent.GROUPS) | all: todas siempre
     "web_access": True,
@@ -137,6 +145,7 @@ DEFAULTS = {
 
 # Ajustes que solo se aplican al reiniciar el motor
 RESTART_KEYS = {"threads", "threads_batch", "n_ctx", "gpu_layers", "batch_size", "flash_attn", "cache_type", "mmap", "mlock", "llm_port", "vision", "backend", "llama_exe",
+                "rpc_servers", "llama_extra_args",
                 "spec_type", "tuning"}
 LAST_USE = [time.time()]   # ultima actividad del agente (para apagar el modelo por inactividad)
 SLOT_DIR = os.path.join(paths.HOME, "cache", "slots")   # lo que el motor ya leyó de cada conversación
@@ -228,7 +237,7 @@ BACKUPS_KEPT = 10        # copias diarias de los ajustes en data/respaldos
 # Claves de API: en settings.json (y en sus respaldos) solo queda esta marca; la clave va cifrada en la bóveda
 # (boveda.py: DPAPI en Windows, atada a la cuenta del usuario). Antes iban en claro y una herramienta del agente que
 # leyera los ajustes las veía (y las mandaba al modelo). En memoria los ajustes siguen teniendo la clave.
-SECRET_KEYS = ("external_key", "brave_key")
+SECRET_KEYS = ("external_key", "brave_key", "azure_speech_key")
 VAULT_REF = "@boveda"
 _VAULT_SEEN = {}         # nombre en la bóveda -> último valor leído o escrito (para no reescribirla en cada guardado)
 
@@ -1614,7 +1623,10 @@ class LLM:
         tb = threads_batch(cfg)
         if tb != int(cfg["threads"]):
             cmd += ["-tb", str(tb)]             # leer (cálculo) aprovecha todos los hilos; escribir (memoria), los núcleos físicos
-        if cfg["backend"] in ("cuda", "vulkan", "metal"):
+        rpc = rpc_list(cfg)
+        if rpc and not self.cpu_only:
+            cmd += ["--rpc", ",".join(rpc)]     # otros equipos de la red prestan su gráfica o su RAM: el modelo se reparte
+        if cfg["backend"] in ("cuda", "vulkan", "metal") or (rpc and not self.cpu_only):
             if self.cpu_only:
                 cmd += ["-dev", "none"]         # la gráfica falló al cargar el modelo: el mismo motor, en el procesador
             elif int(cfg["gpu_layers"]) >= 0:
@@ -1656,7 +1668,7 @@ class LLM:
                 cmd += ["--slot-save-path", SLOT_DIR]
         except Exception:
             pass
-        return cmd
+        return cmd + extra_args(cfg)
 
     # --- memoria de las conversaciones en disco
     # El motor guarda lo que ya leyó (su «KV») solo en memoria: al cerrar Jayth, apagar el modelo o cambiar de
@@ -2038,12 +2050,152 @@ class LLM:
 LLM_MGR = LLM()
 
 
+# ---------------------------------------------------------------- equipos grandes y varios ordenadores
+# Los modelos enormes (Kimi K3: 2,8 billones de parámetros, 466 GB en 1 bit) no caben en un solo equipo normal. llama.cpp
+# puede repartir uno entre varios ordenadores de la red: en cada uno corre ggml-rpc-server, que presta su gráfica o su
+# RAM, y el equipo que lleva Jayth lo usa con --rpc. Ojo: el servidor RPC no tiene contraseña; solo en una red de confianza.
+_BLOCKED_ARGS = {"-m", "--model", "-mu", "--model-url", "-hf", "-hfr", "--hf-repo", "--host", "--port", "--api-key",
+                 "--api-key-file", "--rpc"}
+
+
+def rpc_list(cfg=None):
+    """Equipos que prestan su gráfica o su RAM («IP:puerto»; sin puerto se usa el de ggml-rpc-server, 50052)."""
+    out = []
+    for s in (cfg or SET.snapshot()).get("rpc_servers") or []:
+        s = str(s).strip().replace("http://", "").replace("https://", "").rstrip("/")
+        if not s:
+            continue
+        if not re.search(r":\d+$", s) or s.startswith("[") and not re.search(r"\]:\d+$", s):
+            s += ":50052"
+        out.append(s)
+    return out
+
+
+def extra_args(cfg=None):
+    """Argumentos extra que el usuario quiere para llama-server (p. ej. «-sm row -ts 3,1» o «--numa distribute»), sin los
+    que Jayth necesita controlar (modelo, dirección, puerto, clave y equipos RPC, que tienen su propio ajuste)."""
+    import shlex
+    text = str((cfg or SET.snapshot()).get("llama_extra_args") or "").strip()
+    if not text:
+        return []
+    try:   # sin modo POSIX: las barras invertidas de rutas y patrones (-ot "blk\.\d+\.ffn_.*=CPU") se quedan como están
+        parts = [p[1:-1] if len(p) > 1 and p[0] == p[-1] and p[0] in "\"'" else p for p in shlex.split(text, posix=False)]
+    except ValueError:
+        parts = text.split()
+    out, skip = [], False
+    for p in parts:
+        if skip:
+            skip = False
+            if not p.startswith("-"):
+                continue
+        name = p.split("=", 1)[0]
+        if name in _BLOCKED_ARGS:
+            skip = "=" not in p
+            continue
+        out.append(p)
+    return out
+
+
+class RpcHost:
+    """Presta este equipo a otro Jayth de la red: arranca ggml-rpc-server (viene con llama.cpp) para que el otro reparta
+    un modelo usando la gráfica o la RAM de este. Se apaga al cerrar Jayth."""
+    def __init__(self):
+        self.proc = None
+        self.log = os.path.join(paths.HOME, "rpc-server.log")
+
+    def exe(self, cfg=None):
+        d = os.path.dirname((cfg or SET.snapshot()).get("llama_exe") or "")
+        for n in ("ggml-rpc-server", "rpc-server"):
+            p = os.path.join(d, osys.exe(n))
+            if d and os.path.isfile(p):
+                return p
+        return ""
+
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self):
+        """Arranca el servidor. Devuelve None o el texto del error."""
+        if self.running():
+            return None
+        cfg = SET.snapshot()
+        exe = self.exe(cfg)
+        if not exe:
+            return tr("El motor instalado no trae ggml-rpc-server. Actualízalo con «Cambiar o actualizar el motor…».")
+        port = int(cfg.get("rpc_port") or 50052)
+        cmd = [exe, "-H", "0.0.0.0", "-p", str(port), "-c", "-t", str(cfg["threads"])]
+        bindir = os.path.dirname(exe)
+        env = dict(os.environ)
+        if osys.LINUX:
+            env["LD_LIBRARY_PATH"] = bindir + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+        elif osys.MAC:
+            env["DYLD_LIBRARY_PATH"] = bindir + os.pathsep + env.get("DYLD_LIBRARY_PATH", "")
+        lf = open(self.log, "wb")
+        self.proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=bindir, env=env,
+                                     **osys.popen_kwargs())
+        for _ in range(20):
+            time.sleep(0.25)
+            if self.proc.poll() is not None:
+                tail = self.tail(8)
+                self.proc = None
+                return tr("El servidor RPC se cerró al arrancar: %s") % (tail.strip().splitlines()[-1] if tail.strip() else "?")
+        return None
+
+    def stop(self):
+        if self.running():
+            osys.kill_tree(self.proc.pid)
+            try:
+                self.proc.wait(5)
+            except Exception:
+                pass
+        self.proc = None
+
+    def tail(self, n=20):
+        try:
+            with open(self.log, "rb") as f:
+                return b"\n".join(f.read()[-6000:].splitlines()[-n:]).decode("utf-8", "replace")
+        except Exception:
+            return ""
+
+    @staticmethod
+    def addresses():
+        """Direcciones de este equipo en la red (las que hay que escribir en el otro Jayth)."""
+        import socket
+        ips = []
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ip = info[4][0]
+                if not ip.startswith("127.") and ip not in ips:
+                    ips.append(ip)
+        except OSError:
+            pass
+        try:                                    # la de la ruta por defecto (no envía nada: UDP sin datos)
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("192.0.2.1", 9))
+            ip = s.getsockname()[0]
+            s.close()
+            if ip not in ips and not ip.startswith("127."):
+                ips.insert(0, ip)
+        except OSError:
+            pass
+        return ips
+
+
+RPC_HOST = RpcHost()
+
+
 def shutdown():
     from . import harness
     for s in SESSIONS.values():
         if s.run:
             s.run.request_stop()
     LLM_MGR.stop()
+    RPC_HOST.stop()
+    try:                                        # el proceso de las voces naturales (si se usó)
+        from . import voice
+        voice.KOKORO.close()
+    except Exception:
+        pass
     harness.bg_stop_all()
     harness.mcp_stop_all()
 

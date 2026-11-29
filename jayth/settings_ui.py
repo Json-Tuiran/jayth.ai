@@ -605,6 +605,38 @@ class SettingsDialog(QDialog):
         self.field(v, "voice_lang", tr("Idioma del dictado"), "choice",
                    choices=[(tr("Detectar automáticamente"), ""), (tr("Español"), "es"), (tr("Inglés"), "en"), (tr("Portugués"), "pt"), (tr("Francés"), "fr"), (tr("Alemán"), "de"), (tr("Italiano"), "it"),
                             (tr("Japonés"), "ja"), (tr("Chino"), "zh")])
+        self.field(v, "tts_voice", tr("Voz para leer en voz alta"), "choice",
+                   choices=[(tr("Del sistema (la de tu Windows, macOS o Linux)"), "system"),
+                            (tr("Natural, en tu equipo · mujer (Dora en español, Heart en inglés)"), "kokoro:f"),
+                            (tr("Natural, en tu equipo · hombre (Álex en español, Michael en inglés)"), "kokoro:m"),
+                            (tr("Microsoft Azure · mujer (Dalia en español, Ava en inglés)"), "azure:f"),
+                            (tr("Microsoft Azure · hombre (Jorge en español, Andrew en inglés)"), "azure:m")],
+                   help=tr("Las naturales suenan como una persona, funcionan sin internet y el texto no sale de tu equipo: se "
+                           "descargan una vez (unos 400 MB). Las de Azure son las voces neuronales de Microsoft: necesitan tu "
+                           "clave de Azure Speech (tiene un nivel gratuito cada mes) y el texto se envía a Microsoft."))
+        self.field(v, "voice_rate", tr("Velocidad de lectura"), "choice",
+                   choices=[(tr("Lenta"), -0.3), (tr("Normal"), 0.0), (tr("Algo rápida"), 0.25), (tr("Rápida"), 0.5)])
+        tc = QFrame()
+        tc.setObjectName("noteBox")
+        tl = QVBoxLayout(tc)
+        tl.setContentsMargins(14, 12, 14, 12)
+        tr_ = QHBoxLayout()
+        self.tts_prep = btn(tr("Preparar las voces naturales"), "primary", self._tts_prepare, "acc_descargar")
+        tr_.addWidget(self.tts_prep)
+        tr_.addWidget(btn(tr("Probar la voz"), None, self._tts_try, "voz_altavoz"))
+        tr_.addStretch(1)
+        tl.addLayout(tr_)
+        self.tts_lbl = lbl("", "faint")
+        self.tts_lbl.setWordWrap(True)
+        tl.addWidget(self.tts_lbl)
+        v.addWidget(tc)
+        self._tts_timer = QTimer(self, interval=400, timeout=self._tts_show)
+        self._tts_show()
+        self.field(v, "azure_speech_key", tr("Clave de Azure Speech"), "secret",
+                   help=tr("Solo para las voces de Azure. Se crea gratis en portal.azure.com con un recurso «Speech» (el nivel "
+                           "gratuito incluye 500 000 caracteres al mes). Se guarda cifrada en este equipo."))
+        self.field(v, "azure_speech_region", tr("Región de Azure Speech"), "text", placeholder="eastus",
+                   help=tr("La región en la que creaste el recurso, por ejemplo eastus o westeurope."))
         self._section(v, tr("Memoria"))
         v.addWidget(lbl(tr("Lo que %s recuerda de ti entre conversaciones (lo guarda cuando le dices algo duradero, como «uso pnpm»). "
                         "Puedes editarlo o borrarlo.") % APP_NAME, "faint"))
@@ -837,10 +869,140 @@ class SettingsDialog(QDialog):
         self.field(v, "mlock", tr("Bloquear el modelo en la RAM (evita que el sistema lo mueva al disco)"), "bool",
                    help=tr("Útil si tienes RAM de sobra; si no, puede ralentizar el equipo."))
         self.field(v, "llm_port", tr("Puerto local del motor"), "int", min=1024, max=65535)
+        self._section(v, tr("Equipos grandes y varios ordenadores"))
+        self.field(v, "rpc_servers", tr("Repartir el modelo con otros equipos de la red"), "list", height=70,
+                   placeholder="192.168.1.20:50052",
+                   help=tr("Para modelos que no caben en un solo equipo (por ejemplo, Kimi K3). En cada equipo que vaya a ayudar, "
+                           "abre Jayth y pulsa «Prestar este equipo»; luego escribe aquí su dirección, una por línea. El motor "
+                           "usará también su gráfica o su RAM. La red tiene que ser rápida: mejor por cable."))
+        rc = QFrame()
+        rc.setObjectName("noteBox")
+        rl = QVBoxLayout(rc)
+        rl.setContentsMargins(14, 12, 14, 12)
+        rl.addWidget(lbl(tr("Prestar este equipo a otro Jayth"), "setLabel"))
+        rr = QHBoxLayout()
+        self.rpc_btn = btn("", None, self._rpc_toggle, "prof_cpu")
+        rr.addWidget(self.rpc_btn)
+        rr.addStretch(1)
+        rl.addLayout(rr)
+        self.rpc_lbl = lbl("", "faint")
+        self.rpc_lbl.setWordWrap(True)
+        self.rpc_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        rl.addWidget(self.rpc_lbl)
+        v.addWidget(rc)
+        self._rpc_show()
+        self.field(v, "rpc_port", tr("Puerto para prestar este equipo"), "int", min=1024, max=65535)
+        self.field(v, "llama_extra_args", tr("Argumentos extra del motor (avanzado)"), "text", placeholder="-sm row -ts 3,1",
+                   help=tr("Se añaden al encender el modelo con llama-server. Ejemplos: «-sm row -ts 3,1» reparte entre dos gráficas "
+                           "en proporción 3 a 1; «--numa distribute» ayuda en servidores con dos procesadores; «-ot exps=CPU» deja "
+                           "los expertos de un modelo MoE en la RAM. Jayth no deja cambiar el modelo, la dirección ni el puerto."))
         self._section(v, tr("Descargas"))
         self.field(v, "download_connections", tr("Conexiones simultáneas al descargar modelos"), "int", min=1, max=16,
                    help=tr("Varias conexiones aprovechan mejor tu internet (como un gestor de descargas). Pon 1 si tu red "
                         "o tu router van mal con muchas conexiones a la vez."))
+
+    # ---- permisos recordados («Permitir siempre» en las tarjetas de permiso)
+    def _perm_show(self):
+        keys = core.SET.snapshot().get("always_allow") or []
+        names = []
+        for k in keys:
+            kind, _, val = k.partition(":")
+            if kind == "peligro" and val in T.DANGER_KINDS:
+                names.append(T.DANGER_KINDS[val][0])
+            elif kind == "cat":
+                names.append(T.CATEGORIES.get(val, val))
+        self.perm_lbl.setText(", ".join(names) if names else
+                              tr("Ninguno. Cuando %s pida permiso, «Permitir siempre» lo guarda aquí y no vuelve a preguntar "
+                                 "por ese tipo de acción en ninguna conversación.") % APP_NAME)
+        self.perm_btn.setVisible(bool(names))
+
+    def _perm_forget(self):
+        self._save("always_allow", [])
+        self._perm_show()
+
+    # ---- voces naturales (voice.py)
+    _TTS_JOB = {"running": False, "text": "", "error": ""}
+
+    def _tts_show(self):
+        from . import voice as V
+        job = SettingsDialog._TTS_JOB
+        try:
+            ready = V.kokoro_ready()
+            self.tts_prep.setVisible(not ready and not job["running"])
+            if job["running"]:
+                self.tts_lbl.setText(tr("Preparando las voces naturales: %s") % job["text"])
+            elif job["error"]:
+                self.tts_lbl.setText(tr("No se pudieron preparar: %s") % job["error"])
+            elif ready:
+                self.tts_lbl.setText(tr("Voces naturales preparadas en este equipo (Dora, Álex, Heart y Michael)."))
+            else:
+                self.tts_lbl.setText(tr("Las voces naturales aún no están en este equipo: «Preparar» las descarga una vez "
+                                        "(unos 400 MB) y ya funcionan sin internet."))
+            if not job["running"]:
+                self._tts_timer.stop()
+        except RuntimeError:                               # la ventana de Ajustes ya se cerró
+            pass
+
+    def _tts_prepare(self):
+        from . import voice as V
+        import threading
+        job = SettingsDialog._TTS_JOB
+        if job["running"]:
+            return
+        job.update(running=True, text=tr("empezando…"), error="")
+
+        def prog(done, total, phase=""):
+            if total:
+                job["text"] = "%d %% · %s" % (int(100 * done / total), i18n.size(total))
+            elif phase:
+                job["text"] = str(phase)[:80]
+
+        def work():
+            try:
+                V.ensure_kokoro(prog)
+            except Exception as e:
+                job["error"] = str(e)
+            finally:
+                job["running"] = False
+        threading.Thread(target=work, daemon=True).start()
+        self._tts_timer.start()
+        self._tts_show()
+
+    def _tts_try(self):
+        from .desktop import speaker
+        sample = (tr("Hola, soy %s. Así sonará cuando te lea las respuestas.") % APP_NAME)
+        sp = speaker()
+        sp.speak(sample, core.SET.snapshot().get("voice_rate", 0.0))
+        if getattr(sp, "note", ""):
+            self.tts_lbl.setText(sp.note)
+
+    # ---- prestar este equipo a otro Jayth (ggml-rpc-server)
+    def _rpc_show(self):
+        h = core.RPC_HOST
+        if h.running():
+            port = int(core.SET.snapshot().get("rpc_port") or 50052)
+            ips = h.addresses() or ["?"]
+            self.rpc_btn.setText(tr("Dejar de prestarlo"))
+            self.rpc_lbl.setText(tr("Prestando este equipo. En el otro Jayth, escribe en «Repartir el modelo con otros equipos de "
+                                    "la red»: %s. La conexión no lleva contraseña: úsalo solo en tu red de casa o de la oficina.")
+                                 % "  ·  ".join("%s:%d" % (ip, port) for ip in ips))
+        else:
+            self.rpc_btn.setText(tr("Prestar este equipo"))
+            self.rpc_lbl.setText(tr("Deja que otro Jayth de tu red use la gráfica o la RAM de este equipo para un modelo enorme. "
+                                    "Se apaga al cerrar Jayth. Windows puede preguntar si el motor puede usar la red: permítelo "
+                                    "solo en redes privadas."))
+
+    def _rpc_toggle(self):
+        h = core.RPC_HOST
+        if h.running():
+            h.stop()
+        else:
+            err = h.start()
+            if err:
+                self._rpc_show()
+                self.rpc_lbl.setText(err)
+                return
+        self._rpc_show()
 
     # ---- ajuste medido del motor (ajuste.py)
     def _tune_show(self):
@@ -897,7 +1059,29 @@ class SettingsDialog(QDialog):
         self.field(v, "workspace", tr("Carpeta de trabajo del modo Chat"), "dir")
         self.field(v, "auto_allow_commands", tr("Comandos que se permiten sin preguntar"), "list", height=90,
                    placeholder="git status\nnpm test\npython -m pytest",
-                   help=tr("Uno por línea. Se aplica si el comando empieza así y no encadena otros (; | &). Las acciones delicadas siempre preguntan."))
+                   help=tr("Uno por línea. Se aplica si el comando empieza así y no encadena otros (; | &). Las acciones delicadas "
+                           "preguntan aparte (abajo, las que ya permitiste siempre)."))
+        self.field(v, "approval_timeout", tr("Si no respondes a un permiso"), "choice",
+                   choices=[(tr("Esperar mi respuesta"), 0), (tr("Denegarlo a los 5 minutos y seguir"), 5),
+                            (tr("Denegarlo a los 10 minutos y seguir"), 10), (tr("Denegarlo a los 30 minutos y seguir"), 30),
+                            (tr("Denegarlo a la hora y seguir"), 60)],
+                   help=tr("Para dejar a %s trabajando solo: si nadie responde, esa acción no se hace, el agente sigue con el "
+                           "resto de la tarea y al final te dice qué quedó pendiente de tu permiso.") % APP_NAME)
+        pc = QFrame()
+        pc.setObjectName("noteBox")
+        pl = QVBoxLayout(pc)
+        pl.setContentsMargins(14, 12, 14, 12)
+        pl.addWidget(lbl(tr("Permisos que diste para siempre"), "setLabel"))
+        self.perm_lbl = lbl("", "faint")
+        self.perm_lbl.setWordWrap(True)
+        pl.addWidget(self.perm_lbl)
+        pr_ = QHBoxLayout()
+        self.perm_btn = btn(tr("Olvidarlos"), None, self._perm_forget, "acc_eliminar")
+        pr_.addWidget(self.perm_btn)
+        pr_.addStretch(1)
+        pl.addLayout(pr_)
+        v.addWidget(pc)
+        self._perm_show()
         self._section(v, tr("Límites"))
         self.field(v, "max_steps", tr("Máximo de pasos por tarea"), "int", min=1, max=500)
         self.field(v, "command_timeout", tr("Tiempo máximo de cada comando"), "int", min=5, max=900, suffix=" s")

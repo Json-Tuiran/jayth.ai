@@ -660,18 +660,34 @@ class StepRow(QWidget):
             av = QVBoxLayout(self.approval)
             av.setContentsMargins(12, 10, 12, 10)
             if ev.get("danger"):
-                av.addWidget(TextView(tr("Acción delicada: revisa bien el detalle antes de permitirla. Esta se confirma siempre, también "
-                                         "en el modo automático."), "plain", color=C["warn"], size="9pt"))
+                p_ = ev.get("perm") or {}
+                av.addWidget(TextView(tr("Acción delicada: revisa bien el detalle antes de permitirla. Se pregunta también en el "
+                                         "modo automático, salvo que digas que se permita siempre.") if (p_.get("session") or p_.get("always"))
+                                      else tr("Acción delicada: revisa bien el detalle antes de permitirla. Esta se confirma siempre, también "
+                                              "en el modo automático."), "plain", color=C["warn"], size="9pt"))
             if ev.get("account"):
                 av.addWidget(TextView(tr("Actúa en tu cuenta de %s: puede publicar, enviar o gastar créditos.") % ev["account"], "plain",
                                       color=C["warn"], size="9pt"))
             bw = QWidget()
             row = FlowLayout(bw)
+            perm = ev.get("perm") or {}
             cat = T.CATEGORIES.get(ev["category"], ev["category"])
             opts = [(tr("Permitir"), "primary", "allow")]
-            if not ev.get("danger") and not ev.get("account"):     # lo delicado se confirma cada vez: sin «Siempre…»
+            if perm:            # hasta dónde se puede recordar depende del tipo (lo más grave se confirma cada vez)
+                if perm.get("session"):
+                    opts.append((tr("Siempre en esta conversación"), None, "allow_session"))
+                if perm.get("always"):
+                    opts.append((tr("Permitir siempre"), None, "allow_always"))
+            elif not ev.get("danger") and not ev.get("account"):    # conversación guardada con una versión anterior
                 opts.append((tr("Siempre «%s» aquí") % cat.lower(), None, "allow_category"))
             opts.append((tr("Denegar"), "danger", "deny"))
+            if perm.get("label") and (perm.get("session") or perm.get("always")):
+                av.addWidget(TextView(tr("Tipo de acción: %s. «Permitir siempre» no vuelve a preguntar por este tipo (se puede "
+                                         "olvidar en Ajustes › Agente y permisos).") % perm["label"] if perm.get("always") else
+                                      tr("Tipo de acción: %s.") % perm["label"], "plain", color=C["mut"], size="9pt"))
+            if perm.get("timeout"):
+                av.addWidget(TextView(tr("Si no respondes en %d minutos, no se hace y %s sigue con el resto de la tarea.")
+                                      % (perm["timeout"], APP_NAME), "plain", color=C["mut"], size="9pt"))
             for text, kind, dec in opts:
                 b = btn(text, kind)
                 b.clicked.connect(lambda _=False, d=dec: self._decide(d, on_decide))
@@ -784,10 +800,12 @@ class StepRow(QWidget):
         if self.approval:
             self.approval_wrap.hide()
         self.details.hide()
-        self._set("run" if decision in ("allow", "allow_category") else "denied")
+        self._set("run" if decision in ("allow", "allow_category", "allow_session", "allow_always") else "denied")
         said = decision[5:].strip() if (decision or "").startswith("deny:") else ""
-        if said and getattr(self, "said", None) is None:     # lo que le dijiste que hiciera en su lugar, bajo la acción
-            self.said = TextView(tr("Le pediste: «%s»") % said, "plain", color=C["mut"], size="9pt")
+        note = (tr("Le pediste: «%s»") % said if said else
+                tr("Sin respuesta a tiempo: no se hizo y el agente siguió con lo demás.") if decision == "timeout" else "")
+        if note and getattr(self, "said", None) is None:     # lo que le dijiste que hiciera en su lugar (o que nadie respondió)
+            self.said = TextView(note, "plain", color=C["mut"], size="9pt")
             w = QWidget()
             sl = QVBoxLayout(w)
             sl.setContentsMargins(30, 0, 6, 4)
@@ -2162,6 +2180,9 @@ class AssistantBlock(QWidget):
             self.b_speak.setIcon(icon("trans_detener", C["acc"], 13))
             self.b_speak.setToolTip(tr("Detener la lectura"))
             me = self
+            main = self.window()
+            if getattr(sp, "note", "") and hasattr(main, "toast"):     # la voz natural no está lista: lee la del sistema
+                main.toast(sp.note, icon_name="est_info")
 
             def watch():                       # cuando termina de leer, el botón vuelve a su estado
                 global _SPEAKING
@@ -2170,6 +2191,9 @@ class AssistantBlock(QWidget):
                 if sp.speaking():
                     return QTimer.singleShot(400, watch)
                 _SPEAKING = None
+                err = sp.error() if hasattr(sp, "error") else ""
+                if err and hasattr(main, "toast"):           # p. ej. Azure rechazó la clave o se quedó sin internet
+                    main.toast(tr("No se pudo leer con la voz elegida: %s") % err, icon_name="est_error", color=C["bad"])
                 try:
                     me.b_speak.setIcon(icon("voz_altavoz", C["mut"], 15))
                     me.b_speak.setToolTip(tr("Leer en voz alta"))

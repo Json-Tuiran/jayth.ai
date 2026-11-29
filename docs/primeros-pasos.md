@@ -53,8 +53,9 @@ Consejos:
 Junto al cuadro de mensaje está el **chip de permisos**:
 
 - **Preguntar** (recomendado al principio): Jayth te pide permiso antes de cambiar nada. Pulsas **Permitir** o **Denegar**.
-- **Automático:** trabaja sin preguntar, salvo en lo delicado (borrar, instalar programas, tocar el sistema…), que
-  siempre te pregunta.
+- **Automático:** trabaja sin preguntar, salvo en lo delicado (borrar, instalar programas, tocar el sistema…), que te
+  pregunta hasta que respondas **Siempre en esta conversación** o **Permitir siempre**; lo grave (formatear, `sudo`,
+  cambios del sistema) pregunta cada vez. Si nadie responde en 10 minutos, esa acción no se hace y Jayth sigue.
 
 Si el agente lee una página web que intenta darle órdenes escondidas, Jayth te avisa y te pide permiso para todo lo que
 siga en esa respuesta.

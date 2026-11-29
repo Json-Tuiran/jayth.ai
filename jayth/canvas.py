@@ -23,10 +23,10 @@ KIND_LABEL = {"html": tr("Página web"), "markdown": tr("Documento"), "svg": tr(
 
 
 def can_show(path):
-    """¿El lienzo sabe mostrar este archivo del disco? (documentos, imágenes, tablas y cualquier texto)"""
+    """¿El lienzo sabe mostrar este archivo del disco? (documentos, imágenes, audio, vídeo, tablas y cualquier texto)"""
     from .codeview import TEXT_EXT, IMG_EXT
-    from .docview import DOCS
-    return os.path.isfile(path) and os.path.splitext(path)[1].lower() in (DOCS | IMG_EXT | TEXT_EXT)
+    from .docview import DOCS, MEDIA
+    return os.path.isfile(path) and os.path.splitext(path)[1].lower() in (DOCS | IMG_EXT | TEXT_EXT | MEDIA)
 
 
 def file_item(path):

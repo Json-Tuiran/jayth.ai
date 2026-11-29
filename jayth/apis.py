@@ -22,11 +22,14 @@ _OUT_KEYS = ("max_output_tokens", "max_completion_tokens", "outputTokenLimit", "
 
 
 def is_local(url):
-    """¿Es un servidor de este equipo o de la red propia (Ollama, LM Studio, el de la oficina)?"""
+    """¿Es un servidor de este equipo o de la red propia (Ollama, LM Studio, el de la oficina, el servidor de casa al que
+    se entra por Tailscale)?"""
     h = (urllib.parse.urlparse(url or "").hostname or "").lower()
-    if not h or "." not in h or h.endswith((".local", ".lan", ".internal")):
+    if not h or "." not in h or h.endswith((".local", ".lan", ".internal", ".home.arpa", ".localdomain", ".ts.net")):
         return True
-    return bool(re.match(r"^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.0\.0\.0$|::1$)", h))
+    # privadas, y 100.64.0.0/10 (red compartida que usan Tailscale y otras VPN para los equipos propios)
+    return bool(re.match(r"^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|"
+                         r"169\.254\.|0\.0\.0\.0$|::1$|f[cd][0-9a-f]{2}:)", h))
 
 
 def _load():

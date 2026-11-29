@@ -63,8 +63,14 @@ Créé par Ing. Jeison Tuiran. Logiciel libre sous licence GPL-3.0. Web : https
 Ils se changent dans la pastille des autorisations de la zone de texte (pour cette conversation) ou dans **Paramètres ›
 Agent et autorisations › Autorisations par défaut**. Il y en a cinq : Lecture seule, Planifier, Demander, Modifier les
 fichiers et Automatique (la liste exacte avec leur description figure dans les données de cette version). Dans les modes
-qui demandent, chaque action affiche **Autoriser** et **Refuser**. Les actions sensibles (supprimer, installer, `sudo`,
-toucher au système ou à des chemins protégés) demandent toujours l'autorisation, même en Automatique. En **Planifier**,
+qui demandent, chaque action affiche **Autoriser** et **Refuser** et, selon le type d'action, **Toujours dans cette
+conversation** et **Toujours autoriser** (ce qui est toujours autorisé se voit et s'oublie dans **Paramètres › Agent
+et autorisations › Autorisations accordées pour toujours**). Les actions sensibles (supprimer, installer, fermer des
+programmes, scripts qui utilisent le réseau, agir sur un compte) demandent l'autorisation même en Automatique jusqu'à
+ce que vous disiez « toujours » ; les actions graves (formater, `sudo`, le registre, les dossiers système, les données
+privées de Jayth, les numéros de carte) sont confirmées à chaque fois. Si personne ne répond à une autorisation dans
+le délai de **Si vous ne répondez pas à une autorisation** (10 minutes par défaut), l'action n'est pas faite, l'agent
+poursuit le reste et le signale à la fin. En **Planifier**,
 l'agent étudie et propose un plan ; **Exécuter le plan** le met en œuvre (ou **Continuer à affiner**). Pour arrêter
 instantanément le contrôle de la souris : amener le pointeur dans le coin supérieur gauche de l'écran.
 
@@ -105,8 +111,11 @@ fait de sa réponse.
   groupe se replie en une ligne qui se déplie d'un clic. En haut, l'état indique depuis combien de temps il travaille
   (« En cours · local · 1:12 »).
 - **Autorisations :** en plus de **Autoriser** et **Refuser**, le champ « Ou dites-lui quoi faire à la place et appuyez sur Entrée… » refuse l'action et transmet
-  l'indication à l'agent ; sous l'action apparaît « Vous avez demandé : « … » ». « Toujours « … » ici » n'est pas proposé pour les actions sensibles
-  ni pour les actions sur des comptes connectés : elles sont confirmées à chaque fois.
+  l'indication à l'agent ; sous l'action apparaît « Vous avez demandé : « … » ». **Toujours dans cette conversation**
+  ne redemande plus pour ce type d'action dans la conversation ; **Toujours autoriser**, dans aucune (ce n'est pas
+  proposé pour les actions graves ni pour les comptes connectés, et la suppression par commande, les modifications Git
+  irréversibles, les tâches planifiées et les dossiers système ne sont retenus que dans la conversation). Si vous ne
+  répondez pas à temps, sous l'action apparaît « Pas de réponse à temps : rien n'a été fait… ».
 - **Plan :** en appuyant sur **Exécuter le plan**, le chat affiche la marque « Vous avez approuvé le plan : il s'exécute étape par étape ».
 - **Contrôle de l'ordinateur :** pendant qu'il utilise la souris et le clavier, un avis en haut de l'écran propose
   **Pause** (l'agent attend et l'utilisateur peut se servir de la souris ; ensuite, **Reprendre**) et **Arrêter**. Si
@@ -160,7 +169,9 @@ l'agent termine (ou l'arrêter).
   droit : Ouvrir, Ouvrir avec son application, Nouveau fichier…, Nouveau dossier…, Renommer, Copier le chemin, Copier le
   chemin relatif, Mettre à la corbeille. **Aller à un fichier…** avec Ctrl+P.
 - **Éditeur :** onglets (Ctrl+S enregistre, Ctrl+W ferme). Markdown, HTML, SVG et CSV s'ouvrent en **Aperçu** ; on passe
-  à **Code** pour les modifier. Word, Excel, PowerPoint et PDF s'affichent en lecture seule ; les images, avec zoom.
+  à **Code** pour les modifier. Word, Excel, PowerPoint et PDF s'affichent en lecture seule ; les images, avec zoom ;
+  l'audio et la vidéo (MP4, MOV, MKV, WebM, MP3, WAV, M4A, FLAC, OGG…), avec leur lecteur (rien ne se lit avant
+  d'appuyer sur lecture ; barre d'espace, ←/→ pour se déplacer de 5 s et M pour couper le son).
   **Ouvrir avec son application** ouvre le fichier avec l'application du système. **Retour à la ligne** (Alt+Z) pour les
   lignes longues.
 - **Enregistrement automatique (sauvegarde auto) :** par défaut, il enregistre après 1 seconde sans frappe. Se change
@@ -214,7 +225,8 @@ nouvelle version (v1 sur n).
   dossier de travail avec le nom du contenu (sans remplacer aucun fichier).
 - **Documents sur le canevas :** quand l'agent crée un Word, Excel, PowerPoint ou PDF, sa carte dans le chat a
   **Voir**, qui l'ouvre sur le canevas en lecture seule (ainsi que les images, tableaux CSV et fichiers modifiés que
-  vous cliquez dans la carte des modifications). Si le fichier change, le canevas affiche la nouvelle version. Dans
+  vous cliquez dans la carte des modifications, ainsi que l'audio et la vidéo avec leur lecteur). Si le fichier
+  change, le canevas affiche la nouvelle version. Dans
   « ⋯ » : Ouvrir avec son application, Afficher dans le dossier et Copier le chemin ; pour le corriger, **Demander une
   modification** donne à l'agent le nom et le chemin.
 - **Télécharger une copie…** enregistre une copie du fichier où vous voulez (en commençant par Téléchargements) :
@@ -291,7 +303,9 @@ dans les deux cas ; s'il manque quelque chose, Jayth indique quoi installer.
   répondre), un dépôt saisi à la main (utilisateur/Modèle-GGUF), votre propre fichier .gguf ou un dossier avec le modèle
   original (config.json + .safetensors), que Jayth convertit en GGUF sur l'ordinateur. On choisit la quantification
   (celle recommandée est marquée) et, si elle existe, la **vision** pour que le modèle voie les images et les captures.
-- **Modèles par API…** : OpenAI, Claude, Gemini, Ollama, LM Studio ou un autre serveur compatible avec OpenAI. Aussi
+- **Modèles par API…** : OpenAI, Claude, Gemini, Ollama, LM Studio ou un autre serveur compatible avec OpenAI (y
+  compris le vôtre avec llama.cpp, vLLM ou SGLang, sur votre réseau ou via Tailscale : Jayth le traite comme votre
+  propre serveur, sans clé). Aussi
   dans **Paramètres › Modèles › Fournisseur** (URL, nom du modèle et clé). Avec un modèle par API, Jayth demande au
   service combien de contexte et de sortie ce modèle accepte et utilise ces valeurs (avec un plafond de 200 000
   tokens par étape pour contenir la dépense), s'adapte tout seul si le service refuse un paramètre, autorise des
@@ -325,7 +339,12 @@ environ 10 Go libres et de petits modèles comme Gemma 4 E4B ; sans carte graph
 écrit environ 5 (mesuré sur un i5-8250U), et la première réponse de chaque conversation peut prendre quelques minutes.
 **Recommandé :** 16 Go ou plus et une carte graphique de 8 Go (NVIDIA, AMD ou Intel Arc) ou un Mac à puce Apple avec
 16 Go, pour des modèles moyens (8–14 B), plusieurs fois plus rapide. **Idéal :** carte graphique de 16–24 Go ou Mac avec
-32 Go ou plus, pour de grands modèles (27–32 B), les meilleurs comme agents. Sans ordinateur puissant, un modèle par API
+32 Go ou plus, pour de grands modèles (27–32 B), les meilleurs comme agents. **Sans limites :** stations de travail ou
+serveurs avec beaucoup de RAM (de 256 Go à plus de 1 To) et plusieurs cartes graphiques, un Mac Studio avec 192–512 Go
+ou plusieurs ordinateurs ensemble, pour des modèles énormes (Qwen3.5 397B, GLM-5, DeepSeek V4 ou Kimi K3, qui occupe à
+partir de 466 Go en 1 bit) : Jayth répartit le modèle entre cartes graphiques et RAM et, avec **Grosses machines et
+plusieurs ordinateurs** (Paramètres › Performances), aussi entre plusieurs ordinateurs du réseau. Sans ordinateur
+puissant, un modèle par API
 (Claude, Gemini, OpenRouter) est rapide sur n'importe quel ordinateur, en payant le service. Si c'est lent : un modèle
 plus petit, **Optimiser pour cet ordinateur** ou un modèle par API.
 
@@ -373,7 +392,11 @@ options (avec leur nom exact) :
     notification », « M'avertir quand l'agent a besoin de mon approbation », « Raccourci de la fenêtre rapide ».
 - **Personnalisation :** « Comment voulez-vous qu'il vous appelle ? », « Que doit savoir Jayth sur vous ? », « Comment
   voulez-vous qu'il réponde ? », « Langue des réponses », « Instructions supplémentaires pour l'agent ».
-  - **Voix :** « Précision de la dictée », « Langue de la dictée ».
+  - **Voix :** « Précision de la dictée », « Langue de la dictée », « Voix pour la lecture à voix haute » (celle du
+    système ; naturelle sur votre ordinateur, féminine —Dora en espagnol, Heart en anglais— ou masculine —Álex,
+    Michael—, sans internet ; ou Microsoft Azure avec votre clé : Dalia, Ava, Jorge, Andrew), « Vitesse de lecture »,
+    **Préparer les voix naturelles** (téléchargées une seule fois, environ 400 Mo), **Tester la voix**, « Clé Azure
+    Speech » et « Région Azure Speech ».
   - **Mémoire :** « Utiliser la mémoire (retenir des choses entre les conversations) », la liste des souvenirs (ajouter,
     modifier ou supprimer) et **Effacer toute la mémoire**.
 - **Modèles :** le modèle actif, **Gérer les modèles…**, **Ajouter un modèle…**, **Assistant de configuration…** et
@@ -392,9 +415,16 @@ options (avec leur nom exact) :
   - **Paramètres du moteur :** « Threads CPU », « Threads en lecture », « Couches sur le GPU », « Taille de lot », « Contexte compressé »,
     « Flash attention », « Charger le modèle avec mmap (démarrage plus rapide) », « Verrouiller le modèle en RAM
     (empêche le système de le déplacer sur le disque) », « Port local du moteur ».
+  - **Grosses machines et plusieurs ordinateurs :** « Répartir le modèle avec d'autres ordinateurs du réseau » (une
+    adresse IP:port par ligne), « Prêter cet ordinateur à un autre Jayth » (bouton **Prêter cet ordinateur** /
+    **Arrêter de le prêter** ; démarre le serveur RPC de llama.cpp, sans mot de passe : uniquement sur des réseaux de
+    confiance), « Port pour prêter cet ordinateur » et « Arguments supplémentaires du moteur (avancé) » (p. ex.
+    `-sm row -ts 3,1`, `--numa distribute`, `-ot exps=CPU` ; ils ne permettent pas de changer le modèle, l'adresse ni
+    le port).
   - **Téléchargements :** « Connexions simultanées lors du téléchargement des modèles ».
-- **Agent et autorisations :** « Autorisations par défaut », « Dossier de travail du mode Chat », « Commandes autorisées
-  sans demander ».
+- **Agent et autorisations :** « Autorisations par défaut », « Dossier de travail du mode Chat », « Commandes
+  autorisées sans demander », « Si vous ne répondez pas à une autorisation » (attendre, ou refuser au bout de 5, 10,
+  30 ou 60 minutes et continuer) et « Autorisations accordées pour toujours » (avec **Les oublier**).
   - **Limites :** « Nombre maximal d'étapes par tâche », « Durée maximale de chaque commande », « Texte maximal que le
     modèle reçoit de chaque action », « Envoyer les captures et images au modèle (s'il a la vision) », « Images récentes
     mémorisées ».

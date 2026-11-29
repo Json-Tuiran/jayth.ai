@@ -437,11 +437,23 @@ def model_size(params):
     return params * Q4_BYTES + 0.25 * GB
 
 
+def ram_bandwidth(hw):
+    """Velocidad útil aproximada de la memoria principal (bytes/s) para escribir con el procesador o la memoria unificada.
+    Portátil o sobremesa: ~14 GB/s medidos. Mac: según el chip (Pro ~200, Max ~400, Ultra ~800 GB/s teóricos). Estaciones y
+    servidores con mucha RAM tienen 4–12 canales: con 192 GB o más se supone uno así (~150 GB/s útiles, prudente)."""
+    cpu = (hw.get("cpu") or "").lower()
+    if hw.get("unified"):
+        return 450e9 if "ultra" in cpu else 250e9 if " max" in cpu else 130e9 if " pro" in cpu else 90e9
+    if (hw.get("ram") or 0) >= 192 * GB:
+        return 150e9
+    return 14e9
+
+
 def est_speed(entry, hw):
     """Tokens por segundo aproximados al generar: la memoria se lee entera por cada palabra (solo los expertos activos
-    en los MoE). CPU de portatil ~14 GB/s utiles; GPU NVIDIA ~250 GB/s; memoria unificada de Apple ~90 GB/s."""
+    en los MoE). GPU NVIDIA ~250 GB/s si el modelo cabe entero en ella; si no, la de la RAM (ram_bandwidth)."""
     size = model_size(entry["params"])
-    bw = 250e9 if (hw.get("vram") and size <= hw["vram"] - 1.0 * GB) else (90e9 if hw.get("unified") else 14e9)
+    bw = 250e9 if (hw.get("vram") and size <= hw["vram"] - 1.0 * GB) else ram_bandwidth(hw)
     per_token = entry.get("active", entry["params"]) * Q4_BYTES
     return 0.6 * bw / max(per_token, 1)
 

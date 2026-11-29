@@ -48,7 +48,11 @@ Cada enlace baja directamente la última versión para ese sistema. Todas las ve
   cuenta (inicias sesión en su página; Jayth no ve tu contraseña y guarda el permiso cifrado). Lo que cambie algo en tu
   cuenta —enviar, publicar, gastar créditos— siempre te lo pregunta.
 - **Cualquier modelo:** descarga GGUF de Hugging Face desde la propia app (lista las cuantizaciones y marca cuáles caben
-  en tu equipo), usa un `.gguf` que ya tengas, o conéctate a un servidor compatible con OpenAI (Ollama, LM Studio, otro PC).
+  en tu equipo), usa un `.gguf` que ya tengas, o conéctate a un servidor compatible con OpenAI (Ollama, LM Studio, vLLM,
+  SGLang, llama.cpp; en tu red o por Tailscale). Con modelos enormes, como Kimi K3, reparte uno entre varios ordenadores.
+- **Audio, vídeo y voz:** el visor de archivos y el lienzo reproducen audio y vídeo, y te lee las respuestas en voz alta
+  con voces naturales que funcionan sin internet (Kokoro: de mujer y de hombre, en español e inglés) o con las de
+  Microsoft Azure usando tu clave.
 - **Se adapta al hardware:** detecta RAM, CPU y GPU; descarga la compilación oficial de llama.cpp adecuada
   (Metal en Mac con Apple Silicon, CUDA para NVIDIA, Vulkan para AMD/Intel Arc, o CPU) y recomienda la cuantización.
 - **Sin nube:** después de descargar el modelo funciona sin internet. Las herramientas web solo se usan si hay conexión.
@@ -58,7 +62,8 @@ Cada enlace baja directamente la última versión para ese sistema. Todas las ve
   simplificado; el agente responde en el idioma en que le escribas.
 - **Conoce la propia app:** pregúntale dónde está un ajuste o cómo se hace algo en Jayth; consulta su guía integrada y
   los datos de tu instalación en lugar de inventar.
-- **Control total:** modos de permiso, botones Permitir/Denegar por acción, botón Detener y failsafe del ratón. Tus
+- **Control total:** modos de permiso, botones Permitir/Denegar por acción (con «Siempre en esta conversación» y
+  «Permitir siempre», para no responder lo mismo una y otra vez), botón Detener y failsafe del ratón. Tus
   mensajes se pueden **editar y reenviar**, **reintentar**, **volver a ese punto** (deshaciendo o no los cambios de
   archivos) o abrir en una **conversación nueva desde ahí**.
 - **Dos modos:** Chat para cualquier tarea y **Jayth Code** para proyectos (árbol de archivos, editor con guardado
@@ -183,9 +188,12 @@ irm https://raw.githubusercontent.com/Json-Tuiran/jayth.ai/main/install.ps1 | ie
 | Chat | El agente cuenta lo que va haciendo; cada acción es una línea con su icono que se despliega para ver el comando o el cambio exacto y su resultado |
 | Navegador de Jayth (botón del globo) | Webs que el agente usa a la vista: buscar, pulsar, rellenar formularios (las contraseñas las escribes tú) |
 
-**Modos de permiso:** las acciones delicadas (borrar, instalar, `sudo`, tocar el sistema o rutas protegidas) **siempre**
-piden confirmación, incluso en modo Automático. Para abortar el control del ratón al instante, lleva el cursor a la esquina
-superior izquierda de la pantalla.
+**Modos de permiso:** las acciones delicadas (borrar, instalar, cerrar programas, scripts que usan la red, actuar en tus
+cuentas) piden confirmación, incluso en modo Automático, hasta que respondas «Siempre en esta conversación» o «Permitir
+siempre» (lo recordado se puede olvidar en Ajustes › Agente y permisos). Lo grave —formatear, `sudo`, el registro, carpetas del
+sistema, los datos privados de Jayth, números de tarjeta— se confirma cada vez. Si dejas a Jayth trabajando solo y nadie
+responde a un permiso en 10 minutos (configurable), esa acción no se hace y el agente sigue con lo demás y te lo cuenta
+al final. Para abortar el control del ratón al instante, lleva el cursor a la esquina superior izquierda de la pantalla.
 
 ## Herramientas del agente
 
@@ -239,10 +247,15 @@ gráfica. Con más potencia, respuestas más rápidas y modelos más capaces, qu
 | **Mínimo:** procesador de 4 núcleos (2018 o posterior), 8 GB de RAM (16 recomendados), sin tarjeta gráfica, unos 10 GB libres | Modelos pequeños, como Gemma 4 E4B (unos 4 GB). Lee unos 22 tokens/s y escribe unos 5 (medido, ver [Velocidad medida](#velocidad-medida)). Va bien para tareas cortas y concretas; la primera respuesta de cada conversación puede tardar unos minutos y las tareas largas, bastante más. |
 | **Recomendado:** 16 GB de RAM o más y una tarjeta gráfica con 8 GB (NVIDIA, AMD o Intel Arc), o un Mac con chip Apple y 16 GB | Modelos medianos (de unos 8 a 14 mil millones de parámetros), más capaces y varias veces más rápidos. Las gráficas integradas no suelen ayudar. |
 | **Ideal:** tarjeta gráfica con 16–24 GB, o Mac con chip Apple y 32 GB o más | Modelos grandes (27–32 mil millones, como Qwen3.8 27B) con respuestas fluidas. Sin gráfica también funcionan, pero muy despacio (menos de 1 token/s en el portátil de prueba). |
+| **Sin límites:** estaciones o servidores con mucha RAM (de 256 GB a más de 1 TB) y varias gráficas, un Mac Studio con 192–512 GB, o varios ordenadores juntos | Modelos enormes como Qwen3.5 397B, GLM-5, DeepSeek V4 o Kimi K3 (2,8 billones de parámetros; desde 466 GB en 1 bit). Jayth reparte el modelo entre las gráficas y la RAM, puede repartirlo entre varios equipos de tu red (llama.cpp RPC) y acepta argumentos avanzados del motor: Ajustes › Rendimiento › Equipos grandes y varios ordenadores. |
 | **Sin un equipo potente** | Un modelo por API (Claude, Gemini, OpenRouter): rápido en cualquier ordenador; pagas al servicio lo que uses y tus mensajes pasan por él. |
 
 El asistente del primer arranque muestra qué modelos caben en tu equipo y su velocidad aproximada, y **Optimizar para
 este equipo** (Ajustes › Rendimiento) mide el tuyo y elige la configuración más rápida.
+
+¿Ya tienes tu propio servidor de modelos (llama.cpp, vLLM, SGLang, Ollama o LM Studio) en tu red o por Tailscale?
+Conéctalo en **Modelos por API › Otro servidor compatible con OpenAI**: Jayth lo trata como un servidor propio (sin clave
+obligatoria y con el esfuerzo de razonamiento que admita).
 
 ## Compilar los paquetes
 

@@ -56,9 +56,14 @@ Created by Ing. Jeison Tuiran. Free software licensed under GPL-3.0. Web: https:
 They're changed in the permissions chip of the message box (for that conversation) or in **Settings › Agent and
 permissions › Default permissions**. There are five: Read only, Plan, Ask, Edit files and Automatic (the exact list
 with descriptions is in this version's data). In the modes that ask, each action shows **Allow** and
-**Deny**. Sensitive actions (deleting, installing, `sudo`, touching the system or protected paths) always ask for
-permission, even in Automatic. In **Plan** the agent researches and proposes a plan; **Run the plan** carries it out
-(or **Keep refining**). To instantly stop mouse control: move the pointer to the top-left corner of the
+**Deny** and, depending on the type of action, **Always in this conversation** and **Always allow** (what you always
+allowed is listed, and can be forgotten, in **Settings › Agent and permissions › Permissions you granted for good**).
+Sensitive actions (deleting, installing, closing programs, scripts that use the network, acting on an account) ask for
+permission even in Automatic until you say “always”; serious ones (formatting, `sudo`, the registry, system folders,
+Jayth's private data, card numbers) are confirmed every time. If nobody answers a permission request within the time
+set in **If you don't answer a permission request** (10 minutes by default), that action isn't done, and the agent
+goes on with the rest and tells you at the end. In **Plan** the agent researches and proposes a plan; **Run the plan**
+carries it out (or **Keep refining**). To instantly stop mouse control: move the pointer to the top-left corner of the
 screen.
 
 What the agent reads on web pages or connected services reaches it marked as data, not as orders; if it contains text that
@@ -95,8 +100,11 @@ change. When the agent used tools, the “Worked for 3 min 12 s” line separate
   group folds into one line that expands with a click. At the top, the status shows how long it has been working
   (“Working · local · 1:12”).
 - **Permissions:** besides **Allow** and **Deny**, the field “Or tell it what to do instead and press Enter…” denies the action and passes the instruction
-  to the agent; below the action it shows “You asked: “…””. “Always “…” here” is not offered for sensitive actions or for actions on
-  connected accounts: those are confirmed every time.
+  to the agent; below the action it shows “You asked: “…””. **Always in this conversation** doesn't ask again about
+  that type of action in the conversation; **Always allow** doesn't ask in any of them (it isn't offered for serious
+  actions or connected accounts, and deleting with commands, Git changes that can't be undone, scheduled tasks and
+  system folders are only remembered in the conversation). If you don't answer in time, below the action it shows “No
+  answer in time: it wasn't done…”.
 - **Plan:** when you press **Run the plan**, the chat shows the marker “You approved the plan: running it step by step”.
 - **Computer control:** while it uses the mouse and keyboard, a notice at the top of the screen has **Pause** (the agent
   waits and the user can use the mouse; then **Resume**) and **Stop**. If the agent is about to click where the
@@ -142,7 +150,9 @@ the summary of a very long conversation. You have to wait for the agent to finis
   its app, New file…, New folder…, Rename, Copy path, Copy relative path, Move to Trash. **Go to a file…** with
   Ctrl+P.
 - **Editor:** tabs (Ctrl+S saves, Ctrl+W closes). Markdown, HTML, SVG and CSV open in **Preview**; switch to **Code**
-  to edit. Word, Excel, PowerPoint and PDF are shown read-only; images, with zoom. **Open with its app** opens the file
+  to edit. Word, Excel, PowerPoint and PDF are shown read-only; images, with zoom; audio and video (MP4, MOV, MKV,
+  WebM, MP3, WAV, M4A, FLAC, OGG…), with their player (nothing plays until you press play; Spacebar, ←/→ to skip 5 s
+  and M to mute). **Open with its app** opens the file
   with the system app. **Wrap lines** (Alt+Z) for long lines.
 - **Save files automatically (autosave):** by default it saves after 1 second without typing. Change it in
   **Settings › General › Jayth Code editor** (also when switching tabs or windows, or off: save with Ctrl+S). A tab
@@ -190,7 +200,8 @@ next to the chat («View on the canvas»), with preview and code. Each change is
   content's name (without replacing any file).
 - **Documents on the canvas:** when the agent creates a Word, Excel, PowerPoint or PDF file, its card in the chat has
   **View**, which opens it on the canvas in read-only mode (also images, CSV tables and changed files you click in the
-  changes card). If the file changes, the canvas shows the new version. In «⋯»: Open with its app, Show in folder
+  changes card, and audio and video with their player). If the file changes, the canvas shows the new version. In «⋯»:
+  Open with its app, Show in folder
   and Copy the path; to fix something, **Ask for a change** gives the agent the name and the path.
 - **Download a copy…** saves a copy of the file wherever you choose (starting in Downloads): it is on the document
   card, on each file of the changes card, in the image viewer and in the canvas «⋯». In the chat, the Markdown, CSV,
@@ -260,8 +271,9 @@ what to install.
   by hand (user/Model-GGUF), your own .gguf file, or a folder with the original model (config.json + .safetensors),
   which Jayth converts to GGUF on the computer. You pick the quantization (the recommended one is marked) and, if
   available, **vision** so the model can see images and screenshots.
-- **API models…**: OpenAI, Claude, Gemini, Ollama, LM Studio or another OpenAI-compatible server. Also in
-  **Settings › Models › Provider** (URL, model name and key). With an API model, Jayth asks the service how much
+- **API models…**: OpenAI, Claude, Gemini, Ollama, LM Studio or another OpenAI-compatible server (also your own with
+  llama.cpp, vLLM or SGLang, on your network or over Tailscale: Jayth treats it as your own server, with no key). Also
+  in **Settings › Models › Provider** (URL, model name and key). With an API model, Jayth asks the service how much
   context and output that model supports and uses them (capped at 200,000 tokens per step to keep costs down),
   adapts on its own if the service rejects a parameter, allows longer turns (120 steps) and offers the agent
   **helpers**: subtasks done by another copy of the model, from which only the report comes back. The agent decides
@@ -289,7 +301,11 @@ small models like Gemma 4 E4B; without a GPU it reads about 22 tokens/s and writ
 and the first answer in each conversation can take a few minutes. **Recommended:** 16 GB or more and a graphics card
 with 8 GB (NVIDIA, AMD or Intel Arc) or an Apple-chip Mac with 16 GB, for medium models (8–14 B), several times faster.
 **Ideal:** a graphics card with 16–24 GB or a Mac with 32 GB or more, for big models (27–32 B), the best as agents.
-Without a powerful computer, an API model (Claude, Gemini, OpenRouter) is fast on any computer, paying the service.
+**No limits:** workstations or servers with lots of RAM (from 256 GB to over 1 TB) and several graphics cards, a Mac
+Studio with 192–512 GB or several computers together, for huge models (Qwen3.5 397B, GLM-5, DeepSeek V4 or Kimi K3,
+which takes from 466 GB at 1 bit): Jayth splits the model between graphics cards and RAM and, with **Big machines and
+multiple computers** (Settings › Performance), also across several computers on the network. Without a powerful
+computer, an API model (Claude, Gemini, OpenRouter) is fast on any computer, paying the service.
 If it's slow: a smaller model, **Optimize for this computer**, or an API model.
 
 ## Engine and performance
@@ -333,7 +349,10 @@ names):
     approval”, “Quick window shortcut”.
 - **Personalization:** “What should it call you?”, “What should Jayth know about you?”, “How do you want it to
   respond?”, “Response language”, “Additional instructions for the agent”.
-  - **Voice:** “Dictation accuracy”, “Dictation language”.
+  - **Voice:** “Dictation accuracy”, “Dictation language”, “Voice for reading aloud” (system; natural on your
+    computer, female —Dora in Spanish, Heart in English— or male —Álex, Michael—, offline; or Microsoft Azure with
+    your key: Dalia, Ava, Jorge, Andrew), “Reading speed”, **Prepare the natural voices** (downloaded once, about
+    400 MB), **Test the voice**, “Azure Speech key” and “Azure Speech region”.
   - **Memory:** “Use memory (remember things across conversations)”, the list of memories (add, edit or delete) and
     **Clear all memory**.
 - **Models:** the active model, **Manage models…**, **Add model…**, **Setup wizard…** and “Folder where models are
@@ -350,8 +369,15 @@ names):
   - **Engine settings:** “CPU threads”, “Threads for reading”, “GPU layers”, “Batch size”, “Compressed context”, “Flash attention”, “Load
     the model with mmap (faster startup)”, “Lock the model in RAM (keeps the system from moving it to disk)”,
     “Engine local port”.
+  - **Big machines and multiple computers:** “Split the model across other computers on the network” (one IP:port
+    address per line), “Lend this computer to another Jayth” (**Lend this computer** / **Stop lending it** button; it
+    starts llama.cpp's RPC server, with no password: only on trusted networks), “Port for lending this computer” and
+    “Extra engine arguments (advanced)” (e.g. `-sm row -ts 3,1`, `--numa distribute`, `-ot exps=CPU`; they can't
+    change the model, the address or the port).
   - **Downloads:** “Simultaneous connections when downloading models”.
-- **Agent and permissions:** “Default permissions”, “Chat mode working folder”, “Commands allowed without asking”.
+- **Agent and permissions:** “Default permissions”, “Chat mode working folder”, “Commands allowed without asking”, “If
+  you don't answer a permission request” (wait, or deny it after 5, 10, 30 or 60 minutes and continue) and
+  “Permissions you granted for good” (with **Forget them**).
   - **Limits:** “Maximum steps per task”, “Maximum time per command”, “Maximum text the model receives from each
     action”, “Send screenshots and images to the model (if it has vision)”, “Recent images it remembers”.
 - **Tools:** “Allow internet access (search, read pages and download)”, “Allow computer control (mouse, keyboard,

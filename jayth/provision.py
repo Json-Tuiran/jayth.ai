@@ -35,7 +35,7 @@ LABS = [(r"^(qwen|qwq)", "Alibaba (Qwen)"), (r"^(gemma|medgemma|codegemma|shield
         (r"^mimo", "Xiaomi"), (r"^longcat", "Meituan"), (r"^dots", "rednote"), (r"^minicpm", "OpenBMB"), (r"^hy-", "Tencent"),
         (r"^smol", "Hugging Face"), (r"^moondream", "Moondream"), (r"gemma", "Google"), (r"^autoglm", "Zhipu AI (Z.ai)")]
 # parametros activos de MoE conocidos cuyo nombre no los indica (para estimar bien la velocidad)
-KNOWN_ACTIVE = [(r"(?i)deepseek-(v3|r1|v4)", 37e9), (r"(?i)kimi-k", 32e9), (r"(?i)^glm-4\.[5-9](?!.*(air|flash))", 32e9),
+KNOWN_ACTIVE = [(r"(?i)deepseek-(v3|r1|v4)", 37e9), (r"(?i)kimi-k3", 104e9), (r"(?i)kimi-k", 32e9), (r"(?i)^glm-4\.[5-9](?!.*(air|flash))", 32e9),
                 (r"(?i)^glm-5", 40e9), (r"(?i)glm-4\.\d-air", 12e9), (r"(?i)minimax-m", 10e9), (r"(?i)llama-4-(maverick|scout)", 17e9),
                 (r"(?i)longcat-flash", 27e9), (r"(?i)mimo-v2[\d.]*-flash", 15e9), (r"(?i)step-?3", 11e9), (r"(?i)mistral-large-3", 41e9),
                 (r"(?i)qwen3-coder-next|qwen3-next", 3e9), (r"(?i)glm-4\.7-flash", 3e9)]

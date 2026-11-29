@@ -219,7 +219,8 @@ class CodeEditor(QPlainTextEdit):
 
 class FileTab(QWidget):
     """Una pestaña del editor. Elige cómo mostrar cada archivo: código con colores; Markdown formateado (y «Código» para
-    editarlo); HTML, SVG y CSV con vista previa; Word, Excel, PowerPoint y PDF en modo lectura; imágenes con zoom."""
+    editarlo); HTML, SVG y CSV con vista previa; Word, Excel, PowerPoint y PDF en modo lectura; imágenes con zoom; audio y
+    vídeo con su reproductor."""
     changed = Signal()
     open_file = Signal(str)        # un enlace de la vista previa lleva a otro archivo del proyecto
 
@@ -246,6 +247,12 @@ class FileTab(QWidget):
             self.preview.layout().itemAt(0).widget().layout().addWidget(self._open_btn())
             v.addWidget(self.preview)
             self.reload()
+            return
+        if ext in DV.MEDIA:                                  # audio o vídeo: su reproductor (no suena hasta pulsar ▶)
+            self.kind = "media"
+            v.addWidget(self._bar("%s · %s" % (DV.DOC_KIND.get(ext, ""), _human(size)), toggle=False))
+            self.preview = DV.MediaView(path)
+            v.addWidget(self.preview, 1)
             return
         if ext in DV.DOCS:                                   # documento de Office o PDF: solo lectura
             self.kind = "doc"
@@ -409,6 +416,8 @@ class FileTab(QWidget):
                 except OSError:
                     size = ""
                 p.set_pixmap(pm, "%d × %d · %s" % (pm.width(), pm.height(), size) if not pm.isNull() else "")
+            elif self.kind == "media":
+                p.reload()
             elif self.kind == "doc":
                 if isinstance(p, DV.Reader):
                     p.show_html(DV.document_html(self.path))

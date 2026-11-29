@@ -61,8 +61,14 @@ Erstellt von Ing. Jeison Tuiran. Freie Software unter der Lizenz GPL-3.0. Web: h
 Sie werden im Berechtigungs-Chip des Nachrichtenfelds (für diese Unterhaltung) oder unter **Einstellungen › Agent und
 Berechtigungen › Standardberechtigungen** geändert. Es gibt fünf: Nur lesen, Planen, Fragen, Dateien bearbeiten und
 Automatisch (die genaue Liste mit Beschreibung steht in den Daten dieser Version). In den Modi, die nachfragen, zeigt
-jede Aktion **Erlauben** und **Ablehnen**. Heikle Aktionen (löschen, installieren, `sudo`, Eingriffe ins System oder in
-geschützte Pfade) fragen immer nach, auch im Modus Automatisch. Im Modus **Planen** recherchiert der Agent und schlägt
+jede Aktion **Erlauben** und **Ablehnen** und, je nach Aktionstyp, **Immer in dieser Unterhaltung** und **Immer
+erlauben** (was du dauerhaft erlaubt hast, siehst und widerrufst du unter **Einstellungen › Agent und Berechtigungen ›
+Dauerhaft erteilte Berechtigungen**). Heikle Aktionen (löschen, installieren, Programme beenden, Skripte, die das
+Netzwerk nutzen, in einem Konto handeln) fragen auch im Modus Automatisch nach, bis du „immer“ sagst; Schwerwiegendes
+(formatieren, `sudo`, die Registry, Systemordner, die privaten Daten von Jayth, Kartennummern) wird jedes Mal
+bestätigt. Antwortet niemand innerhalb der Zeit von **Wenn du eine Berechtigungsanfrage nicht beantwortest**
+(standardmäßig 10 Minuten), wird die Aktion nicht ausgeführt; der Agent macht mit dem Rest weiter und berichtet am
+Ende davon. Im Modus **Planen** recherchiert der Agent und schlägt
 einen Plan vor; mit **Plan ausführen** setzt er ihn um (oder **Weiter anpassen**). Um die Maussteuerung sofort zu
 stoppen: den Mauszeiger in die obere linke Ecke des Bildschirms bewegen.
 
@@ -102,8 +108,11 @@ Agent Werkzeuge benutzt, trennt die Zeile „Hat 3 min 12 s gearbeitet“ seine 
   klappt die Gruppe zu einer Zeile zusammen, die sich mit einem Klick öffnet. Oben zeigt der Status, wie lange er schon
   arbeitet („Arbeitet · lokal · 1:12“).
 - **Berechtigungen:** Neben **Erlauben** und **Ablehnen** lehnt das Feld „Oder sag ihm, was er stattdessen tun soll, und drück Enter…“ die Aktion ab und gibt die Anweisung an
-  den Agenten weiter; unter der Aktion steht „Du hast gebeten: „…““. „Hier immer „…““ wird bei heiklen Aktionen und bei Aktionen in
-  verbundenen Konten nicht angeboten: Diese werden jedes Mal bestätigt.
+  den Agenten weiter; unter der Aktion steht „Du hast gebeten: „…““. **Immer in dieser Unterhaltung** fragt in dieser
+  Unterhaltung nicht mehr nach diesem Aktionstyp, **Immer erlauben** in keiner mehr (nicht angeboten bei
+  Schwerwiegendem und bei verbundenen Konten; Löschen per Befehl, Git-Änderungen, die sich nicht rückgängig machen
+  lassen, geplante Aufgaben und Systemordner werden nur in der Unterhaltung gemerkt). Antwortest du nicht rechtzeitig,
+  steht unter der Aktion „Keine Antwort rechtzeitig: Es wurde nicht ausgeführt…“.
 - **Plan:** Nach **Plan ausführen** zeigt der Chat die Markierung „Du hast den Plan freigegeben: Er wird Schritt für Schritt ausgeführt“.
 - **Computersteuerung:** Während er Maus und Tastatur benutzt, gibt es oben auf dem Bildschirm einen Hinweis mit
   **Pausieren** (der Agent wartet, und der Benutzer kann die Maus benutzen; danach **Weiter**) und **Stoppen**. Will der
@@ -155,8 +164,10 @@ kann man nicht zurückkehren. Man muss warten, bis der Agent fertig ist (oder ih
   Rechtsklick: Öffnen, Mit Standard-App öffnen, Neue Datei…, Neuer Ordner…, Umbenennen, Pfad kopieren, Relativen Pfad
   kopieren, In den Papierkorb verschieben. **Zu einer Datei wechseln…** mit Strg+P.
 - **Editor:** Tabs (Strg+S speichert, Strg+W schließt). Markdown, HTML, SVG und CSV öffnen sich in der **Vorschau**;
-  zum Bearbeiten wechselst du zu **Code**. Word, Excel, PowerPoint und PDF werden schreibgeschützt angezeigt, Bilder mit
-  Zoom. **Mit Standard-App öffnen** öffnet die Datei mit der App des Systems. **Zeilen umbrechen** (Alt+Z) für lange
+  zum Bearbeiten wechselst du zu **Code**. Word, Excel, PowerPoint und PDF werden schreibgeschützt angezeigt, Bilder
+  mit Zoom, Audio und Video (MP4, MOV, MKV, WebM, MP3, WAV, M4A, FLAC, OGG…) mit ihrem Player (erst nach Klick auf
+  Abspielen ist etwas zu hören; Leertaste, ←/→ springt 5 s und M schaltet stumm). **Mit Standard-App öffnen** öffnet
+  die Datei mit der App des Systems. **Zeilen umbrechen** (Alt+Z) für lange
   Zeilen.
 - **Automatisches Speichern (Autospeichern):** Standardmäßig wird nach 1 Sekunde ohne Tippen gespeichert. Ändern lässt
   es sich unter **Einstellungen › Allgemein › Editor von Jayth Code** (auch beim Wechsel des Tabs oder Fensters, oder
@@ -205,8 +216,9 @@ einem Bereich neben dem Chat («Im Canvas ansehen»), mit Vorschau und Code. Jed
   eine Zeichnung als PNG, PDF oder HTML; Code als PDF oder HTML. **Im Projekt speichern** kopiert die angezeigte
   Version mit dem Namen des Inhalts in den Arbeitsordner (ohne eine Datei zu ersetzen).
 - **Dokumente im Canvas:** Wenn der Agent eine Word-, Excel-, PowerPoint- oder PDF-Datei erstellt, hat ihre Karte im
-  Chat **Ansehen**, das sie schreibgeschützt im Canvas öffnet (ebenso Bilder, CSV-Tabellen und geänderte Dateien, die du
-  in der Änderungskarte anklickst). Ändert sich die Datei, zeigt der Canvas die neue Fassung. Unter «⋯»: Mit
+  Chat **Ansehen**, das sie schreibgeschützt im Canvas öffnet (ebenso Bilder, CSV-Tabellen und geänderte Dateien, die
+  du in der Änderungskarte anklickst, sowie Audio und Video mit ihrem Player). Ändert sich die Datei, zeigt der Canvas
+  die neue Fassung. Unter «⋯»: Mit
   Standard-App öffnen, Im Ordner anzeigen und Pfad kopieren; für Korrekturen gibt **Um eine Änderung bitten**
   dem Agenten Namen und Pfad.
 - **Kopie herunterladen…** speichert eine Kopie der Datei, wo du willst (beginnend in Downloads): auf der
@@ -282,7 +294,9 @@ funktioniert in beiden gleich; fehlt etwas, sagt Jayth, was zu installieren ist.
   Hand eingegebenes Repository (nutzer/Modell-GGUF), eine eigene .gguf-Datei oder ein Ordner mit dem Originalmodell
   (config.json + .safetensors), das Jayth auf dem Computer in GGUF umwandelt. Du wählst die Quantisierung (die
   empfohlene ist markiert) und, falls vorhanden, **Vision**, damit das Modell Bilder und Screenshots sieht.
-- **API-Modelle…**: OpenAI, Claude, Gemini, Ollama, LM Studio oder ein anderer OpenAI-kompatibler Server. Auch unter
+- **API-Modelle…**: OpenAI, Claude, Gemini, Ollama, LM Studio oder ein anderer OpenAI-kompatibler Server (auch ein
+  eigener mit llama.cpp, vLLM oder SGLang, in deinem Netzwerk oder über Tailscale: Jayth behandelt ihn als eigenen
+  Server, ohne Schlüssel). Auch unter
   **Einstellungen › Modelle › Anbieter** (URL, Modellname und Schlüssel). Bei einem API-Modell fragt Jayth den
   Dienst, wie viel Kontext und Ausgabe das Modell zulässt, und nutzt diese Werte (mit einer Obergrenze von 200.000
   Tokens pro Schritt, um die Kosten im Rahmen zu halten), passt sich von selbst an, wenn der Dienst einen Parameter
@@ -316,7 +330,11 @@ dem Prozessor oder der Grafikkarte. **Minimum:** 4-Kern-Prozessor (2018 oder neu
 auf einem i5-8250U), und die erste Antwort jeder Unterhaltung kann einige Minuten dauern. **Empfohlen:** 16 GB oder
 mehr und eine Grafikkarte mit 8 GB (NVIDIA, AMD oder Intel Arc) oder ein Mac mit Apple-Chip und 16 GB, für mittlere
 Modelle (8–14 B), mehrfach schneller. **Ideal:** Grafikkarte mit 16–24 GB oder Mac mit 32 GB oder mehr, für große
-Modelle (27–32 B), die besten als Agenten. Ohne leistungsstarken Computer ist ein API-Modell (Claude, Gemini,
+Modelle (27–32 B), die besten als Agenten. **Ohne Grenzen:** Workstations oder Server mit viel RAM (von 256 GB bis
+über 1 TB) und mehreren Grafikkarten, ein Mac Studio mit 192–512 GB oder mehrere Computer zusammen, für riesige
+Modelle (Qwen3.5 397B, GLM-5, DeepSeek V4 oder Kimi K3, das schon mit 1 Bit ab 466 GB belegt): Jayth verteilt das
+Modell auf Grafikkarten und RAM und mit **Große Rechner und mehrere Computer** (Einstellungen › Leistung) auch auf
+mehrere Computer im Netzwerk. Ohne leistungsstarken Computer ist ein API-Modell (Claude, Gemini,
 OpenRouter) auf jedem Computer schnell, gegen Bezahlung des Dienstes. Wenn es langsam ist: ein kleineres Modell,
 **Für diesen Computer optimieren** oder ein API-Modell.
 
@@ -366,7 +384,11 @@ Du öffnest sie über das Profilmenü (**Einstellungen**). Änderungen werden au
     Freigabe braucht“, „Tastenkürzel für das Schnellfenster“.
 - **Personalisierung:** „Wie möchtest du genannt werden?“, „Was sollte Jayth über dich wissen?“, „Wie soll geantwortet
   werden?“, „Sprache der Antworten“, „Zusätzliche Anweisungen für den Agenten“.
-  - **Spracheingabe:** „Genauigkeit des Diktats“, „Sprache des Diktats“.
+  - **Stimme:** „Genauigkeit des Diktats“, „Sprache des Diktats“, „Stimme zum Vorlesen“ (Systemstimme; natürlich auf
+    deinem Computer, weiblich —Dora auf Spanisch, Heart auf Englisch— oder männlich —Álex, Michael—, ohne Internet;
+    oder Microsoft Azure mit deinem Schlüssel: Dalia, Ava, Jorge, Andrew), „Vorlesegeschwindigkeit“, **Natürliche
+    Stimmen vorbereiten** (werden einmal heruntergeladen, etwa 400 MB), **Stimme testen**, „Azure-Speech-Schlüssel“
+    und „Azure-Speech-Region“.
   - **Gedächtnis:** „Gedächtnis nutzen (Dinge über Unterhaltungen hinweg merken)“, die Liste der Erinnerungen
     (hinzufügen, bearbeiten oder löschen) und **Gesamtes Gedächtnis löschen**.
 - **Modelle:** das aktive Modell, **Modelle verwalten…**, **Modell hinzufügen…**, **Einrichtungsassistent…** und
@@ -383,9 +405,15 @@ Du öffnest sie über das Profilmenü (**Einstellungen**). Änderungen werden au
   - **Engine-Einstellungen:** „CPU-Threads“, „Threads beim Lesen“, „Layer auf der GPU“, „Batch-Größe“, „Kontext komprimiert“, „Flash
     attention“, „Modell mit mmap laden (schnellerer Start)“, „Modell im RAM halten (verhindert, dass das System es auf
     die Festplatte auslagert)“, „Lokaler Port der Engine“.
+  - **Große Rechner und mehrere Computer:** „Modell auf andere Computer im Netzwerk verteilen“ (eine IP:Port-Adresse
+    pro Zeile), „Diesen Computer einem anderen Jayth bereitstellen“ (Schaltfläche **Diesen Computer bereitstellen** /
+    **Bereitstellung beenden**; startet den RPC-Server von llama.cpp, ohne Passwort: nur in vertrauenswürdigen
+    Netzwerken), „Port zum Bereitstellen dieses Computers“ und „Zusätzliche Engine-Argumente (erweitert)“ (z. B.
+    `-sm row -ts 3,1`, `--numa distribute`, `-ot exps=CPU`; Modell, Adresse und Port lassen sich damit nicht ändern).
   - **Downloads:** „Gleichzeitige Verbindungen beim Herunterladen von Modellen“.
 - **Agent und Berechtigungen:** „Standardberechtigungen“, „Arbeitsordner im Chat-Modus“, „Befehle, die ohne Nachfrage
-  erlaubt sind“.
+  erlaubt sind“, „Wenn du eine Berechtigungsanfrage nicht beantwortest“ (warten oder nach 5, 10, 30 oder 60 Minuten
+  ablehnen und weitermachen) und „Dauerhaft erteilte Berechtigungen“ (mit **Widerrufen**).
   - **Limits:** „Maximale Schritte pro Aufgabe“, „Maximale Zeit pro Befehl“, „Maximaler Text, den das Modell von jeder
     Aktion erhält“, „Screenshots und Bilder an das Modell senden (falls es Vision hat)“, „Letzte Bilder, die es sich
     merkt“.
