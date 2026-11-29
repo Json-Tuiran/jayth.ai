@@ -142,7 +142,7 @@
         <article class="card reveal">
           <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/></svg></div>
           <h3>Documents and canvas</h3>
-          <p>It creates Word, Excel, PowerPoint and PDF files. On the canvas you see web pages and documents, edit them or ask for changes, and export them.</p>
+          <p>It creates Word, Excel, PowerPoint and PDF files. On the canvas you see web pages, documents, audio and video; edit them or ask for changes, and export them.</p>
         </article>
         <article class="card reveal" style="--d:.08s">
           <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></div>
@@ -157,7 +157,7 @@
         <article class="card reveal">
           <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg></div>
           <h3>You're in charge</h3>
-          <p>Approve every action or give it free rein; risky actions always ask. If a website tries to give it orders, it warns you. And you can undo its changes.</p>
+          <p>Approve every action or give it free rein, and whatever you allow “always” isn't asked again. Serious actions ask every time, it warns you if a website tries to give it orders, and you can undo its changes.</p>
         </article>
         <article class="card reveal" style="--d:.08s">
           <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7 4.7 1.8-4.7 1.8L12 16l-1.8-4.7-4.7-1.8 4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg></div>
@@ -167,7 +167,7 @@
         <article class="card reveal" style="--d:.16s">
           <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h9M8.5 3v2c0 4-2 7-5 8M6 9c1.5 2.5 3.5 4 6 4.5M13 21l4-10 4 10M14.5 17.5h5"/></svg></div>
           <h3>In your language</h3>
-          <p>English, Spanish, Portuguese, French, German, Italian, Japanese and Chinese. It answers in the language you write in.</p>
+          <p>English, Spanish, Portuguese, French, German, Italian, Japanese and Chinese. It answers in the language you write in and reads its answers aloud with natural voices, offline.</p>
         </article>
       </div>
     </div>
@@ -274,6 +274,7 @@
         <button role="tab" id="t-min" aria-controls="p-min" aria-selected="true">Minimum</button>
         <button role="tab" id="t-rec" aria-controls="p-rec" aria-selected="false" tabindex="-1">Recommended</button>
         <button role="tab" id="t-ide" aria-controls="p-ide" aria-selected="false" tabindex="-1">Ideal</button>
+        <button role="tab" id="t-xl" aria-controls="p-xl" aria-selected="false" tabindex="-1">No limits</button>
         <button role="tab" id="t-api" aria-controls="p-api" aria-selected="false" tabindex="-1">No powerful computer</button>
       </div>
       <div role="tabpanel" id="p-min" aria-labelledby="t-min">
@@ -325,6 +326,23 @@
           </div>
         </div>
       </div>
+      <div role="tabpanel" id="p-xl" aria-labelledby="t-xl" hidden>
+        <div class="tier">
+          <div>
+            <h3>Big rigs, servers and several computers</h3>
+            <ul>
+              <li>Workstations or servers with lots of RAM (256 GB to over 1 TB) and several GPUs, or a Mac Studio with 192–512 GB.</li>
+              <li>Huge models: Qwen3.5 397B, GLM-5, DeepSeek V4 or Kimi K3 (2.8 trillion parameters; from 466 GB at 1-bit).</li>
+              <li><strong>Several computers at once:</strong> Jayth splits a model across the computers on your network (llama.cpp RPC).</li>
+              <li><strong>Your own server:</strong> connect Jayth to yours running llama.cpp, vLLM, SGLang, Ollama or LM Studio, on your network or over Tailscale.</li>
+            </ul>
+          </div>
+          <div>
+            <div class="meter"><div class="rail"><div class="fill" style="--v:75%"></div></div><div class="lab"><span>Rough speed</span><span>Depends on the setup</span></div></div>
+            <p class="expect">Jayth splits the model across your GPUs and RAM on its own. In Settings › Performance you can add other computers on your network and pass advanced options to the engine (<code>-sm</code>, <code>-ts</code>, <code>--numa</code>…). In MoE models only part of the model works on each token: 17 billion parameters in Qwen3.5 397B and 104 billion in Kimi K3.</p>
+          </div>
+        </div>
+      </div>
       <div role="tabpanel" id="p-api" aria-labelledby="t-api" hidden>
         <div class="tier">
           <div>
@@ -373,7 +391,7 @@
       <ul class="checks">
         <li class="reveal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg><div><b>No accounts, no tracking</b><span>No sign-up and no usage statistics. This website uses no cookies or analytics either.</span></div></li>
         <li class="reveal" style="--d:.08s"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg><div><b>Everything on your computer</b><span>With a local model, your conversations and files never leave your computer.</span></div></li>
-        <li class="reveal" style="--d:.16s"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg><div><b>Risky actions always ask</b><span>Deleting, installing software, or posting and sending from your accounts needs your OK, even in automatic mode.</span></div></li>
+        <li class="reveal" style="--d:.16s"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg><div><b>Sensitive actions ask</b><span>Deleting, installing software, or posting and sending from your accounts needs your OK, even in automatic mode, until you say “always”. Serious ones (system changes, your keys) ask every time.</span></div></li>
         <li class="reveal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg><div><b>Guards against web tricks</b><span>If a page tries to give it orders, it warns you and asks before anything that changes something.</span></div></li>
         <li class="reveal" style="--d:.08s"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg><div><b>Protected keys</b><span>API keys are kept in a vault: encrypted on Windows, readable only by your user on macOS and Linux.</span></div></li>
         <li class="reveal" style="--d:.16s"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg><div><b>Open and verifiable</b><span>Anyone can review the code. Every release publishes the SHA-256 checksums of its downloads.</span></div></li>
@@ -471,7 +489,11 @@
       </details>
       <details>
         <summary>Can it break something on my computer?</summary>
-        <p>You choose how much freedom it gets, from read-only to free rein. Deleting, installing software or acting on your accounts always asks. Deleted files go to the recycle bin, and you can undo the file changes it makes.</p>
+        <p>You choose how much freedom it gets, from read-only to free rein. Deleting, installing software or acting on your accounts asks, even in automatic mode, until you allow it for that conversation or always; serious actions (formatting, system changes, your keys) ask every time. If you leave it working alone and nobody answers a permission request, that action is skipped and it carries on with the rest. Deleted files go to the recycle bin, and you can undo the file changes it makes.</p>
+      </details>
+      <details>
+        <summary>Can I use huge models like Kimi K3, or my own server?</summary>
+        <p>Yes. Jayth uses llama.cpp, which splits the model across your GPUs and RAM, and it can also split it across several computers on your network (Settings › Performance › Big machines and multiple computers). Kimi K3 takes from 466 GB at 1-bit up to 1.5 TB, so it calls for a server or several computers together. If you already run a server with vLLM, SGLang, llama.cpp, Ollama or LM Studio, connect it as “Other OpenAI-compatible server”, on your network or over Tailscale.</p>
       </details>
       <details>
         <summary>How can I help?</summary>

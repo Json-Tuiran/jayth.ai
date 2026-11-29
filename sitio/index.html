@@ -143,7 +143,7 @@
         <article class="card reveal">
           <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/></svg></div>
           <h3>Documentos y lienzo</h3>
-          <p>Crea Word, Excel, PowerPoint y PDF. En el lienzo ves páginas web y documentos, los editas o pides cambios, y los exportas.</p>
+          <p>Crea Word, Excel, PowerPoint y PDF. En el lienzo ves páginas web, documentos, audio y vídeo; los editas o pides cambios, y los exportas.</p>
         </article>
         <article class="card reveal" style="--d:.08s">
           <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></div>
@@ -158,7 +158,7 @@
         <article class="card reveal">
           <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg></div>
           <h3>Tú decides</h3>
-          <p>Apruebas cada acción o le das vía libre; lo peligroso siempre pregunta. Si una web intenta darle órdenes, te avisa. Y puedes deshacer sus cambios.</p>
+          <p>Apruebas cada acción o le das vía libre, y lo que permitas «siempre» no se vuelve a preguntar. Lo grave pregunta cada vez, si una web intenta darle órdenes te avisa, y puedes deshacer sus cambios.</p>
         </article>
         <article class="card reveal" style="--d:.08s">
           <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7 4.7 1.8-4.7 1.8L12 16l-1.8-4.7-4.7-1.8 4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg></div>
@@ -168,7 +168,7 @@
         <article class="card reveal" style="--d:.16s">
           <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h9M8.5 3v2c0 4-2 7-5 8M6 9c1.5 2.5 3.5 4 6 4.5M13 21l4-10 4 10M14.5 17.5h5"/></svg></div>
           <h3>En tu idioma</h3>
-          <p>Español, inglés, portugués, francés, alemán, italiano, japonés y chino. Te responde en el idioma en que le escribas.</p>
+          <p>Español, inglés, portugués, francés, alemán, italiano, japonés y chino. Te responde en el idioma en que le escribas y te lee las respuestas con voces naturales, sin internet.</p>
         </article>
       </div>
     </div>
@@ -275,6 +275,7 @@
         <button role="tab" id="t-min" aria-controls="p-min" aria-selected="true">Mínimo</button>
         <button role="tab" id="t-rec" aria-controls="p-rec" aria-selected="false" tabindex="-1">Recomendado</button>
         <button role="tab" id="t-ide" aria-controls="p-ide" aria-selected="false" tabindex="-1">Ideal</button>
+        <button role="tab" id="t-xl" aria-controls="p-xl" aria-selected="false" tabindex="-1">Sin límites</button>
         <button role="tab" id="t-api" aria-controls="p-api" aria-selected="false" tabindex="-1">Sin un equipo potente</button>
       </div>
       <div role="tabpanel" id="p-min" aria-labelledby="t-min">
@@ -326,6 +327,23 @@
           </div>
         </div>
       </div>
+      <div role="tabpanel" id="p-xl" aria-labelledby="t-xl" hidden>
+        <div class="tier">
+          <div>
+            <h3>Supermáquinas, servidores y varios equipos</h3>
+            <ul>
+              <li>Estaciones o servidores con mucha RAM (de 256 GB a más de 1 TB) y varias gráficas, o un Mac Studio con 192–512 GB.</li>
+              <li>Modelos enormes: Qwen3.5 397B, GLM-5, DeepSeek V4 o Kimi K3 (2,8 billones de parámetros; desde 466 GB en 1 bit).</li>
+              <li><strong>Varios ordenadores a la vez:</strong> Jayth reparte un modelo entre los equipos de tu red (llama.cpp RPC).</li>
+              <li><strong>Tu propio servidor:</strong> conecta Jayth al tuyo con llama.cpp, vLLM, SGLang, Ollama o LM Studio, en tu red o por Tailscale.</li>
+            </ul>
+          </div>
+          <div>
+            <div class="meter"><div class="rail"><div class="fill" style="--v:75%"></div></div><div class="lab"><span>Velocidad orientativa</span><span>Según el montaje</span></div></div>
+            <p class="expect">Jayth reparte solo el modelo entre tus gráficas y la RAM. En Ajustes › Rendimiento puedes sumar otros ordenadores de la red y pasar argumentos avanzados al motor (<code>-sm</code>, <code>-ts</code>, <code>--numa</code>…). En los modelos MoE solo trabaja una parte en cada palabra: 17 mil millones de parámetros en Qwen3.5 397B y 104 mil millones en Kimi K3.</p>
+          </div>
+        </div>
+      </div>
       <div role="tabpanel" id="p-api" aria-labelledby="t-api" hidden>
         <div class="tier">
           <div>
@@ -374,7 +392,7 @@
       <ul class="checks">
         <li class="reveal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg><div><b>Sin cuentas ni estadísticas</b><span>No hay registro ni seguimiento de uso. Esta web tampoco usa cookies ni analíticas.</span></div></li>
         <li class="reveal" style="--d:.08s"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg><div><b>Todo en tu equipo</b><span>Con un modelo local, tus conversaciones y archivos no salen de tu ordenador.</span></div></li>
-        <li class="reveal" style="--d:.16s"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg><div><b>Lo peligroso siempre pregunta</b><span>Borrar, instalar programas o publicar y enviar desde tus cuentas pide tu permiso, también en modo automático.</span></div></li>
+        <li class="reveal" style="--d:.16s"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg><div><b>Lo delicado pregunta</b><span>Borrar, instalar programas o publicar y enviar desde tus cuentas pide tu permiso, también en modo automático, hasta que digas «siempre». Lo grave (cambios del sistema, tus claves) pregunta cada vez.</span></div></li>
         <li class="reveal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg><div><b>A prueba de trampas en webs</b><span>Si una página intenta darle órdenes, te avisa y te pide permiso para todo lo que cambie algo.</span></div></li>
         <li class="reveal" style="--d:.08s"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg><div><b>Claves protegidas</b><span>Las claves de API se guardan en una bóveda: cifradas en Windows y legibles solo por tu usuario en macOS y Linux.</span></div></li>
         <li class="reveal" style="--d:.16s"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg><div><b>Código abierto y verificable</b><span>Cualquiera puede revisarlo. Cada versión publica la huella SHA-256 de sus descargas.</span></div></li>
@@ -472,7 +490,11 @@
       </details>
       <details>
         <summary>¿Puede romper algo en mi ordenador?</summary>
-        <p>Tú eliges cuánta libertad le das, desde solo leer hasta vía libre. Borrar, instalar programas o actuar en tus cuentas pregunta siempre. Los archivos borrados van a la papelera y puedes deshacer los cambios de archivos que haga.</p>
+        <p>Tú eliges cuánta libertad le das, desde solo leer hasta vía libre. Borrar, instalar programas o actuar en tus cuentas pregunta, también en modo automático, hasta que lo permitas para esa conversación o para siempre; lo grave (formatear, cambiar el sistema, tus claves) pregunta cada vez. Si lo dejas trabajando solo y nadie responde a un permiso, esa acción no se hace y sigue con lo demás. Los archivos borrados van a la papelera y puedes deshacer los cambios de archivos que haga.</p>
+      </details>
+      <details>
+        <summary>¿Sirve para modelos enormes como Kimi K3 o para mi propio servidor?</summary>
+        <p>Sí. Jayth usa llama.cpp, que reparte el modelo entre tus gráficas y la RAM, y puede repartirlo también entre varios ordenadores de tu red (Ajustes › Rendimiento › Equipos grandes y varios ordenadores). Kimi K3 ocupa desde 466 GB en 1 bit hasta 1,5 TB, así que pide un servidor o varios equipos juntos. Si ya tienes un servidor con vLLM, SGLang, llama.cpp, Ollama o LM Studio, conéctalo como «Otro servidor compatible con OpenAI», en tu red o por Tailscale.</p>
       </details>
       <details>
         <summary>¿Cómo puedo ayudar?</summary>
