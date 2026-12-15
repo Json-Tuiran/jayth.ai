@@ -78,6 +78,20 @@
   function pedir(url) {
     return fetch(url, { headers: { Accept: "application/vnd.github+json" } }).then(function (r) { return r.ok ? r.json() : null; });
   }
+  // Los enlaces «última versión» (releases/latest/download/…) dan 404 si a la última le falta el paquete de un sistema
+  // (p. ej., GitHub no tuvo un Mac con chip Apple libre para compilarlo). Cada enlace pasa a la versión más reciente que
+  // sí tiene ese archivo; si la API no responde, se quedan como están.
+  function enlacesQueExisten(rs) {
+    var url = {};
+    rs.forEach(function (r) {                         // de la más nueva a la más vieja
+      if (r.draft || r.prerelease) return;
+      (r.assets || []).forEach(function (a) { if (!url[a.name]) url[a.name] = a.browser_download_url; });
+    });
+    $$("a[href^='" + REL + "']").forEach(function (a) {
+      var nombre = a.getAttribute("href").slice(REL.length);
+      if (url[nombre]) a.href = url[nombre];
+    });
+  }
   function versiones(pag, todas) {                    // todas las páginas de versiones (100 por página)
     return pedir(API + "/releases?per_page=100&page=" + pag).then(function (rs) {
       if (!rs) return todas.length ? todas : null;
@@ -93,6 +107,7 @@
     }).catch(function () {});
     versiones(1, []).then(function (rs) {
       if (!rs || !rs.length) return;
+      enlacesQueExisten(rs);
       var total = 0, ultima = null;
       rs.forEach(function (r) {
         if (!ultima && !r.prerelease && !r.draft) ultima = r.tag_name;
