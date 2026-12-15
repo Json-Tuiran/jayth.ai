@@ -370,6 +370,16 @@ def recommend_backend(hw):
     return (hw.get("engine") or recommend_engine(hw))["backend"]
 
 
+def modest(hw):
+    """¿Un modelo en este equipo iría lento? Sin gráfica que acelere (solo el procesador) o un Mac con chip Apple de menos
+    de 16 GB: ahí conviene empezar con una IA gratis en la nube y dejar los modelos locales para después."""
+    if not hw:
+        return False
+    if hw.get("unified"):
+        return (hw.get("ram") or 0) < 16 * GB
+    return recommend_backend(hw) == "cpu"
+
+
 def memory_budget(hw, vision=True):
     """Bytes disponibles para los pesos del modelo dejando margen al sistema, al contexto y a la vision."""
     reserve = 4.5 * GB + 1.0 * GB + (0.9 * GB if vision else 0)

@@ -5,15 +5,16 @@
   </picture>
 </h1>
 
-Aplicación de escritorio para **Windows, macOS y Linux** que convierte **cualquier modelo de IA local** (formato GGUF) en un
-agente que programa, crea archivos, ejecuta comandos y programas, usa la web y controla el ordenador. Todo ocurre en tu
-equipo y **tú apruebas cada acción**.
+Aplicación de escritorio para **Windows, macOS y Linux** que convierte **cualquier modelo de IA** —uno local (formato
+GGUF) o uno **gratis en la nube**— en un agente que programa, crea archivos, ejecuta comandos y programas, usa la web y
+controla el ordenador. Las acciones ocurren en tu equipo y **tú apruebas cada una**.
 
 Creado por **Ing. Jeison Tuiran** · Software libre con licencia [GPL-3.0](LICENSE) · [Política de marca](MARCA.md)
 
 > **La rapidez depende de tu equipo.** El modelo de IA lee y escribe con tu procesador o tu tarjeta gráfica: en un
 > portátil sin gráfica funciona, con modelos pequeños y más despacio; con una gráfica o un Mac con chip Apple va varias
-> veces más rápido y admite modelos más capaces. Mínimo: 4 núcleos, 8 GB de RAM (16 recomendados) y unos 10 GB libres.
+> veces más rápido y admite modelos más capaces. Sin gráfica, también puedes usar una **IA gratis en la nube**, rápida en
+> cualquier equipo. Mínimo: 4 núcleos, 8 GB de RAM (16 recomendados) y unos 10 GB libres.
 > Detalles en **[Qué equipo necesito](#qué-equipo-necesito)**.
 
 **Español** · [English](README.en.md)
@@ -55,7 +56,9 @@ Cada enlace baja directamente la última versión para ese sistema. Todas las ve
   Microsoft Azure usando tu clave.
 - **Se adapta al hardware:** detecta RAM, CPU y GPU; descarga la compilación oficial de llama.cpp adecuada
   (Metal en Mac con Apple Silicon, CUDA para NVIDIA, Vulkan para AMD/Intel Arc, o CPU) y recomienda la cuantización.
-- **Sin nube:** después de descargar el modelo funciona sin internet. Las herramientas web solo se usan si hay conexión.
+- **Sin nube, si quieres:** con un modelo local funciona sin internet (las herramientas web solo se usan si hay conexión).
+  En un equipo sin tarjeta gráfica, el asistente del primer arranque te ofrece una **IA gratis en la nube** (Gemini de
+  Google o Groq): consigues la clave en un minuto y va rápido en cualquier ordenador.
 - **Contexto automático:** usa toda la memoria de conversación que admite el modelo de fábrica, ajustada a la memoria de
   tu equipo (también en modelos híbridos), sin que tengas que calcular nada.
 - **En tu idioma:** interfaz en español, inglés, portugués (Brasil), francés, alemán, italiano, japonés y chino
@@ -248,7 +251,7 @@ gráfica. Con más potencia, respuestas más rápidas y modelos más capaces, qu
 | **Recomendado:** 16 GB de RAM o más y una tarjeta gráfica con 8 GB (NVIDIA, AMD o Intel Arc), o un Mac con chip Apple y 16 GB | Modelos medianos (de unos 8 a 14 mil millones de parámetros), más capaces y varias veces más rápidos. Las gráficas integradas no suelen ayudar. |
 | **Ideal:** tarjeta gráfica con 16–24 GB, o Mac con chip Apple y 32 GB o más | Modelos grandes (27–32 mil millones, como Qwen3.8 27B) con respuestas fluidas. Sin gráfica también funcionan, pero muy despacio (menos de 1 token/s en el portátil de prueba). |
 | **Sin límites:** estaciones o servidores con mucha RAM (de 256 GB a más de 1 TB) y varias gráficas, un Mac Studio con 192–512 GB, o varios ordenadores juntos | Modelos enormes como Qwen3.5 397B, GLM-5, DeepSeek V4 o Kimi K3 (2,8 billones de parámetros; desde 466 GB en 1 bit). Jayth reparte el modelo entre las gráficas y la RAM, puede repartirlo entre varios equipos de tu red (llama.cpp RPC) y acepta argumentos avanzados del motor: Ajustes › Rendimiento › Equipos grandes y varios ordenadores. |
-| **Sin un equipo potente** | Un modelo por API (Claude, Gemini, OpenRouter): rápido en cualquier ordenador; pagas al servicio lo que uses y tus mensajes pasan por él. |
+| **Sin un equipo potente** | Una IA gratis en la nube (Gemini o Groq, con límites diarios) o un servicio de pago (Claude, OpenRouter): rápida en cualquier ordenador; tus mensajes pasan por el servicio. |
 
 El asistente del primer arranque muestra qué modelos caben en tu equipo y su velocidad aproximada, y **Optimizar para
 este equipo** (Ajustes › Rendimiento) mide el tuyo y elige la configuración más rápida.

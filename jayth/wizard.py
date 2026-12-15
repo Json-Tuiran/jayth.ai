@@ -107,6 +107,39 @@ def _lab_txt(lab):
     return tr("Otros") if lab == "Otros" else lab
 
 
+# IA gratis en la nube para equipos sin gráfica: (clave interna, nombre como en providers.TEMPLATES, URL base compatible
+# con OpenAI, página donde se consigue la clave, nota para la lista)
+CLOUD_FREE = [
+    ("gemini", "Gemini (Google)", "https://generativelanguage.googleapis.com/v1beta/openai", "https://aistudio.google.com/apikey",
+     tr("gratis con límites diarios, con tu cuenta de Google")),
+    ("groq", "Groq", "https://api.groq.com/openai/v1", "https://console.groq.com/keys", tr("gratis con límites, muy rápido")),
+]
+
+
+def pick_cloud_model(kind, names):
+    """El modelo con el que empezar en un servicio gratuito: rápido, que sepa usar herramientas y no experimental.
+    Gemini: el «flash» estable más reciente (no lite, imagen, voz ni vista previa si hay uno estable). Groq: el más capaz
+    de los que llaman a herramientas. Si no encaja ninguno, el primero de la lista."""
+    names = [n for n in names if n]
+    low = [(n, n.lower()) for n in names]
+    if kind == "gemini":
+        bad = ("lite", "image", "tts", "live", "embed", "aqa", "learnlm", "gemma", "nano", "robotics", "computer-use", "audio", "exp")
+        c = [n for n, l in low if "flash" in l and not any(b in l for b in bad)]
+        c = [n for n in c if "preview" not in n.lower()] or c
+
+        def version(n):
+            m = re.search(r"gemini-(\d+(?:\.\d+)?)", n.lower())
+            return float(m.group(1)) if m else 0.0
+        if c:
+            return max(c, key=lambda n: (version(n), -len(n)))
+    if kind == "groq":
+        for pref in ("gpt-oss-120b", "kimi-k2", "llama-3.3-70b", "qwen3-32b", "gpt-oss-20b"):
+            for n, l in low:
+                if pref in l:
+                    return n
+    return names[0] if names else ""
+
+
 # ---------------------------------------------------------------- asistente
 class SetupWizard(QDialog):
     """Primera configuracion o 'Añadir modelo'. Deja todo listo: motor, modelo y ajustes."""
@@ -114,6 +147,7 @@ class SetupWizard(QDialog):
     def __init__(self, parent=None, start="welcome", repo=None):
         super().__init__(parent)
         self.preset_repo = repo           # p. ej. al pulsar «Ver» en el aviso de un modelo nuevo
+        self.start = start
         self.setWindowTitle(tr("Asistente de configuración"))
         fit_to_screen(self, 940, 720, parent)
         self.cfg = core.SET.snapshot()
@@ -156,13 +190,19 @@ class SetupWizard(QDialog):
         return w, v
 
     def _welcome(self):
-        w, v = self._page(tr("Configuremos tu agente local"),
-                          tr("Este asistente prepara todo para usar modelos de IA en tu propio equipo: descarga el motor (llama.cpp) "
-                             "adecuado a tu hardware y el modelo que elijas, y lo deja configurado. Después todo funciona sin internet."))
+        w, v = self._page(tr("Configuremos tu agente"),
+                          tr("Jayth trabaja en tu equipo y te pide permiso para cada acción. La IA que piensa las respuestas puede ser "
+                             "gratis en la nube, rápida en cualquier equipo, o un modelo en tu propio equipo, que funciona sin "
+                             "internet y sin que nada salga de él. En el paso siguiente eliges; puedes cambiar cuando quieras."))
         v.addSpacing(8)
         v.addWidget(lbl(tr("TU EQUIPO"), "section"))
         self.hw_lbl = lbl(tr("Detectando hardware…"))
         v.addWidget(self.hw_lbl)
+        self.modest_lbl = lbl(tr("Este equipo no tiene una gráfica que acelere los modelos, así que uno en el equipo iría lento. "
+                                 "Te recomendamos empezar con la IA gratis en la nube: en un minuto está lista y podrás descargar "
+                                 "un modelo local cuando quieras."), "badgeWarn")
+        self.modest_lbl.hide()
+        v.addWidget(self.modest_lbl)
         v.addWidget(lbl(tr("La rapidez del agente depende de este equipo: con una tarjeta gráfica o un Mac con chip Apple responde "
                            "varias veces más rápido. Sin gráfica también funciona, con modelos pequeños y más despacio (la primera "
                            "respuesta de cada conversación puede tardar unos minutos). En el paso siguiente verás qué modelos caben "
@@ -175,11 +215,13 @@ class SetupWizard(QDialog):
 
     def _model(self):
         w, v = self._page(tr("Elige el modelo"), tr("Puedes usar cualquier modelo en formato GGUF. Luego podrás añadir más desde «Modelos»."))
+        self.r_cloud = QRadioButton(tr("Usar una IA gratis en la nube (rápida en cualquier equipo; necesita internet)"))
         self.r_hf = QRadioButton(tr("Descargar un modelo de Hugging Face"))
         self.r_file = QRadioButton(tr("Usar un modelo que ya tengo (GGUF, original de Hugging Face, Ollama o LM Studio)"))
         self.r_ext = QRadioButton(tr("Conectar a un servidor externo compatible con OpenAI (Ollama, LM Studio, otro PC…)"))
         grp = QButtonGroup(w)
-        for r, ico in ((self.r_hf, "acc_descargar"), (self.r_file, "act_carpeta_abierta"), (self.r_ext, "hub_conectar")):
+        for r, ico in ((self.r_cloud, "herr_espacio_mundo"), (self.r_hf, "acc_descargar"), (self.r_file, "act_carpeta_abierta"),
+                       (self.r_ext, "hub_conectar")):
             grp.addButton(r)
             r.setIcon(icon(ico, C["acc"], 18))
             r.setIconSize(QSize(18, 18))
@@ -332,9 +374,113 @@ class SetupWizard(QDialog):
         ev.addRow(tr("Clave API:"), self.e_key)
         ev.addRow(btn(tr("Probar conexión"), cb=self.test_ext), self.e_res)
         self.sub.addWidget(ex)
-        for i, r in enumerate((self.r_hf, self.r_file, self.r_ext)):
+        self.sub.addWidget(self._cloud_panel())
+        for i, r in enumerate((self.r_hf, self.r_file, self.r_ext, self.r_cloud)):
             r.toggled.connect(lambda on, i=i: on and self.sub.setCurrentIndex(i))
         return w
+
+    def _cloud_panel(self):
+        """IA gratis en la nube: elegir el servicio, abrir la página de la clave, pegarla y probarla."""
+        cl = QWidget()
+        cv = QVBoxLayout(cl)
+        cv.setContentsMargins(22, 4, 0, 0)
+        cv.setSpacing(8)
+        srow = QHBoxLayout()
+        srow.addWidget(lbl(tr("Servicio:"), wrap=False))
+        self.c_svc = QComboBox()
+        for k, name, url, page, note in CLOUD_FREE:
+            self.c_svc.addItem("%s · %s" % (name, note), k)
+        self.c_svc.currentIndexChanged.connect(self._cloud_changed)
+        srow.addWidget(self.c_svc, 1)
+        cv.addLayout(srow)
+        cv.addWidget(lbl(tr("1. Consigue tu clave gratis (un minuto): abre la página, inicia sesión y crea una clave.")))
+        prow = QHBoxLayout()
+        prow.addWidget(btn(tr("Abrir la página de la clave"), cb=self._cloud_page, ico="acc_abrir_externo"))
+        prow.addStretch(1)
+        cv.addLayout(prow)
+        cv.addWidget(lbl(tr("2. Cópiala y pégala aquí:")))
+        krow = QHBoxLayout()
+        self.c_key = QLineEdit()
+        self.c_key.setEchoMode(QLineEdit.Password)
+        self.c_key.setPlaceholderText(tr("tu clave de API"))
+        self.c_key.textChanged.connect(lambda _t: self._cloud_reset())
+        self.c_key.returnPressed.connect(self.test_cloud)
+        krow.addWidget(self.c_key, 1)
+        self.c_test = btn(tr("Probar"), cb=self.test_cloud)
+        krow.addWidget(self.c_test)
+        cv.addLayout(krow)
+        self.c_res = lbl("", "muted")
+        cv.addWidget(self.c_res)
+        self.c_model_row = QWidget()
+        mrow = QHBoxLayout(self.c_model_row)
+        mrow.setContentsMargins(0, 0, 0, 0)
+        mrow.addWidget(lbl(tr("Modelo:"), wrap=False))
+        self.c_model = QComboBox()
+        mrow.addWidget(self.c_model, 1)
+        self.c_model_row.hide()
+        cv.addWidget(self.c_model_row)
+        cv.addWidget(lbl(tr("Jayth sigue trabajando en tu equipo y pidiéndote permiso para cada acción; solo cambia quién piensa "
+                            "las respuestas. Tus mensajes y lo que el agente lea se envían a ese servicio, y en los planes gratuitos "
+                            "puede usarlos para mejorar sus productos: para datos privados, mejor un modelo en tu equipo."), "faint"))
+        cv.addWidget(lbl(tr("¿Otro servicio (OpenAI, Claude, OpenRouter…)? Lo añades después en «Modelos por API…», en el menú del "
+                            "modelo."), "faint"))
+        cv.addStretch(1)
+        self.c_ok = False
+        return cl
+
+    def _cloud_svc(self):
+        k = self.c_svc.currentData()
+        return next(s for s in CLOUD_FREE if s[0] == k)
+
+    def _cloud_changed(self, *_):
+        self.c_key.clear()
+        self._cloud_reset()
+
+    def _cloud_reset(self):
+        """La clave o el servicio cambiaron: hay que volver a probar."""
+        self.c_ok = False
+        self.c_res.setText("")
+        self.c_model.clear()
+        self.c_model_row.hide()
+
+    def _cloud_page(self):
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+        QDesktopServices.openUrl(QUrl(self._cloud_svc()[3]))
+
+    def test_cloud(self):
+        """Comprueba la clave: lista los modelos del servicio, elige el de empezar y le manda un «hola»."""
+        key = self.c_key.text().strip()
+        if not key:
+            self.c_res.setText(tr("Pega primero la clave."))
+            return
+        kind, name, url = self._cloud_svc()[:3]
+        self._cloud_reset()
+        self.c_res.setText(tr("Probando la clave…"))
+        self.c_test.setEnabled(False)
+        from . import providers as PV
+
+        def probe():
+            names = PV.list_models(url, key)
+            model = pick_cloud_model(kind, names)
+            if not model:
+                raise RuntimeError(tr("El servicio no ofrece ningún modelo para conversar con esta clave."))
+            return names, model, PV.test_chat(url, key, model)
+
+        def done(r):
+            self.c_test.setEnabled(True)
+            if key != self.c_key.text().strip() or name != self._cloud_svc()[1]:
+                return                                   # mientras tanto cambiaron la clave o el servicio
+            if isinstance(r, Exception):
+                self.c_res.setText(tr("✗ No funcionó: %s") % r)
+                return
+            names, model, reply = r
+            self.c_model.addItems(names)
+            self.c_model.setCurrentText(model)
+            self.c_model_row.show()
+            self.c_ok = True
+            self.c_res.setText(tr("✓ Funciona. Respuesta de prueba: «%s»") % reply.replace("\n", " ")[:80])
+        run_bg(probe, done)
 
     def _engine(self):
         w, v = self._page(tr("Motor de inferencia"), tr("llama.cpp ejecuta el modelo. Se descarga la compilación oficial adecuada a tu equipo."))
@@ -443,6 +589,12 @@ class SetupWizard(QDialog):
         b = HW.recommend_backend(hw)
         self.hw_lbl.setText(tr("%s\n\nMemoria disponible para el modelo: ~%s · Motor recomendado: %s") % (
             HW.summary(hw), HW.human(HW.memory_budget(hw)), dict(BACKENDS)[b]))
+        if HW.modest(hw):
+            self.modest_lbl.show()
+            self.r_cloud.setText(tr("Usar una IA gratis en la nube (recomendado para este equipo; necesita internet)"))
+            # primera configuración sin modelo elegido de antemano: la nube ya marcada (se puede cambiar)
+            if not self.cfg["setup_done"] and self.start != "model" and not self.preset_repo and self.r_hf.isChecked():
+                self.r_cloud.setChecked(True)
         if not self.cfg["setup_done"]:
             self.backend.setCurrentIndex(self.backend.findData(b))
             self.threads.setValue(hw["cores"])
@@ -884,6 +1036,8 @@ class SetupWizard(QDialog):
 
     # --- tras elegir modelo
     def _after_model(self):
+        if self.r_cloud.isChecked():
+            return self._use_cloud()
         if self.r_ext.isChecked():
             if not self.e_url.text().strip():
                 return QMessageBox.warning(self, tr("Falta la URL"), tr("Escribe la URL del servidor."))
@@ -921,6 +1075,31 @@ class SetupWizard(QDialog):
                 self._offer_existing(m)                      # ya lo tenías: se usa sin descargar nada, o eliges otra variante
                 return
         self.go(self.p_engine)
+
+    def _use_cloud(self):
+        """Guarda el servicio gratuito como proveedor por API (la clave va a la bóveda cifrada, como en «Modelos por API…»)
+        y deja activo su modelo: no hace falta descargar el motor ni un modelo."""
+        if not self.c_key.text().strip():
+            return QMessageBox.warning(self, tr("Falta la clave"), tr("Pega la clave del servicio (paso 2)."))
+        if not self.c_ok or not self.c_model.currentText():
+            return QMessageBox.warning(self, tr("Prueba la clave"), tr("Pulsa «Probar» para comprobar que la clave funciona."))
+        import uuid
+        from . import providers as PV
+        kind, name, url = self._cloud_svc()[:3]
+        key, model = self.c_key.text().strip(), self.c_model.currentText()
+        ps = PV.saved()
+        p = next((x for x in ps if (x.get("url") or "").rstrip("/") == url), None)
+        if p is None:
+            p = {"id": uuid.uuid4().hex[:8]}
+            ps.append(p)
+        p.update({"name": name, "url": url, "key": key, "models": [model] + [m for m in p.get("models") or [] if m != model]})
+        core.SET.update({"providers": ps})
+        PV.use(p, model)
+        self.done_lbl.setText(tr("Usarás %s de %s, gratis y con límites diarios. Ya puedes escribirle.\n\nPodrás cambiar de modelo, o "
+                                 "añadir uno en tu equipo, desde el menú del modelo.") % (model, name))
+        self.chk_start.hide()
+        self.history.clear()
+        self.go(self.p_done, push=False)
 
     def _llama_ok(self):
         """¿Ya está instalado el motor elegido? (con «Actualizar a la última versión» marcado, se vuelve a descargar)"""

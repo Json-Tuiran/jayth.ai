@@ -133,6 +133,26 @@ def revisar(lang, ancho, alto, letra=100):
         md.close()
     except Exception as e:
         problemas.append(("Modelos", "error", str(e), 0))
+    try:                                         # asistente de inicio: bienvenida y elección del modelo con la nube
+        from jayth.wizard import SetupWizard
+        sw = SetupWizard(w)
+        sw.show()
+        sw.modest_lbl.show()
+        spin()
+        cabe(sw, "Asistente", ancho, alto)
+        mirar(sw.p_welcome, "Asistente › bienvenida")
+        sw.r_cloud.setChecked(True)
+        sw.c_model_row.show()
+        sw.go(sw.p_model)
+        spin()
+        mirar(sw.p_model, "Asistente › modelo (nube)")
+        from jayth.i18n import tr as _tr                 # el texto más largo: el de un equipo sin gráfica
+        sw.r_cloud.setText(_tr("Usar una IA gratis en la nube (recomendado para este equipo; necesita internet)"))
+        spin()
+        mirar(sw.p_model, "Asistente › modelo (nube recomendada)")
+        sw.close()
+    except Exception as e:
+        problemas.append(("Asistente", "error", str(e), 0))
     try:
         from jayth.feedback import FeedbackDialog
         fd = FeedbackDialog(w, "idea")

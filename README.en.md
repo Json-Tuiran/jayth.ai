@@ -5,15 +5,16 @@
   </picture>
 </h1>
 
-A desktop app for **Windows, macOS and Linux** that turns **any local AI model** (GGUF format) into an agent that writes
-code, creates files, runs commands and programs, uses the web and controls your computer. Everything happens on your
-machine and **you approve every action**.
+A desktop app for **Windows, macOS and Linux** that turns **any AI model** —a local one (GGUF format) or a **free cloud
+one**— into an agent that writes code, creates files, runs commands and programs, uses the web and controls your computer.
+The actions happen on your machine and **you approve every one**.
 
 Created by **Ing. Jeison Tuiran** · Free software under the [GPL-3.0](LICENSE) license · [Trademark policy](MARCA.md) (in Spanish)
 
 > **Speed depends on your computer.** The AI model reads and writes on your processor or graphics card: on a laptop
 > without a GPU it works, with small models and more slowly; with a graphics card or an Apple-chip Mac it's several times
-> faster and can run more capable models. Minimum: 4 cores, 8 GB of RAM (16 recommended) and about 10 GB free. Details in
+> faster and can run more capable models. Without a GPU, you can also use a **free cloud AI**, fast on any computer.
+> Minimum: 4 cores, 8 GB of RAM (16 recommended) and about 10 GB free. Details in
 > **[What computer do I need](#what-computer-do-i-need)**.
 
 [Español](README.md) · **English**
@@ -59,7 +60,9 @@ Each link downloads the latest version for that system. All versions and their n
   your key.
 - **Adapts to your hardware:** detects RAM, CPU and GPU; downloads the right official llama.cpp build (Metal on Apple
   Silicon Macs, CUDA for NVIDIA, Vulkan for AMD/Intel Arc, or CPU) and recommends a quantization.
-- **No cloud:** once the model is downloaded it works offline. Web tools are only used when there is a connection.
+- **No cloud, if you want:** with a local model it works offline (web tools are only used when there is a connection).
+  On a computer without a graphics card, the first-launch assistant offers a **free cloud AI** (Google's Gemini or Groq):
+  you get the key in a minute and it's fast on any computer.
 - **Automatic context:** uses all the conversation memory the model supports out of the box, adjusted to your computer's
   memory (hybrid models included), with nothing to calculate.
 - **Knows the app itself:** ask it where a setting is or how to do something in Jayth; it checks its built-in guide and
@@ -247,7 +250,7 @@ card. More power means faster answers and more capable models, which are the one
 | **Recommended:** 16 GB of RAM or more and a graphics card with 8 GB (NVIDIA, AMD or Intel Arc), or an Apple-chip Mac with 16 GB | Medium models (around 8 to 14 billion parameters), more capable and several times faster. Integrated graphics usually don't help. |
 | **Ideal:** a graphics card with 16–24 GB, or an Apple-chip Mac with 32 GB or more | Big models (27–32 billion, like Qwen3.8 27B) with smooth answers. They also run without a GPU, but very slowly (under 1 token/s on the test laptop). |
 | **No limits:** workstations or servers with lots of RAM (256 GB to over 1 TB) and several GPUs, a Mac Studio with 192–512 GB, or several computers together | Huge models like Qwen3.5 397B, GLM-5, DeepSeek V4 or Kimi K3 (2.8 trillion parameters; from 466 GB at 1-bit). Jayth splits the model across your GPUs and RAM, can split it across several computers on your network (llama.cpp RPC) and takes advanced engine options: Settings › Performance › Big machines and multiple computers. |
-| **No powerful computer** | An API model (Claude, Gemini, OpenRouter): fast on any computer; you pay the service for what you use and your messages go through it. |
+| **No powerful computer** | A free cloud AI (Gemini or Groq, with daily limits) or a paid service (Claude, OpenRouter): fast on any computer; your messages go through the service. |
 
 On first launch, the setup assistant shows which models fit your computer and their approximate speed, and **Optimize
 for this computer** (Settings › Performance) measures yours and picks the fastest settings.
