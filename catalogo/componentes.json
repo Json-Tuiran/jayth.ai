@@ -1,0 +1,9 @@
+{
+ "formato": 1,
+ "fecha": "2026-12-15",
+ "imagen": [],
+ "voz": [],
+ "memoria": [],
+ "paquetes": {},
+ "motores": {"llama.cpp": {"evitar": []}, "stable-diffusion.cpp": {"evitar": []}}
+}

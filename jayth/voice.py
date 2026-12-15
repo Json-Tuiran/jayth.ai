@@ -285,14 +285,54 @@ def _inline_code(code):
         for w in c.split():                              # el programa y sus órdenes; las opciones y rutas, no
             if w.startswith("-") or re.search(r"[\\/:=]", w):
                 continue
-            if not re.fullmatch(r"[A-Za-z][\w.+-]*", w) or len(words) == 3:
+            if not re.fullmatch(r"[A-Za-z][\w.+-]*", w) or len(words) == 4:
                 break
             words.append(w)
         first = c.split()[0]
         return " ".join(words) or (_base(first) if re.search(r"[\\/]", first) else "")
+    if len(c) <= 48 and _FILE_RE.fullmatch(c):
+        return c                                       # un nombre de archivo: spoken() lo dice con su extensión
     if len(c) <= 48 and re.fullmatch(r"[\w.+#@-]+", c):
         return re.sub(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])", " ", c)
     return ""
+
+
+# un tramo que quizá está en otro idioma: \x02<tipo o idioma>\x1f<texto>\x03 (c: código, q: entre comillas). spoken()
+# decide su idioma; al leer, cada tramo suena en el suyo con la misma voz
+_MARK = re.compile("\x02([a-z]{1,2})\x1f(.*?)\x03", re.S)
+
+
+def _mark(kind, text):
+    text = (text or "").strip()
+    return "\x02%s\x1f%s\x03" % (kind, text) if text else ""
+
+
+def plain(txt):
+    """El texto sin las marcas de idioma (para la voz del sistema, Azure, un servidor por API o para mostrarlo)."""
+    return _MARK.sub(lambda m: m.group(2), txt or "")
+
+
+def runs(txt, lang):
+    """[(texto, idioma)] seguidos: los tramos marcados en su idioma y el resto en `lang` (los iguales, juntos)."""
+    out, pos = [], 0
+    for m in _MARK.finditer(txt or ""):
+        if m.start() > pos:
+            out.append((txt[pos:m.start()], lang))
+        out.append((m.group(2), m.group(1) if m.group(1) in TTS_LANGS else lang))
+        pos = m.end()
+    if pos < len(txt or ""):
+        out.append((txt[pos:], lang))
+    merged = []
+    for t, l in out:
+        if not t.strip():
+            if merged:
+                merged[-1] = (merged[-1][0] + t, merged[-1][1])
+            continue
+        if merged and merged[-1][1] == l:
+            merged[-1] = (merged[-1][0] + t, l)
+        else:
+            merged.append((t, l))
+    return [(t.strip(), l) for t, l in merged if t.strip()]
 
 
 def _table(rows):
@@ -329,13 +369,15 @@ def speakable(md):
     t = "\n".join(out)
     t = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", t)                                  # imágenes
     t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)                               # enlaces: su texto
-    t = re.sub(r"`([^`\n]+)`", lambda m: _inline_code(m.group(1)), t)
+    t = re.sub(r"`([^`\n]+)`", lambda m: _mark("c", _inline_code(m.group(1))), t)
     t = _URL.sub(lambda m: re.sub(r"^www\.", "", m.group(1)), t)                 # direcciones: solo el sitio
     t = _PATH.sub(lambda m: _base(m.group(0)), t)
     t = _EMOJI.sub("", t)
     t = re.sub(r"<[^>\n]{1,40}>", " ", t)                                        # etiquetas HTML sueltas
-    t = re.sub(r"\s*(?:→|⟶|=>|->|⇒|➜|➔|›|»(?=\s*\w))\s*", ", ", t)
+    t = re.sub(r"\s*(?:→|⟶|=>|->|⇒|➜|➔|›)\s*", ", ", t)
     t = re.sub(r"\s+[—–]\s+", ", ", t)
+    t = re.sub(r"«([^«»\n]{1,200})»|“([^“”\n]{1,200})”|„([^„“\n]{1,200})“|\"([^\"\n]{1,200})\"|「([^「」\n]{1,200})」",
+               lambda m: _mark("q", next(g for g in m.groups() if g is not None)), t)
     t = re.sub(r"[«»“”„\"「」『』]", "", t)
     t = re.sub(r"(?<![\w])'|'(?![\w])", "", t)                                    # comillas simples, no apóstrofos
     paras, cur = [], []
@@ -454,9 +496,65 @@ def _date(m, lang):
 _SAY = {"es": _SAY_ES, "en": {"Jayth": "Jayth", "llama.cpp": "llama C P P", "GUI": "G U I"}}
 
 
+_DOT = {"es": "punto", "en": "dot", "pt": "ponto", "fr": "point", "de": "Punkt", "it": "punto"}
+_EXT = {"es": {"py": "pai", "js": "jota ese", "ts": "te ese", "md": "eme de", "json": "yéison", "txt": "te equis te",
+               "pdf": "pe de efe", "docx": "doc equis", "doc": "doc", "xlsx": "excel", "xls": "excel", "csv": "ce ese uve",
+               "html": "hache te eme ele", "css": "ce ese ese", "png": "pe ene ge", "jpg": "jota pe ge", "jpeg": "jota pe ge",
+               "gif": "gif", "mp3": "eme pe tres", "mp4": "eme pe cuatro", "wav": "uav", "zip": "zip", "exe": "exe",
+               "gguf": "ge ge u efe", "yml": "yámel", "yaml": "yámel", "sh": "ese hache", "ps1": "pe ese uno", "bat": "bat",
+               "sql": "ese cu ele", "pptx": "pauer point", "svg": "ese uve ge", "xml": "equis eme ele", "log": "log",
+               "cpp": "ce pe pe", "java": "yava", "rs": "erre ese", "kt": "ca te", "ini": "ini", "toml": "toml"},
+        "en": {"py": "pie", "js": "J S", "ts": "T S", "md": "M D", "json": "jason", "txt": "text", "pdf": "P D F",
+               "docx": "doc X", "xlsx": "X L S X", "csv": "C S V", "html": "H T M L", "css": "C S S", "png": "P N G",
+               "jpg": "jay peg", "jpeg": "jay peg", "mp3": "M P 3", "mp4": "M P 4", "wav": "wave", "gguf": "G G U F",
+               "yml": "yaml", "sh": "S H", "ps1": "P S 1", "sql": "sequel", "svg": "S V G", "xml": "X M L", "cpp": "C P P"}}
+_EXTS = sorted(set(_EXT["es"]) | set(_EXT["en"]) | {"pdf", "docx", "xlsx", "pptx", "csv", "txt", "md", "png", "jpg", "mp3", "mp4", "wav"},
+               key=len, reverse=True)
+_FILE_RE = re.compile(r"(?<![\w.])([\w-]{1,60})\.(%s)\b" % "|".join(_EXTS))
+
+
+def _filename(m, lang):
+    """«voice.py» → «voice punto pai»; «informe_final.pdf» → «informe final punto pe de efe»."""
+    stem, ext = m.group(1).replace("_", " ").replace("-", " "), m.group(2)
+    return "%s %s %s" % (stem, _DOT.get(lang, "."), _EXT.get(lang, {}).get(ext, ext))
+
+
+def _span_lang(span, lang, code=False):
+    """Idioma de un tramo marcado. Un comando o un nombre en código es inglés (salvo que se lea en otro idioma); una
+    frase entre comillas, el que delaten sus palabras (si no está claro, el del texto)."""
+    t = span.lower()
+    if code:
+        if _FILE_RE.search(span) or not re.fullmatch(r"[a-z0-9 .+#@_-]+", t):
+            return lang
+        return "en"
+    words = re.findall(r"[a-záéíóúüñàâäçèêëîïôöùûœãõß']+", t)
+    if len(words) < 2:
+        return lang
+    score = {l: sum(1 for w in words if w in s) for l, s in _WSETS.items()}
+    for l, chars in _CHARS.items():
+        score[l] += 3 * sum(t.count(c) for c in chars)
+    best = max(score, key=score.get)
+    return best if best != lang and score[best] >= 1 and score[best] > score.get(lang, 0) else lang
+
+
 def spoken(txt, lang):
-    """El texto ya en prosa (speakable) ajustado al idioma de la voz: abreviaturas, símbolos, unidades y la
-    pronunciación de algunos nombres y siglas."""
+    """El texto ya en prosa (speakable) ajustado al idioma de la voz: abreviaturas, símbolos, unidades, fechas, nombres
+    de archivo y la pronunciación de algunos nombres y siglas. Los tramos en otro idioma (un comando, una frase en
+    inglés entre comillas) quedan marcados con el suyo y se ajustan a él."""
+    out, pos = [], 0
+    for m in _MARK.finditer(txt or ""):
+        out.append(_spoken(txt[pos:m.start()], lang))
+        span = m.group(2)
+        l = _span_lang(span, lang, code=m.group(1) == "c")
+        out.append(_spoken(span, lang) if l == lang else "\x02%s\x1f%s\x03" % (l, _spoken(span, l, say=False)))
+        pos = m.end()
+    out.append(_spoken((txt or "")[pos:], lang))
+    t = "".join(out)
+    t = re.sub(r"[ \t]+", " ", t)
+    return re.sub(r" ([,.;:!?])", r"\1", t).strip()
+
+
+def _spoken(txt, lang, say=True):
     t = txt or ""
     for a, b in sorted(_ABBR.get(lang, {}).items(), key=lambda kv: -len(kv[0])):
         t = re.sub(r"(?<!\w)%s(?!\w)" % re.escape(a), b, t)
@@ -473,30 +571,29 @@ def spoken(txt, lang):
     if units:
         alt = "|".join(re.escape(u) for u in sorted(units, key=len, reverse=True))
         t = re.sub(r"(?<=\d)\s?(%s)(?![\w/])" % alt, lambda m: " " + units[m.group(1)], t)
-    for a, b in sorted(_SAY.get(lang, {}).items(), key=lambda kv: -len(kv[0])):
+    for a, b in sorted(_SAY.get(lang, {}).items(), key=lambda kv: -len(kv[0])) if say else ():
         t = re.sub(r"(?<![\w.])%s(?![\w])" % re.escape(a), b, t)
+    t = _FILE_RE.sub(lambda m: _filename(m, lang), t)
     if lang in _MONTHS:
         t = re.sub(r"\b(?:(\d{1,2})/(\d{1,2})/(\d{2,4})|(\d{4})-(\d{2})-(\d{2}))\b", lambda m: _date(m, lang), t)
-    t = re.sub(r"(?<=\w)/(?=\w)", " ", t)                                        # y/o, sí/no
-    t = re.sub(r"[ \t]+", " ", t)
-    return re.sub(r" ([,.;:!?])", r"\1", t).strip()
+    return re.sub(r"(?<=\w)/(?=\w)", " ", t)                                    # y/o, sí/no
 
 
 # ---------------------------------------------------------------- idioma del texto
 TTS_LANGS = ("es", "en", "pt", "fr", "de", "it", "ja", "zh")
 _WORDS = {
     "es": "el la los las que de y en es para con un una por no se lo del al como más pero su este esta muy también hay está son "
-          "tu te mi soy eres así cuando qué cómo hola gracias",
+          "tu te mi soy eres así cuando qué cómo hola gracias mis tus sus nuestro nuestra",
     "en": "the and is are you to of in that it for with this be on not have was your can will what an as at by from or i i'm "
-          "how when hi thanks",
+          "how when hi thanks my our their",
     "pt": "o a os as que de e em é para com um uma por não se do da dos das no na como mais mas seu sua você está são também "
-          "eu sou olá obrigado",
+          "eu sou olá obrigado meu minha meus minhas",
     "fr": "le la les des de et en est pour avec un une par pas ne se du au aux que qui dans sur plus mais vous nous il elle ce "
-          "cette je suis bonjour merci",
+          "cette je suis bonjour merci mon ma mes",
     "de": "der die das und ist nicht ein eine zu den mit von für auf sich dem des im ich sie es wir auch wie aber oder bin "
-          "hallo danke",
+          "hallo danke mein meine",
     "it": "il lo la gli le di e che è per con un una non si del della nel al come più ma sono anche questo questa ciao "
-          "grazie",
+          "grazie mio mia miei",
 }
 _WSETS = {l: set(w.split()) for l, w in _WORDS.items()}
 _CHARS = {"es": "ñ¿¡", "pt": "ãõ", "de": "äöüß", "fr": "èêëœàùî"}       # letras que delatan el idioma
@@ -555,7 +652,12 @@ def speech_parts(txt, first=160, rest=420):
     out, cur = [], ""
     paras = [p.strip() for p in re.split(r"\n\s*\n", txt or "") if p.strip()]
     for pi, para in enumerate(paras):
-        sents = [x.strip() for x in re.split(r"(?<=[.!?…])\s+(?=[^\sa-zà-ÿ])", para) if x.strip()]
+        sents = []
+        for x in re.split(r"(?<=[.!?…])\s+(?=[^\sa-zà-ÿ])", para):
+            if sents and sents[-1].count("\x02") > sents[-1].count("\x03"):
+                sents[-1] += " " + x                      # dentro de un tramo en otro idioma: no se corta
+            elif x.strip():
+                sents.append(x.strip())
         for x in sents:
             limit = first if not out else rest
             while len(x) > rest:                          # una frase larguísima: se corta por comas o espacios
@@ -580,7 +682,55 @@ def speech_parts(txt, first=160, rest=420):
     return out
 
 
-PAUSE_SENT, PAUSE_PARA = 180, 420                         # ms de silencio entre trozos (más el natural de la voz)
+PAUSE_SENT, PAUSE_PARA = 180, 420
+PAUSE_RUN = 70                                            # entre tramos de distinto idioma dentro de una frase
+
+
+def join_wavs(files, out):
+    """Une varios WAV del mismo formato (los tramos de una frase) recortando el silencio de sus bordes."""
+    import wave, shutil
+    if len(files) == 1:
+        if files[0] != out:
+            shutil.move(files[0], out)
+        return out
+    params, frames = None, []
+    for i, f in enumerate(files):
+        _tidy_wav(f, PAUSE_RUN if i < len(files) - 1 else 0, keep_ms=25)
+        with wave.open(f, "rb") as w:
+            if params is None:
+                params = w.getparams()
+            frames.append(w.readframes(w.getnframes()))
+    with wave.open(out, "wb") as w:
+        w.setnchannels(params.nchannels)
+        w.setsampwidth(params.sampwidth)
+        w.setframerate(params.framerate)
+        for fr in frames:
+            w.writeframes(fr)
+    for f in files:
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+    return out
+
+
+def synth_runs(p, part, out, speed, cfg):
+    """Un trozo (quizá con tramos en otros idiomas) → WAV con la voz de `p` (kokoro o llama). Kokoro lo convierte a
+    fonemas tramo a tramo y lo dice de un tirón; los modelos de voz dicen cada tramo en su idioma y se unen."""
+    rs = runs(part, p["lang"])
+    if p["kind"] == "kokoro":
+        codes = [(t, (KOKORO_V.get(l) or KOKORO_V[p["lang"]])[0]) for t, l in rs]
+        return KOKORO.synth_runs(codes, p["voice"], speed, out)
+    from . import voces as VS
+    files = []
+    for i, (t, l) in enumerate(rs):
+        f = out if len(rs) == 1 else "%s.%d.wav" % (out[:-4], i)
+        if p.get("url"):                                  # el propio modelo del chat sabe hablar
+            VS.tts_request(p["url"], t, l, f, voice=p.get("voice", ""), ref=p.get("ref", ""), speed=speed)
+        else:
+            VS.LLAMA.synth(t, l, f, voice=p.get("voice", ""), ref=p.get("ref", ""), speed=speed, mid=p.get("model") or "zonos3", cfg=cfg)
+        files.append(f)
+    return join_wavs(files, out)                         # ms de silencio entre trozos (más el natural de la voz)
 
 
 def _tidy_wav(path, pause_ms=0, keep_ms=60):
@@ -705,6 +855,17 @@ def plan(cfg, lang):
     k = 1 if g == "f" else 2
     note = ""
     mid = cfg.get("tts_llama_model") or "zonos3"
+    if eng in ("auto", "llama"):                       # el propio modelo del chat sabe hablar: lee él
+        nat = VS.native(cfg)
+        if nat:
+            sel = str((cfg.get("tts_voices") or {}).get(lang) or "")
+            pre = [VS.parse_voice(x) for x in nat["voices"]]
+            pre = [x for x in pre if x["lang"] == lang] or ([] if any(x["lang"] for x in pre) else pre)
+            pick = next((x for x in pre if x["id"] == sel), None) or next((x for x in pre if x["gender"] == g), None) or \
+                (pre[0] if pre else None)
+            if pick is not None:
+                return {"kind": "llama", "voice": pick["id"], "ref": "", "name": pick["name"], "code": lang, "lang": lang,
+                        "gender": g, "note": "", "model": "", "url": nat["url"], "native": True}
     if eng == "auto":                                  # la mejor que haya en este equipo para leer de corrido
         llama_ok = bool(VS.model_ready(mid, cfg) and VS.engine_exe(cfg) and voice_for(cfg, lang, g))
         kokoro_ok = lang in KOKORO_V and kokoro_ready()
@@ -752,6 +913,12 @@ def plan(cfg, lang):
 
 
 def describe(p):
+    if p.get("native"):
+        return "%s · %s · %s" % (p.get("name") or "?", tr("tu modelo de texto"), lang_name(p.get("lang", "")))
+    return _describe(p)
+
+
+def _describe(p):
     """«Dora · natural, en tu equipo · Español» para mostrar qué voz suena."""
     if p["kind"] == "llama":
         from . import voces as VS
@@ -780,7 +947,11 @@ print("JAYTH_READY", flush=True)
 for line in sys.stdin:
     try:
         q = json.loads(line)
-        audio, sr = k.create(q["text"], voice=q["voice"], speed=float(q.get("speed", 1.0)), lang=q["lang"])
+        if q.get("runs"):                     # varios idiomas en una frase: fonemas de cada tramo y un solo audio
+            ph = " ".join(k.tokenizer.phonemize(t, l) for t, l in q["runs"])
+            audio, sr = k.create(ph, voice=q["voice"], speed=float(q.get("speed", 1.0)), is_phonemes=True)
+        else:
+            audio, sr = k.create(q["text"], voice=q["voice"], speed=float(q.get("speed", 1.0)), lang=q["lang"])
         with wave.open(q["out"], "wb") as w:
             w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr)
             w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
@@ -865,12 +1036,20 @@ class KokoroWorker:
             self.close()
             raise RuntimeError(explain_tts(self.errlog, other))
 
-    def synth(self, text, voice, code, speed, out):
+    def synth_runs(self, runs, voice, speed, out):
+        """Tramos [(texto, código de Kokoro)] con la misma voz, en un solo audio."""
+        if len(runs) == 1:
+            return self.synth(runs[0][0], voice, runs[0][1], speed, out)
+        return self.synth(" ".join(t for t, _ in runs), voice, runs[0][1], speed, out, runs=runs)
+
+    def synth(self, text, voice, code, speed, out, runs=None):
         """`code`: el idioma tal como lo entiende Kokoro (es, en-us, pt-br, fr-fr, it), de KOKORO_V."""
+        q = {"text": text, "voice": voice, "lang": code, "speed": speed, "out": out}
+        if runs:
+            q["runs"] = [list(r) for r in runs]
         with self.lock:
             self._start()
-            self.proc.stdin.write(json.dumps({"text": text, "voice": voice, "lang": code, "speed": speed, "out": out},
-                                             ensure_ascii=False) + "\n")
+            self.proc.stdin.write(json.dumps(q, ensure_ascii=False) + "\n")
             self.proc.stdin.flush()
             line = self.proc.stdout.readline().strip()
         if line.startswith("JAYTH_OK"):
@@ -1014,17 +1193,14 @@ class NeuralSpeaker:
                         return
                     out = os.path.join(tmp, "%03d.%s" % (i, "mp3" if kind == "azure" else "wav"))
                     speed = max(0.5, min(1.6, 1.0 + rate * 0.5))
-                    if kind == "kokoro":
-                        KOKORO.synth(part, voice, code, speed, out)
-                    elif kind == "llama":
-                        from . import voces as VS
-                        VS.LLAMA.synth(part, code, out, voice=voice, ref=p.get("ref", ""), speed=speed, mid=p.get("model") or "zonos3", cfg=cfg)
+                    if kind in ("kokoro", "llama"):
+                        synth_runs(p, part, out, speed, cfg)
                     elif kind == "api":
                         from . import voces as VS
-                        VS.tts_request(api_url(cfg.get("tts_api_url")), part, code, out, voice=voice, ref=p.get("ref", ""),
+                        VS.tts_request(api_url(cfg.get("tts_api_url")), plain(part), code, out, voice=voice, ref=p.get("ref", ""),
                                        speed=speed, key=cfg.get("tts_api_key") or "", model=cfg.get("tts_api_model") or "", openai=True)
                     else:
-                        azure_synth(part, voice, code, rate, key, region, out)
+                        azure_synth(plain(part), voice, code, rate, key, region, out)
                     if out.endswith(".wav"):
                         _tidy_wav(out, pause)
                     if gen == self.gen:
@@ -1161,7 +1337,7 @@ class Speaker:
         if p["kind"] != "system":
             self.now = describe(p)
             return self.neural.speak(txt[:80000], p, rate, cfg)
-        return self._say_system(txt, lang, p["gender"], rate)
+        return self._say_system(plain(txt), lang, p["gender"], rate)
 
     def _say_system(self, txt, lang, gender, rate):
         t = self._engine()

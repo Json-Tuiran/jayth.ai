@@ -1907,15 +1907,24 @@ class ListenMark(QWidget):
     def __init__(self, blocks):
         super().__init__()
         self.blocks = []
-        h = QHBoxLayout(self)
-        h.setContentsMargins(0, 0, 0, 0)
-        self.b_speak = QPushButton()
-        self.b_speak.setProperty("kind", "flat")
-        self.b_speak.setCursor(Qt.PointingHandCursor)
-        self.b_speak.setIcon(icon("voz_altavoz", C["mut"], self.SPEAK_ICON))
-        self.b_speak.clicked.connect(self.speak)
-        h.addWidget(self.b_speak)
-        h.addStretch(1)
+        self._secs = 0
+        h = QHBoxLayout(self)                      # un cierre de parte bien visible: aire arriba y abajo, botones y línea
+        h.setContentsMargins(0, 14, 0, 16)
+        h.setSpacing(10)
+        pill = QFrame()
+        pill.setObjectName("listenMark")
+        ph = QHBoxLayout(pill)
+        ph.setContentsMargins(4, 1, 4, 1)
+        ph.setSpacing(0)
+        self.b_speak = tbtn("voz_altavoz", "", self.speak, size=self.SPEAK_ICON)
+        self.b_copy = tbtn("acc_copiar", tr("Copiar esta parte"), self.copy, size=self.SPEAK_ICON)
+        ph.addWidget(self.b_speak)
+        ph.addWidget(self.b_copy)
+        h.addWidget(pill)
+        rule = QFrame()
+        rule.setObjectName("listenRule")
+        rule.setFixedHeight(1)
+        h.addWidget(rule, 1, Qt.AlignVCenter)
         self.set_blocks(blocks)
 
     def set_blocks(self, blocks):
@@ -1928,19 +1937,24 @@ class ListenMark(QWidget):
             if self.parent() is not None:
                 self.parent().layout().removeWidget(self)
             last.add_extra(self)
-        secs = len(voice.speakable(self.text())) / 15.0           # ~15 caracteres por segundo al leer
-        secs = round(secs / 5.0) * 5 if secs < 60 else round(secs / 30.0) * 30
-        self.b_speak.setText(tr("Escuchar esta parte · ~%s") % CV.fmt_secs(max(5, secs)))
+        secs = len(voice.plain(voice.speakable(self.text()))) / 15.0     # ~15 caracteres por segundo al leer
+        self._secs = max(5, round(secs / 5.0) * 5 if secs < 60 else round(secs / 30.0) * 30)
         self.b_speak.setToolTip(self.speak_tip())
+        self.b_speak.setAccessibleName(tr("Escuchar esta parte"))
 
     def text(self):
         return "\n\n".join(b.text.strip() for b in self.blocks if (b.text or "").strip())
 
     def speak_tip(self):
-        return tr("Lee en voz alta solo esta parte de la respuesta: lo que el agente contó desde el punto anterior.")
+        return tr("Escuchar esta parte (~%s): lo que el agente contó desde el punto anterior.") % CV.fmt_secs(self._secs)
 
     def speak(self):
         speak_toggle(self, self.text())
+
+    def copy(self):
+        QGuiApplication.clipboard().setText(self.text())
+        self.b_copy.setIcon(icon("ui_check", C["ok"], self.SPEAK_ICON))
+        QTimer.singleShot(1200, lambda: self.b_copy.setIcon(icon("acc_copiar", C["mut"], self.SPEAK_ICON)))
 
 
 class AssistantBlock(QWidget):
@@ -5002,6 +5016,7 @@ class CodePage(QWidget):
 class _Sig(QObject):
     status = Signal(object)
     engine = Signal(object)       # comprobación del motor (oferta de aceleración) o el fin de su instalación
+    comp = Signal(object)         # terminó la actualización de un componente: (componente, mensaje, error)
 
 
 # ---------------------------------------------------------------- ventana principal
@@ -5014,6 +5029,9 @@ class Main(QMainWindow):
         self.setMinimumSize(960, 600)
         self.llm = {"state": "checking"}      # hasta la primera consulta: sin avisos de «apagado» que parpadean al abrir
         self.sig = _Sig()
+        from . import componentes
+        componentes.load_cached()             # modelos que sumó el catálogo publicado (el último descargado)
+        componentes.LISTENERS.append(lambda c, msg, err: self.sig.comp.emit((c, msg, err)))
         self.sig.status.connect(self._got_status)
         self._polling = False
         self._sig_chat = self._sig_code = None
@@ -5063,6 +5081,8 @@ class Main(QMainWindow):
         QTimer.singleShot(1500, self.sync_mcp)
         self.sig.engine.connect(self._engine_event)
         QTimer.singleShot(12000, self.check_engine)                                # ¿una gráfica que el motor no aprovecha?
+        self.sig.comp.connect(self._comp_done)
+        QTimer.singleShot(40000, self.check_components)                            # motores y modelos: una vez por semana
         # distribucion de paneles guardada (anchos, paneles plegados, lados) y atajos
         self._restore_layout(cfg.get("layout") or {})
         self.code.layout_changed.connect(self._save_layout_soon)
@@ -5392,7 +5412,7 @@ class Main(QMainWindow):
         pm.addAction(icon("mat_comentario"), tr("Enviar comentarios…"), lambda: FeedbackDialog(self, "idea").exec())
         pm.addAction(icon("est_error"), tr("Informar de un error…"), lambda: FeedbackDialog(self, "error").exec())
         pm.addAction(icon("mat_corazon"), tr("Apoyar a %s") % APP_NAME, self.open_support)
-        pm.addAction(icon("acc_refrescar"), tr("Buscar actualizaciones"), lambda: self.check_news(manual=True))
+        pm.addAction(icon("acc_refrescar"), tr("Buscar actualizaciones"), lambda: (self.check_news(manual=True), self.check_components(manual=True)))
         pm.addAction(icon("est_info"), tr("Acerca de %s") % APP_NAME, lambda: self.settings("Acerca de"))
         pm.addSeparator()
         pm.addAction(icon("ui_cerrar"), tr("Salir"), self.quit_app)
@@ -6015,6 +6035,62 @@ class Main(QMainWindow):
             run_bg(updater.check_app, lambda r: self._got_app_news(r, manual))
         if cfg.get("model_news", True) and cfg["models"]:
             run_bg(lambda: updater.check_models(cfg["models"], set(cfg.get("model_news_seen") or [])), self._got_model_news)
+        self.check_components()
+
+    # ---- componentes: motores, modelos de imágenes, voz y memoria, entornos de Python (Ajustes › Actualizaciones)
+    def check_components(self, manual=False):
+        from . import componentes as CP
+        if getattr(self, "_comp_checking", False) or (not manual and not CP.due()):
+            return
+        self._comp_checking = True
+        run_bg(CP.check, lambda r: self._got_components(r, manual))
+
+    def _got_components(self, comps, manual):
+        from . import componentes as CP
+        self._comp_checking = False
+        if isinstance(comps, Exception):
+            if manual:
+                self.toast(tr("No pude buscar versiones nuevas de los motores y modelos (¿sin internet?)."), icon_name="est_aviso", color=C["warn"])
+            return
+        seen = list(core.SET.snapshot().get("comp_seen") or [])
+        auto, tell = [], []
+        for c in comps:
+            up = c.get("update")
+            if not up or c["kind"] == "text":            # los modelos de texto nuevos se avisan aparte
+                continue
+            key = "%s@%s" % (c["id"], up["version"])
+            if c["mode"] == "auto":
+                auto.append(c)
+            elif c["mode"] == "avisar" and (manual or key not in seen):
+                tell.append(c)
+                seen.append(key)
+        core.SET.update({"comp_seen": seen[-100:]})
+        if len(tell) == 1:
+            c = tell[0]
+            self.toast(tr("Hay una versión nueva de %s: %s.") % (c["name"], c["update"]["version"]), tr("Actualizar"),
+                       lambda c=c: self.update_component(c), 20000, "acc_refrescar")
+        elif tell:
+            self.toast(tr("Hay versiones nuevas de %d componentes de %s.") % (len(tell), APP_NAME), tr("Ver"),
+                       lambda: self.settings("Actualizaciones"), 20000, "acc_refrescar")
+        elif manual and not auto:
+            self.toast(tr("Los motores y modelos de %s están al día.") % APP_NAME, icon_name="ui_check", color=C["ok"])
+        for c in auto:
+            self.update_component(c)
+
+    def update_component(self, c):
+        from . import componentes as CP
+        if CP.start_update(c):
+            self.toast(tr("Actualizando %s a %s en segundo plano… Puedes seguir usando %s.") % (c["name"], c["update"]["version"], APP_NAME),
+                       ms=8000, icon_name="acc_descargar")
+
+    def _comp_done(self, ev):
+        c, msg, err = ev
+        if err:
+            return self.toast(tr("No se pudo actualizar %s: %s. Sigues con la versión que tenías.") % (c["name"], err), ms=15000,
+                              icon_name="est_aviso", color=C["warn"])
+        if c["id"] == "motor" and core.LLM_MGR.mine():
+            return self.toast(msg, tr("Reiniciar ahora"), self._restart_model, 20000, "ui_check", C["ok"])
+        self.toast(msg, ms=9000, icon_name="ui_check", color=C["ok"])
 
     def _got_app_news(self, r, manual):
         if isinstance(r, Exception):
@@ -6718,6 +6794,9 @@ class Main(QMainWindow):
             if kind == "cpu":
                 self.toast(tr("La gráfica no pudo cargar el modelo (%s). Lo enciendo en el procesador: irá más lento, pero funciona.") % (note or "?"),
                            ms=15000, icon_name="est_aviso", color=C["warn"])
+            elif kind == "motor":
+                self.toast(tr("El modelo no arrancó con el motor recién actualizado: vuelvo al anterior (%s) y no se ofrecerá "
+                              "otra vez esa versión.") % (note or "?"), ms=15000, icon_name="est_aviso", color=C["warn"])
         cfg = core.SET.snapshot()
         mine = core.LLM_MGR.mine()
         # precalentamiento: en cuanto el modelo propio esta listo, procesar instrucciones y herramientas en segundo plano

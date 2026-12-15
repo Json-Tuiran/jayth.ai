@@ -137,7 +137,8 @@ SUBTITLES = {
     "Datos y privacidad": tr("Dónde se guarda todo y cómo exportarlo o borrarlo."),
     "Registro del modelo": tr("Lo que escribe el motor al trabajar, para diagnosticar problemas."),
     "Atajos de teclado": tr("Combinaciones de teclas de %s.") % APP_NAME,
-    "Acerca de": tr("Versión, licencia, actualizaciones y comentarios."),
+    "Actualizaciones": tr("%s, sus motores y sus modelos: versiones nuevas, cómo se instalan y qué pasa con las anteriores.") % APP_NAME,
+    "Acerca de": tr("Versión, licencia y comentarios."),
 }
 
 
@@ -292,6 +293,7 @@ class SettingsDialog(QDialog):
                                        ("Datos y privacidad", tr("Datos y privacidad"), "prof_disco", self.p_data),
                                        ("Registro del modelo", tr("Registro del modelo"), "pan_consola", self.p_log),
                                        ("Atajos de teclado", tr("Atajos de teclado"), "inp_teclado", self.p_keys),
+                                       ("Actualizaciones", tr("Actualizaciones"), "acc_refrescar", self.p_updates),
                                        ("Acerca de", tr("Acerca de"), "est_info", self.p_about)):
             it = QListWidgetItem(icon(ico, C["mut"], 17), label)
             it.setData(Qt.UserRole, key)
@@ -620,7 +622,9 @@ class SettingsDialog(QDialog):
             help=tr("Lee cada respuesta en su idioma. Los modelos de voz (ZONOS3, VoxCPM2) dan varias voces por idioma, "
                     "clonan tu voz o crean voces nuevas, con el mismo motor que los modelos de texto. Las naturales "
                     "(Kokoro) hablan español, inglés, portugués, francés e italiano. Todo eso funciona sin internet y el "
-                    "texto no sale de tu equipo. Azure y los servidores por API reciben el texto."))
+                    "texto no sale de tu equipo. Azure y los servidores por API reciben el texto. Sin tarjeta gráfica, "
+                    "«Automática» lee con las naturales (más rápidas) salvo que elijas una voz para ese idioma; si tu "
+                    "modelo de texto también habla, lee él."))
         self.field(v, "tts_gender", tr("Tipo de voz"), "choice", choices=[(tr("Mujer"), "f"), (tr("Hombre"), "m")])
         self.field(v, "voice_rate", tr("Velocidad de lectura"), "choice",
                    choices=[(tr("Lenta"), -0.3), (tr("Normal"), 0.0), (tr("Algo rápida"), 0.25), (tr("Rápida"), 0.5)])
@@ -1722,24 +1726,11 @@ class SettingsDialog(QDialog):
         v.addLayout(r)
         commit = local_commit()
         v.addWidget(lbl(tr("Código: %s%s\nMotor: llama.cpp %s\nDatos: %s") % (paths.APP_DIR, (" · " + commit[:7]) if commit else "", cfg["llama_tag"] or "", paths.HOME), "faint"))
-        self.upd = lbl("", "muted")
-        self.upd.hide()
         r = QHBoxLayout()
-        r.addWidget(btn(tr("Buscar actualizaciones"), cb=self._check_updates, ico="acc_refrescar"))
+        r.addWidget(btn(tr("Actualizaciones"), cb=lambda: self.go("Actualizaciones"), ico="acc_refrescar"))
         r.addWidget(btn(tr("Abrir en GitHub"), cb=lambda: webbrowser.open("https://github.com/" + REPO), ico="acc_abrir_externo"))
         r.addStretch(1)
-        box = QVBoxLayout()                    # el resultado de la búsqueda aparece bajo los botones (sin banda vacía antes)
-        box.setSpacing(8)
-        box.addLayout(r)
-        box.addWidget(self.upd)
-        v.addLayout(box)
-        self._section(v, tr("Novedades"))
-        self.field(v, "auto_update_check", tr("Avisarme cuando haya una versión nueva de %s") % APP_NAME, "bool")
-        self.field(v, "auto_install_updates", tr("Descargar las actualizaciones en segundo plano e instalarlas al cerrar %s") % APP_NAME, "bool",
-                   help=tr("No interrumpe lo que estés haciendo. Si quieres tenerla antes, pulsa «Reiniciar para actualizar» en la "
-                           "barra lateral cuando te venga bien."))
-        self.field(v, "model_news", tr("Avisarme cuando se publique una versión nueva de mis modelos"), "bool",
-                   help=tr("Busca en Hugging Face versiones más recientes de la misma familia, tamaño y variante (p. ej. de Gemma 3 12B a Gemma 4 12B)."))
+        v.addLayout(r)
         self._section(v, tr("Comentarios"))
         v.addWidget(lbl(tr("¿Encontraste un error o tienes una idea? Tu comentario ayuda a mejorar %s.") % APP_NAME, "muted"))
         r = QHBoxLayout()
@@ -1759,6 +1750,55 @@ class SettingsDialog(QDialog):
         r.addWidget(btn(tr("Dar una estrella en GitHub"), cb=lambda: webbrowser.open("https://github.com/" + REPO), ico="acc_abrir_externo"))
         r.addStretch(1)
         v.addLayout(r)
+
+    def go(self, key):
+        """Muestra la página `key` (su nombre interno)."""
+        for i in range(self.nav.count()):
+            if self.nav.item(i).data(Qt.UserRole) == key:
+                self.nav.setCurrentRow(i)
+                return
+
+    def p_updates(self, v):
+        """Todo lo que se actualiza: Jayth, sus componentes (motores, modelos de imágenes, voz y memoria, entornos de
+        Python) y los modelos de texto."""
+        self._section(v, APP_NAME)
+        v.addWidget(lbl(tr("Versión instalada: %s") % __version__, "muted"))
+        self.upd = lbl("", "muted")
+        self.upd.hide()
+        r = QHBoxLayout()
+        r.addWidget(btn(tr("Buscar actualizaciones"), cb=self._check_updates, ico="acc_refrescar"))
+        r.addStretch(1)
+        box = QVBoxLayout()                    # el resultado de la búsqueda aparece bajo los botones (sin banda vacía antes)
+        box.setSpacing(8)
+        box.addLayout(r)
+        box.addWidget(self.upd)
+        v.addLayout(box)
+        self.field(v, "auto_update_check", tr("Avisarme cuando haya una versión nueva de %s") % APP_NAME, "bool")
+        self.field(v, "auto_install_updates", tr("Descargar las actualizaciones en segundo plano e instalarlas al cerrar %s") % APP_NAME, "bool",
+                   help=tr("No interrumpe lo que estés haciendo. Si quieres tenerla antes, pulsa «Reiniciar para actualizar» en la "
+                           "barra lateral cuando te venga bien."))
+        self._section(v, tr("Motores y modelos"))
+        v.addWidget(lbl(tr("Lo que %s usa por dentro para cada cosa: el motor de los modelos (llama.cpp), el de las imágenes, "
+                           "los modelos de imágenes, voz y memoria, y los entornos de Python del dictado, las voces naturales y el "
+                           "análisis de datos. Cuando sale una versión mejor se instala al lado de la que funciona, se comprueba "
+                           "que arranca y solo entonces se usa; si algo falla, sigues con la que tenías. Todo se descarga de "
+                           "fuentes oficiales y se comprueba su huella SHA-256.") % APP_NAME, "muted"))
+        self.field(v, "comp_mode", tr("Cuando haya una versión nueva"), "choice",
+                   choices=[(tr("Avisarme (recomendado)"), "avisar"), (tr("Instalarla sola en segundo plano"), "auto"),
+                            (tr("Nada: la busco yo cuando quiera"), "manual")],
+                   help=tr("Para todos los componentes; cada uno puede tener el suyo en la lista de abajo. Se busca una vez "
+                           "por semana. De los motores solo se ofrecen versiones con al menos un día publicadas."))
+        self.field(v, "comp_keep", tr("Versiones anteriores"), "choice",
+                   choices=[(tr("Conservar la anterior para poder volver a ella (recomendado)"), "anterior"),
+                            (tr("Borrarlas al actualizar, para ahorrar espacio"), "ultima"),
+                            (tr("Conservarlas todas"), "todas")],
+                   help=tr("Si el modelo no arranca con un motor recién actualizado, %s vuelve solo al anterior (si lo "
+                           "conservas).") % APP_NAME)
+        from .componentes_ui import UpdatesPanel
+        self.comp_panel = UpdatesPanel(self, v)
+        self._section(v, tr("Modelos de texto"))
+        self.field(v, "model_news", tr("Avisarme cuando se publique una versión nueva de mis modelos"), "bool",
+                   help=tr("Busca en Hugging Face versiones más recientes de la misma familia, tamaño y variante (p. ej. de Gemma 3 12B a Gemma 4 12B)."))
 
     def _check_updates(self):
         self.upd.show()

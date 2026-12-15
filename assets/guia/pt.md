@@ -91,7 +91,7 @@ e removidas e uma nota (“novo”, “para a Lixeira”, “movido para …”)
 antes dessa resposta; com dois ou mais, **Desfazer tudo**. Cada ação que altera arquivos também tem seu próprio botão para
 desfazer só essa alteração. Quando o agente usou ferramentas, a linha “Trabalhou por 3 min 12 s” separa o que ele fez da resposta.
 
-Nas respostas longas, aparecem pontos **Ouvir esta parte** entre as ações: leem só o que o agente contou desde o ponto anterior, com a duração aproximada. As partes são cortadas quando o plano muda de tarefa, nas esperas (uma pergunta, uma permissão, uma mensagem sua ou um bom tempo trabalhando) ou ao juntar ~1 min de texto; frases curtas se juntam à seguinte e a resposta final usa o seu próprio **Ler em voz alta**.
+Nas respostas longas, aparecem pontos de escuta entre as ações: uma linha que fecha a parte, com dois botões, ouvir (lê só o que o agente contou desde o ponto anterior; ao passar o mouse, mostra a duração aproximada) e copiar essa parte. As partes são cortadas quando o plano muda de tarefa, nas esperas (uma pergunta, uma permissão, uma mensagem sua ou um bom tempo trabalhando) ou ao juntar ~1 min de texto; frases curtas se juntam à seguinte e a resposta final usa o seu próprio **Ler em voz alta**.
 
 ## Enquanto trabalha: escrever para ele, permissões e avisos
 
@@ -295,8 +295,7 @@ dois; se faltar algo, o Jayth diz o que instalar.
   ocupa memória e responde na hora; desligado, libera a memória.
 - Os downloads mostram porcentagem, velocidade e tempo, continuam de onde pararam se forem interrompidos e são
   verificados com SHA-256.
-- Se for publicada uma versão nova de um dos seus modelos, o Jayth avisa (desativa-se em Configurações › Sobre ›
-  Novidades).
+- Se for publicada uma versão nova de um dos seus modelos, o Jayth avisa (desativa-se em Configurações › Atualizações).
 
 ## Que computador eu preciso
 
@@ -353,11 +352,16 @@ exato):
     minha aprovação”, “Atalho da janela rápida”.
 - **Personalização:** “Como você quer ser chamado?”, “O que o Jayth deveria saber sobre você?”, “Como você quer que
   ele responda?”, “Idioma das respostas”, “Instruções adicionais para o agente”.
-  - **Voz:** “Voz para ler em voz alta”: Automática (a melhor que houver no computador: o modelo de voz se estiver
-    baixado, senão as naturais, senão a do sistema), Modelo de voz (ZONOS3, VoxCPM2…), Natural (Kokoro), Microsoft Azure
-    com sua chave, Servidor de voz por API (compatível com OpenAI) ou a do sistema; “Tipo de voz” (feminina ou
-    masculina), “Velocidade de leitura” e **Testar a voz** com seu “Idioma do teste” (diz qual voz vai soar e por quê).
-    O Jayth lê cada resposta no idioma dela.
+  - **Voz:** “Voz para ler em voz alta”: Automática (a melhor que houver no computador para ler com fluidez: se o
+    modelo de texto também fala, ele; senão, o modelo de voz se estiver baixado —sem placa de vídeo, as naturais, mais
+    rápidas, a menos que você escolha uma voz para esse idioma—; senão, as naturais; senão, a do sistema), Modelo de
+    voz (ZONOS3, VoxCPM2…), Natural (Kokoro), Microsoft Azure com sua chave, Servidor de voz por API (compatível com
+    OpenAI) ou a do sistema; “Tipo de voz” (feminina ou masculina), “Velocidade de leitura” e **Testar a voz** com seu
+    “Idioma do teste” (diz qual voz vai soar e por quê). O Jayth lê cada resposta no idioma dela e como uma pessoa
+    diria: não lê o código (diz que há código), de um comando diz o programa e a ação, de um caminho ou de um site só
+    o nome, as tabelas por linhas e cada item de uma lista como uma frase; abreviações, unidades e datas por extenso;
+    os nomes de arquivo com a extensão; o que está em outro idioma (um comando, uma frase em inglês entre aspas) soa
+    nesse idioma com a mesma voz; e faz pausas medidas entre frases e parágrafos.
     - **Modelos de voz** (llama.cpp, o mesmo motor dos modelos de texto): “Modelo de voz” (ZONOS3 Mini, da Zyphra,
       2 GB: feminina e masculina na maioria dos idiomas —Ximena e Rodrigo em espanhol, Leonor e Thiago em português,
       Ginevra e Lorenzo em italiano, Liesel e Wolfgang em alemão, Gaspard em francês, várias em inglês— e clonagem;
@@ -428,10 +432,28 @@ exato):
     conversas.
 - **Log do modelo:** o log do motor llama.cpp (para diagnóstico) e **Atualizar**.
 - **Atalhos de teclado:** a lista de atalhos.
-- **Sobre:** versão, autor e licença (**Ver a licença**, **Política de marca**), **Verificar atualizações**,
+- **Atualizações:** tudo o que se atualiza, num só lugar.
+  - **Jayth:** a versão instalada, **Verificar atualizações**, “Avisar quando houver uma nova versão do Jayth” e
+    “Baixar as atualizações em segundo plano e instalá-las ao fechar o Jayth”.
+  - **Motores e modelos:** o que o Jayth usa por dentro para cada coisa: o motor dos modelos (llama.cpp, também para a
+    voz e a memória), o das imagens (stable-diffusion.cpp), os modelos de imagens, voz e memória, e os ambientes Python
+    do ditado, das vozes naturais e da análise de dados. “Quando houver uma versão nova”: me avisar (padrão), instalar
+    sozinha em segundo plano ou nada (você verifica). “Versões anteriores”: manter a anterior para poder voltar a ela
+    (padrão), apagá-las ao atualizar para economizar espaço ou manter todas. **Buscar versões novas agora** e a lista
+    do que está instalado: versão, tamanho, a versão nova se houver e as anteriores guardadas; cada um com seu próprio
+    modo (Igual ao geral, Automático, Me avisar ou Só quando eu pedir) e os botões **Atualizar para…**,
+    **Voltar para…** e **Apagar as anteriores**.
+    - Como funciona: a busca é feita uma vez por semana. O novo é instalado ao lado do que funciona, verifica-se que
+      inicia e só então é usado; se falhar, você continua com o que tinha. Dos motores são oferecidas as compilações
+      oficiais publicadas há pelo menos um dia; os modelos novos chegam pelo catálogo do projeto (sem esperar uma
+      versão do Jayth) e os ambientes Python passam a versões já testadas. Tudo é baixado de fontes oficiais e
+      verificado com SHA-256. Se o modelo não iniciar com um motor recém-atualizado, o Jayth volta sozinho ao anterior
+      e não oferece essa versão de novo. Ao voltar a uma versão anterior, esse componente fica em “Só quando eu pedir”.
+      Uma compilação própria do motor não é alterada.
+  - **Modelos de texto:** “Avisar quando sair uma nova versão dos meus modelos” (mesma família, tamanho e variante;
+    você é avisado, nada muda sozinho).
+- **Sobre:** versão, autor e licença (**Ver a licença**, **Política de marca**), **Atualizações** e
   **Abrir no GitHub**.
-  - **Novidades:** “Avisar quando houver uma nova versão do Jayth”, “Baixar as atualizações em segundo plano e
-    instalá-las ao fechar o Jayth”, “Avisar quando sair uma nova versão dos meus modelos”.
   - **Feedback:** **Relatar um erro…** e **Sugerir uma melhoria…**.
   - **Apoiar o Jayth:** **Apoiar o Jayth** (abre a página com as formas de apoiar o projeto) e **Dar uma estrela no GitHub**.
 
@@ -501,7 +523,7 @@ atualização… %”) sem interromper nada. Ao terminar, o botão passa a **Rei
 Jayth fecha, a versão nova é instalada (com uma janelinha “Atualizando…”) e ele abre de novo. Se você não clicar, ela
 é instalada sozinha ao fechar o Jayth. Ao abrir a versão nova, aparece um aviso com link para as **Novidades**. É
 possível verificar manualmente no menu do perfil › **Verificar atualizações** e desativar o download automático em
-Configurações › Sobre › Novidades. Conversas, configurações e modelos são mantidos ao atualizar.
+Configurações › Atualizações. Conversas, configurações e modelos são mantidos ao atualizar.
 
 ## Onde tudo fica salvo
 

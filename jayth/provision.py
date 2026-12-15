@@ -346,10 +346,10 @@ def engine_dir(tag, backend, cuda=""):
     return os.path.join(paths.RUNTIME_DIR, "llama-%s-%s%s" % (tag, backend, cuda if backend == "cuda" and cuda else ""))
 
 
-def install_llama(backend, cuda="", progress=None, stop=None):
-    """Descarga e instala la última compilación oficial del motor elegido. Devuelve (ruta de llama-server, versión).
-    Se puede usar en segundo plano: lo instalado no se toca hasta que esto termina bien."""
-    rel = llama_release(backend, cuda)
+def install_llama(backend, cuda="", progress=None, stop=None, rel=None):
+    """Descarga e instala la última compilación oficial del motor elegido (o `rel`, una concreta). Devuelve (ruta de
+    llama-server, versión). Se puede usar en segundo plano: lo instalado no se toca hasta que esto termina bien."""
+    rel = rel or llama_release(backend, cuda)
     dl = os.path.join(paths.RUNTIME_DIR, "downloads")
     target = engine_dir(rel["tag"], backend, cuda)
     total = sum(a["size"] for a in rel["assets"])

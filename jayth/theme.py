@@ -67,6 +67,10 @@ QPushButton[kind="primary"]:disabled, QPushButton[kind="ok"]:disabled { backgrou
 QPushButton[kind="danger"] { background: transparent; color: %(bad)s; border-color: %(bad)s; }
 QPushButton[kind="danger"]:hover { background: %(bad_bg)s; }
 QPushButton[kind="flat"] { background: transparent; border: none; color: %(mut)s; padding: 4px 8px; }
+QFrame#listenMark { background: %(panel)s; border: 1px solid %(line)s; border-radius: 14px; }
+QFrame#listenMark QToolButton { background: transparent; border: none; border-radius: 11px; padding: 4px 6px; }
+QFrame#listenMark QToolButton:hover { background: %(hover)s; }
+QFrame#listenRule { background: %(line)s; border: none; }
 QPushButton[kind="flat"]:hover { color: %(tx)s; background: %(hover)s; }
 QPushButton#nav { background: transparent; border: none; text-align: left; padding: 7px 8px; color: %(tx)s; border-radius: 8px; }
 QPushButton#nav:hover { background: %(hover)s; }

@@ -89,6 +89,15 @@ DEFAULTS = {
     "auto_install_updates": True,   # bajarla en segundo plano e instalarla al cerrar Jayth (o al pulsar «Reiniciar para actualizar»)
     "model_news": True,          # avisar cuando se publiquen versiones nuevas de tus modelos
     "model_news_seen": [],
+    "comp_mode": "avisar",        # componentes (motores, modelos de imagen/voz/memoria, entornos): avisar, auto o manual
+    "comp_modes": {},             # el modo de cada componente que no siga el general
+    "comp_keep": "anterior",      # versiones anteriores: anterior (una), ultima (ninguna) o todas
+    "comp_checked": 0,            # última búsqueda de versiones nuevas
+    "comp_seen": [],              # avisos ya mostrados («componente@versión»)
+    "comp_last": {},              # última actualización de cada componente (para volver atrás si falla)
+    "comp_bad": {},               # versiones de motores con las que el modelo no arrancó: no se ofrecen otra vez
+    "comp_pending": [],           # carpetas por borrar que estaban en uso
+    "knowledge_model": "",        # modelo de la memoria (vacío: el primero)
     # personalizacion
     "assistants": [],            # asistentes propios: {id, name, instructions, files}
     "skills_disabled": [],       # habilidades apagadas (por su id de carpeta)
@@ -2009,6 +2018,17 @@ class LLM:
         while time.time() < end and self.proc is proc:
             code = proc.poll()
             if code is not None:
+                if code != 0:                      # con un motor recién actualizado: se vuelve al anterior y se reintenta
+                    try:
+                        from . import componentes
+                        back = componentes.engine_failed()
+                    except Exception:
+                        back = None
+                    if back:
+                        self.gpu_events.append(("motor", back))
+                        self.proc = None
+                        self.start()
+                        return
                 if code != 0 and cfg["backend"] in ("cuda", "vulkan", "metal") and not self.cpu_only:
                     text = self.tail(200) if hasattr(self, "tail") else ""
                     if GPU_FAIL.search(text or ""):

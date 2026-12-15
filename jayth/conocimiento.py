@@ -14,6 +14,7 @@ from .i18n import tr
 
 EMB = {"repo": "Qwen/Qwen3-Embedding-0.6B-GGUF", "file": "Qwen3-Embedding-0.6B-Q8_0.gguf", "size": 639150592,
        "sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439"}
+EMBS = [dict(EMB, id="qwen3-embedding-0.6b", name="Qwen3-Embedding 0.6B", lab="Alibaba (Qwen)", license="Apache-2.0")]
 DIMS = 384
 DB = os.path.join(paths.DATA, "conocimiento.sqlite3")
 TASK = "Given a question or topic, retrieve passages from the user's files that help answer it"
@@ -26,13 +27,27 @@ DOC_EXT = {".docx", ".pdf", ".pptx", ".xlsx"}
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".next", "target", ".idea", ".vscode", "env"}
 
 
+def emb(cfg=None):
+    """El modelo de la memoria elegido (Ajustes › Actualizaciones puede pasar a uno más nuevo); el primero si no."""
+    kid = (cfg or core.SET.snapshot()).get("knowledge_model") or ""
+    return next((e for e in EMBS if e["id"] == kid), EMBS[0])
+
+
+def entry_path(e, cfg=None):
+    return os.path.join((cfg or core.SET.snapshot()).get("models_dir") or paths.MODELS_DEFAULT, "conocimiento", os.path.basename(e["file"]))
+
+
+def entry_installed(e, cfg=None):
+    p = entry_path(e, cfg)
+    return os.path.isfile(p) and os.path.getsize(p) == e["size"]
+
+
 def model_path(cfg=None):
-    return os.path.join((cfg or core.SET.snapshot()).get("models_dir") or paths.MODELS_DEFAULT, "conocimiento", EMB["file"])
+    return entry_path(emb(cfg), cfg)
 
 
 def installed(cfg=None):
-    p = model_path(cfg)
-    return os.path.isfile(p) and os.path.getsize(p) == EMB["size"]
+    return entry_installed(emb(cfg), cfg)
 
 
 def folders(cfg=None):
@@ -55,9 +70,10 @@ def install(cfg=None):
     if JOB is not None and not JOB.finished:
         return JOB
     job = P.Job()
-    job.add(tr("Buscador por significado (Qwen3-Embedding 0.6B)"),
-            lambda progress, stop, result: P.download(P.hf_url(EMB["repo"], EMB["file"]), model_path(cfg), EMB["size"], EMB["sha256"], progress, stop),
-            EMB["size"])
+    e = emb(cfg)
+    job.add(tr("Buscador por significado (%s)") % e["name"],
+            lambda progress, stop, result: P.download(P.hf_url(e["repo"], e["file"]), model_path(cfg), e["size"], e["sha256"], progress, stop),
+            e["size"])
     job.start()
     JOB = job
     return job
@@ -143,7 +159,23 @@ def _db():
     c.execute("CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, mtime REAL, size INTEGER, chunks INTEGER)")
     c.execute("CREATE TABLE IF NOT EXISTS chunks (id INTEGER PRIMARY KEY, path TEXT, line INTEGER, text TEXT, vec BLOB)")
     c.execute("CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path)")
+    c.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
     return c
+
+
+def _same_model(c, cfg=None):
+    """Los vectores de un modelo no sirven con otro: si cambió el modelo de la memoria, el índice se vacía y se rehace."""
+    cur = emb(cfg)["id"]
+    row = c.execute("SELECT v FROM meta WHERE k='modelo'").fetchone()
+    if row is None and cur == EMBS[0]["id"]:          # índices de antes de guardar el modelo: eran del primero
+        c.execute("INSERT OR REPLACE INTO meta VALUES ('modelo', ?)", (cur,))
+        c.commit()
+    elif row is None or row[0] != cur:
+        _CACHE.clear()
+        c.execute("DELETE FROM chunks")
+        c.execute("DELETE FROM files")
+        c.execute("INSERT OR REPLACE INTO meta VALUES ('modelo', ?)", (cur,))
+        c.commit()
 
 
 def stats():
@@ -207,6 +239,7 @@ def index(cfg=None, progress=None, stop=None):
     if not installed(cfg):
         raise RuntimeError(tr("Primero instala el buscador por significado."))
     c = _db()
+    _same_model(c, cfg)
     known = {p: (m, s) for p, m, s in c.execute("SELECT path, mtime, size FROM files")}
     files = list(walk(cfg))
     seen, todo = set(files), []
@@ -268,6 +301,9 @@ def _vectors():
 def search(query, k=6, cfg=None):
     """Los k fragmentos más parecidos: [{'path', 'line', 'text', 'score'}]."""
     cfg = cfg or core.SET.snapshot()
+    c0 = _db()
+    _same_model(c0, cfg)
+    c0.close()
     q = ENGINE.embed(cfg, ["Instruct: %s\nQuery:%s" % (TASK, query)])[0]
     scored = []
     for i, path, line, v in _vectors():

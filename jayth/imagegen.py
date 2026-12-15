@@ -67,6 +67,11 @@ def model(cfg, mid=None):
     mid = mid or (cfg or {}).get("image_model") or "auto"
     if mid == "auto":
         mid = DEFAULT_MODEL if gpu(cfg) else FAST_MODEL
+        try:                                         # si se descargó una versión más nueva de ese modelo, esa
+            from . import componentes
+            mid = componentes.newest_installed("imagen", mid, cfg)
+        except Exception:
+            pass
     return next((m for m in MODELS if m["id"] == mid), MODELS[0])
 
 
@@ -131,6 +136,51 @@ def find_cli(folder):
                         pass
                 return exe
     return ""
+
+
+def engine_tag(b):
+    """Versión instalada del motor de imágenes (la guarda install_engine en version.txt)."""
+    try:
+        with open(os.path.join(engine_dir(b), "version.txt"), encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def install_engine(b, progress=None, stop=None, rel=None, keep=False):
+    """Descarga e instala stable-diffusion.cpp (la última compilación o `rel`) al lado del que haya y lo cambia al
+    terminar. Con keep, el anterior se guarda en _anteriores/<motor>-<versión> para poder volver a él."""
+    pr = progress or (lambda d, t, ph: None)
+    rel = rel or release(b)
+    tmp = os.path.join(paths.RUNTIME_DIR, "imagen", "_descarga")
+    os.makedirs(tmp, exist_ok=True)
+    total = sum(a["size"] for a in rel["assets"])
+    done = 0
+    for a in rel["assets"]:
+        z = os.path.join(tmp, a["name"])
+        P.download(a["url"], z, a["size"], a["sha256"], lambda d, t, ph, base=done: pr(base + d, total, ph), stop)
+        done += a["size"]
+    dest = engine_dir(b)
+    new = dest + "_nuevo"
+    shutil.rmtree(new, ignore_errors=True)
+    pr(total, total, "descomprimiendo")
+    for a in rel["assets"]:
+        P.extract_archive(os.path.join(tmp, a["name"]), new)
+    if not find_cli(new):
+        raise RuntimeError(tr("El paquete del generador de imágenes no trae sd-cli."))
+    with open(os.path.join(new, "version.txt"), "w", encoding="utf-8") as fh:
+        fh.write(rel["tag"])
+    if os.path.isdir(dest):
+        if keep:
+            old = os.path.join(os.path.dirname(dest), "_anteriores", "%s-%s" % (b, engine_tag(b) or time.strftime("%Y%m%d%H%M")))
+            os.makedirs(os.path.dirname(old), exist_ok=True)
+            shutil.rmtree(old, ignore_errors=True)
+            os.replace(dest, old)
+        else:
+            shutil.rmtree(dest, ignore_errors=True)
+    os.replace(new, dest)
+    shutil.rmtree(tmp, ignore_errors=True)
+    return rel["tag"]
 
 
 def engine_exe(cfg):
@@ -240,28 +290,7 @@ def install(cfg, mid=None):
     b = backend(cfg)
     if not engine_exe(cfg):
         def get_engine(progress, stop, result, b=b):
-            rel = release(b)
-            tmp = os.path.join(paths.RUNTIME_DIR, "imagen", "_descarga")
-            os.makedirs(tmp, exist_ok=True)
-            total = sum(a["size"] for a in rel["assets"])
-            done = 0
-            for a in rel["assets"]:
-                z = os.path.join(tmp, a["name"])
-                P.download(a["url"], z, a["size"], a["sha256"], lambda d, t, ph, base=done: progress(base + d, total, ph), stop)
-                done += a["size"]
-            dest = engine_dir(b)
-            new = dest + "_nuevo"
-            shutil.rmtree(new, ignore_errors=True)
-            progress(total, total, "descomprimiendo")
-            for a in rel["assets"]:
-                P.extract_archive(os.path.join(tmp, a["name"]), new)
-            if not find_cli(new):
-                raise RuntimeError(tr("El paquete del generador de imágenes no trae sd-cli."))
-            with open(os.path.join(new, "version.txt"), "w", encoding="utf-8") as fh:
-                fh.write(rel["tag"])
-            shutil.rmtree(dest, ignore_errors=True)
-            os.replace(new, dest)
-            shutil.rmtree(tmp, ignore_errors=True)
+            install_engine(b, progress, stop)
         job.add(tr("Motor de imágenes (stable-diffusion.cpp, %s)") % b.upper(), get_engine, 900 * 1024 ** 2 if b == "cuda" else 30 * 1024 ** 2)
     for f in missing(cfg, m):
         def get_file(progress, stop, result, f=f):

@@ -91,7 +91,7 @@ lines and a note (“new”, “to the Recycle Bin”, “moved to …”): a cl
 response; with two or more, **Undo all**. Each action that changes files also has its own button to undo just that
 change. When the agent used tools, the “Worked for 3 min 12 s” line separates what it did from its response.
 
-In long responses, **Listen to this part** points appear between the actions: they read only what the agent said since the previous point, with an approximate duration. Parts are cut when the plan moves to another task, at waits (a question, a permission, a message from you or a long stretch of work) or after ~1 min of text; short sentences join the next part, and the final response uses its own **Read aloud**.
+In long responses, listening points appear between the actions: a line that closes the part, with two buttons, listen (it reads only what the agent said since the previous point; hovering over it shows the approximate duration) and copy that part. Parts are cut when the plan moves to another task, at waits (a question, a permission, a message from you or a long stretch of work) or after ~1 min of text; short sentences join the next part, and the final response uses its own **Read aloud**.
 
 ## While it works: writing to it, permissions and notifications
 
@@ -294,7 +294,7 @@ what to install.
 - **Start or stop the model:** model chip › **Engine**, or the **Start model** button in the notice. When it's on,
   it takes up memory and responds instantly; turning it off frees that memory.
 - Downloads show percentage, speed and time remaining, resume if interrupted, and are verified with SHA-256.
-- If a new version of one of your models is released, Jayth lets you know (turn it off in Settings › About › Updates).
+- If a new version of one of your models is released, Jayth lets you know (turn it off in Settings › Updates).
 
 ## What computer do I need
 
@@ -352,11 +352,17 @@ names):
     approval”, “Quick window shortcut”.
 - **Personalization:** “What should it call you?”, “What should Jayth know about you?”, “How do you want it to
   respond?”, “Response language”, “Additional instructions for the agent”.
-  - **Voice:** “Voice for reading aloud”: Automatic (the best one on the computer: the voice model if it's downloaded,
-    otherwise the natural voices, otherwise the system voice), Voice model (ZONOS3, VoxCPM2…), Natural (Kokoro),
-    Microsoft Azure with your key, Voice server via API (OpenAI-compatible) or the system voice; “Voice type” (female or
-    male), “Reading speed” and **Test the voice** with its “Test language” (it says which voice will sound and why).
-    Jayth reads each answer in its language.
+  - **Voice:** “Voice for reading aloud”: Automatic (the best one on the computer for reading fluently: if the text
+    model can also speak, that one; otherwise the voice model if it's downloaded —without a graphics card, the natural
+    voices, which are faster, unless you choose a voice for that language—; otherwise the natural voices; otherwise the
+    system voice), Voice model (ZONOS3, VoxCPM2…), Natural (Kokoro), Microsoft Azure with your key, Voice server via API
+    (OpenAI-compatible) or the system voice; “Voice type” (female or male), “Reading speed” and **Test the voice** with
+    its “Test language” (it says which voice will sound and why). Jayth reads each answer in its language and the way a
+    person would say it: it doesn't read code (it says there is some), for a command it says the program and what it
+    does, for a path or a website only the name, tables row by row and each list item as its own sentence;
+    abbreviations, units and dates in full; file names with their extension; anything in another language (a command,
+    a sentence in English in quotes) sounds in that language with the same voice; and it makes measured pauses between
+    sentences and paragraphs.
     - **Voice models** (llama.cpp, the same engine as the text models): “Voice model” (ZONOS3 Mini, by Zyphra, 2 GB:
       female and male in most languages —Ximena and Rodrigo in Spanish, Leonor and Thiago in Portuguese, Ginevra and
       Lorenzo in Italian, Liesel and Wolfgang in German, Gaspard in French, several in English— and cloning; VoxCPM2, by
@@ -427,10 +433,27 @@ names):
     conversations.
 - **Model log:** the llama.cpp engine log (for diagnostics) and **Update**.
 - **Keyboard shortcuts:** the list of shortcuts.
-- **About:** version, author and license (**View license**, **Trademark policy**), **Check for updates**,
-  **Open on GitHub**.
-  - **Updates:** “Notify me when there's a new version of Jayth”, “Download updates in the background and install
-    them when Jayth closes”, “Notify me when a new version of my models is released”.
+- **Updates:** everything that gets updated, in one place.
+  - **Jayth:** the installed version, **Check for updates**, “Notify me when there's a new version of Jayth” and
+    “Download updates in the background and install them when Jayth closes”.
+  - **Engines and models:** what Jayth uses under the hood for each thing: the model engine (llama.cpp, also for voice
+    and memory), the image engine (stable-diffusion.cpp), the image, voice and memory models, and the Python
+    environments for dictation, natural voices and data analysis. “When there's a new version”: notify me (default),
+    install it automatically in the background or nothing (you check yourself). “Previous versions”: keep the previous
+    one so you can go back to it (default), delete them when updating to save space or keep them all.
+    **Check for new versions now** and the list of what's installed: version, size, the new version if there is one
+    and the previous ones kept; each with its own mode (Same as general, Automatic, Notify me or Only when I ask) and
+    the buttons **Update to…**, **Go back to…** and **Delete previous ones**.
+    - How it works: it checks once a week. Anything new is installed next to what works, checked to make sure it
+      starts, and only then used; if it fails, you keep what you had. For engines, the official builds published at
+      least a day ago are offered; new models arrive through the project's catalog (without waiting for a Jayth
+      release) and Python environments move to already tested versions. Everything is downloaded from official sources
+      and verified with SHA-256. If the model doesn't start with a newly updated engine, Jayth goes back to the previous
+      one by itself and doesn't offer that version again. When you go back to a previous version, that component is
+      set to “Only when I ask”. A custom build of the engine is left untouched.
+  - **Text models:** “Notify me when a new version of my models is released” (same family, size and variant; you're
+    notified, nothing changes by itself).
+- **About:** version, author and license (**View license**, **Trademark policy**), **Updates** and **Open on GitHub**.
   - **Feedback:** **Report a bug…** and **Suggest an improvement…**.
   - **Support Jayth:** **Support Jayth** (opens the page with ways to support the project) and **Star it on GitHub**.
 
@@ -496,9 +519,9 @@ language).
 When there's a new version, Jayth downloads it in the background (the sidebar button shows “Downloading update… %”)
 without interrupting anything. When it's done, the button changes to **Restart to update**: when you click it, Jayth
 closes, the new version is installed (with a small “Updating…” window) and it opens again. If you don't click it, it
-installs by itself when Jayth closes. When the new version opens, a notice appears with a link to **Updates** (what's
-new). You can check manually from the profile menu › **Check for updates** and turn off automatic downloading in
-Settings › About › Updates. Conversations, settings and models are kept when updating.
+installs by itself when Jayth closes. When the new version opens, a notice appears with a link to **What's new**. You
+can check manually from the profile menu › **Check for updates** and turn off automatic downloading in Settings ›
+Updates. Conversations, settings and models are kept when updating.
 
 ## Where everything is stored
 

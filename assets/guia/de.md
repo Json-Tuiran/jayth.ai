@@ -98,7 +98,7 @@ Schaltfläche stellt sie so wieder her, wie sie vor dieser Antwort war; bei zwei
 Aktion, die Dateien ändert, hat außerdem eine eigene Schaltfläche, um nur diese Änderung rückgängig zu machen. Hat der
 Agent Werkzeuge benutzt, trennt die Zeile „Hat 3 min 12 s gearbeitet“ seine Arbeit von seiner Antwort.
 
-In langen Antworten erscheinen zwischen den Aktionen Punkte **Diesen Teil anhören**: Sie lesen nur vor, was der Agent seit dem vorherigen Punkt erzählt hat, mit ungefährer Dauer. Teile werden getrennt, wenn der Plan zu einer anderen Aufgabe wechselt, bei Wartezeiten (eine Frage, eine Berechtigung, eine Nachricht von dir oder eine lange Arbeitsphase) oder nach etwa 1 Minute Text; kurze Sätze kommen zum nächsten Teil, und die endgültige Antwort hat ihr eigenes **Vorlesen**.
+In langen Antworten erscheinen zwischen den Aktionen Hörpunkte: eine Linie, die den Teil abschließt und zwei Schaltflächen hat, anhören (liest nur vor, was der Agent seit dem vorherigen Punkt erzählt hat; beim Darüberfahren mit der Maus zeigt sie die ungefähre Dauer) und diesen Teil kopieren. Teile werden getrennt, wenn der Plan zu einer anderen Aufgabe wechselt, bei Wartezeiten (eine Frage, eine Berechtigung, eine Nachricht von dir oder eine lange Arbeitsphase) oder nach etwa 1 Minute Text; kurze Sätze kommen zum nächsten Teil, und die endgültige Antwort hat ihr eigenes **Vorlesen**.
 
 ## Während er arbeitet: ihm schreiben, Berechtigungen und Hinweise
 
@@ -322,8 +322,7 @@ funktioniert in beiden gleich; fehlt etwas, sagt Jayth, was zu installieren ist.
   Gestartet belegt es Speicher und antwortet sofort; gestoppt gibt es den Speicher frei.
 - Downloads zeigen Prozent, Geschwindigkeit und Restzeit, werden fortgesetzt, wenn sie abbrechen, und mit SHA-256
   geprüft.
-- Erscheint eine neue Version eines deiner Modelle, gibt Jayth Bescheid (abschalten unter Einstellungen › Über ›
-  Neuigkeiten).
+- Erscheint eine neue Version eines deiner Modelle, gibt Jayth Bescheid (abschalten unter Einstellungen › Updates).
 
 ## Welchen Computer brauche ich?
 
@@ -387,11 +386,18 @@ Du öffnest sie über das Profilmenü (**Einstellungen**). Änderungen werden au
     Freigabe braucht“, „Tastenkürzel für das Schnellfenster“.
 - **Personalisierung:** „Wie möchtest du genannt werden?“, „Was sollte Jayth über dich wissen?“, „Wie soll geantwortet
   werden?“, „Sprache der Antworten“, „Zusätzliche Anweisungen für den Agenten“.
-  - **Stimme:** „Stimme zum Vorlesen“: Automatisch (die beste auf dem Computer: das Stimmmodell, wenn es
-    heruntergeladen ist, sonst die natürlichen Stimmen, sonst die Systemstimme), Stimmmodell (ZONOS3, VoxCPM2…),
-    Natürlich (Kokoro), Microsoft Azure mit deinem Schlüssel, Stimmserver per API (OpenAI-kompatibel) oder die
-    Systemstimme; „Stimmtyp“ (weiblich oder männlich), „Vorlesegeschwindigkeit“ und **Stimme testen** mit der
-    „Testsprache“ (zeigt, welche Stimme klingen wird und warum). Jayth liest jede Antwort in ihrer Sprache.
+  - **Stimme:** „Stimme zum Vorlesen“: Automatisch (die beste auf dem Computer für flüssiges Vorlesen: Kann das
+    Textmodell auch sprechen, dieses; sonst das Stimmmodell, wenn es heruntergeladen ist —ohne Grafikkarte die
+    natürlichen Stimmen, die schneller sind, außer du wählst eine Stimme für diese Sprache—; sonst die natürlichen
+    Stimmen; sonst die Systemstimme), Stimmmodell (ZONOS3, VoxCPM2…), Natürlich (Kokoro), Microsoft Azure mit deinem
+    Schlüssel, Stimmserver per API (OpenAI-kompatibel) oder die Systemstimme; „Stimmtyp“ (weiblich oder männlich),
+    „Vorlesegeschwindigkeit“ und **Stimme testen** mit der „Testsprache“ (zeigt, welche Stimme klingen wird und warum).
+    Jayth liest jede Antwort in ihrer Sprache und so, wie ein Mensch sie sagen würde: Code liest es nicht vor (es sagt,
+    dass welcher da ist), bei einem Befehl nennt es das Programm und die Aktion, bei einem Pfad oder einer Website nur
+    den Namen, Tabellen zeilenweise und jeden Listenpunkt als eigenen Satz; Abkürzungen, Einheiten und Datumsangaben
+    ausgeschrieben; Dateinamen mit ihrer Endung; was in einer anderen Sprache steht (ein Befehl, ein englischer Satz in
+    Anführungszeichen), klingt in dieser Sprache mit derselben Stimme; und es macht abgestimmte Pausen zwischen Sätzen
+    und Absätzen.
     - **Stimmmodelle** (llama.cpp, dieselbe Engine wie die Textmodelle): „Stimmmodell“ (ZONOS3 Mini von Zyphra, 2 GB:
       weiblich und männlich in den meisten Sprachen —Ximena und Rodrigo auf Spanisch, Leonor und Thiago auf
       Portugiesisch, Ginevra und Lorenzo auf Italienisch, Liesel und Wolfgang auf Deutsch, Gaspard auf Französisch,
@@ -465,11 +471,30 @@ Du öffnest sie über das Profilmenü (**Einstellungen**). Änderungen werden au
     Unterhaltungen löschen.
 - **Modell-Log:** das Log der llama.cpp-Engine (zur Diagnose) und **Aktualisieren**.
 - **Tastenkürzel:** die Liste der Tastenkürzel.
-- **Über:** Version, Autor und Lizenz (**Lizenz ansehen**, **Markenrichtlinie**), **Nach Updates suchen**, **Auf
-  GitHub öffnen**.
-  - **Neuigkeiten:** „Benachrichtige mich, wenn es eine neue Version von Jayth gibt“, „Updates im Hintergrund
-    herunterladen und beim Schließen von Jayth installieren“, „Benachrichtige mich, wenn eine neue Version meiner Modelle
-    erscheint“.
+- **Updates:** alles, was aktualisiert wird, an einem Ort.
+  - **Jayth:** die installierte Version, **Nach Updates suchen**, „Benachrichtige mich, wenn es eine neue Version von
+    Jayth gibt“ und „Updates im Hintergrund herunterladen und beim Schließen von Jayth installieren“.
+  - **Engines und Modelle:** was Jayth intern für jede Aufgabe nutzt: die Engine der Modelle (llama.cpp, auch für
+    Stimme und Gedächtnis), die der Bilder (stable-diffusion.cpp), die Bild-, Stimm- und Gedächtnismodelle sowie die
+    Python-Umgebungen für Diktat, natürliche Stimmen und Datenanalyse. „Wenn es eine neue Version gibt“: mich
+    benachrichtigen (Standard), automatisch im Hintergrund installieren oder nichts (du suchst selbst). „Vorherige
+    Versionen“: die vorherige behalten, um zu ihr zurückkehren zu können (Standard), beim Aktualisieren löschen, um
+    Platz zu sparen, oder alle behalten. **Jetzt nach neuen Versionen suchen** und die Liste des Installierten:
+    Version, Größe, die neue Version, falls es eine gibt, und die gespeicherten vorherigen; jede mit ihrem eigenen
+    Modus (Wie allgemein eingestellt, Automatisch, Mich benachrichtigen oder Nur auf Anfrage) und den Schaltflächen
+    **Auf … aktualisieren**, **Zurück zu…** und **Vorherige löschen**.
+    - So funktioniert es: Es wird einmal pro Woche gesucht. Neues wird neben dem Funktionierenden installiert, es wird
+      geprüft, ob es startet, und erst dann verwendet; schlägt es fehl, bleibst du beim Bisherigen. Bei den Engines
+      werden die offiziellen Builds angeboten, die seit mindestens einem Tag veröffentlicht sind; neue Modelle kommen
+      über den Katalog des Projekts (ohne auf eine Jayth-Version zu warten) und die Python-Umgebungen wechseln auf
+      bereits getestete Versionen. Alles wird aus offiziellen Quellen heruntergeladen und mit SHA-256 geprüft. Startet
+      das Modell mit einer frisch aktualisierten Engine nicht, kehrt Jayth von selbst zur vorherigen zurück und bietet
+      diese Version nicht mehr an. Kehrst du zu einer vorherigen Version zurück, steht diese Komponente danach auf
+      „Nur auf Anfrage“. Ein eigener Build der Engine wird nicht angetastet.
+  - **Textmodelle:** „Benachrichtige mich, wenn eine neue Version meiner Modelle erscheint“ (gleiche Familie, Größe und
+    Variante; du wirst benachrichtigt, nichts ändert sich von selbst).
+- **Über:** Version, Autor und Lizenz (**Lizenz ansehen**, **Markenrichtlinie**), **Updates** und
+  **Auf GitHub öffnen**.
   - **Feedback:** **Fehler melden…** und **Verbesserung vorschlagen…**.
   - **Jayth unterstützen:** **Jayth unterstützen** (öffnet die Seite mit den Möglichkeiten, das Projekt zu unterstützen) und **Auf GitHub einen Stern geben**.
 
@@ -541,7 +566,7 @@ Klickst du darauf, schließt sich Jayth, die neue Version wird installiert (mit 
 Version … aktualisiert…“) und Jayth öffnet sich wieder. Klickst du nicht darauf, wird sie beim Schließen von Jayth
 automatisch installiert. Beim Öffnen der neuen Version erscheint ein Hinweis mit einem Link zu den **Neuigkeiten**. Von
 Hand suchen kannst du über Profilmenü › **Nach Updates suchen**, und den automatischen Download schaltest du unter
-Einstellungen › Über › Neuigkeiten ab. Unterhaltungen, Einstellungen und Modelle bleiben beim Aktualisieren erhalten.
+Einstellungen › Updates ab. Unterhaltungen, Einstellungen und Modelle bleiben beim Aktualisieren erhalten.
 
 ## Wo alles gespeichert wird
 

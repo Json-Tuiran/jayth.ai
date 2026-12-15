@@ -711,7 +711,7 @@ def system_prompt(cfg, frozen=None):
     lang = {"es": "español", "en": "inglés", "pt": "portugués", "fr": "francés", "de": "alemán", "it": "italiano", "ja": "japonés",
             "zh": "chino mandarín (caracteres simplificados)"}.get(cfg.get("response_language"))
     if lang:
-        p += "\nResponde siempre en %s." % lang
+        p += "\nResponde siempre en %s (y si razonas antes de responder, razona también en %s)." % (lang, lang)
     elif (cfg.get("response_language") or "auto") == "auto" and i18n.LANG != "es":   # ante la duda, el idioma de su interfaz
         p += "\nSi no está claro en qué idioma escribe el usuario, responde en %s (el idioma de su interfaz)." % (
             {"en": "inglés", "pt": "portugués de Brasil", "fr": "francés", "de": "alemán", "it": "italiano", "ja": "japonés",

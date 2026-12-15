@@ -95,7 +95,7 @@ nota («nuovo», «nel Cestino», «spostato in …»): un clic lo apre e il suo
 due o più, **Annulla tutto**. Ogni azione che modifica file ha anche un proprio pulsante per annullare solo quella modifica.
 Quando l'agente ha usato strumenti, la riga «Ha lavorato per 3 min 12 s» separa quello che ha fatto dalla risposta.
 
-Nelle risposte lunghe, tra le azioni compaiono punti **Ascolta questa parte**: leggono solo ciò che l'agente ha raccontato dal punto precedente, con la durata approssimativa. Le parti si dividono quando il piano passa a un'altra attività, nelle attese (una domanda, un permesso, un tuo messaggio o un lungo tratto di lavoro) o dopo ~1 min di testo; le frasi brevi si uniscono alla successiva e la risposta finale usa il proprio **Leggi ad alta voce**.
+Nelle risposte lunghe, tra le azioni compaiono punti di ascolto: una linea che chiude la parte, con due pulsanti, ascolta (legge solo ciò che l'agente ha raccontato dal punto precedente; passandoci sopra con il mouse indica la durata approssimativa) e copia quella parte. Le parti si dividono quando il piano passa a un'altra attività, nelle attese (una domanda, un permesso, un tuo messaggio o un lungo tratto di lavoro) o dopo ~1 min di testo; le frasi brevi si uniscono alla successiva e la risposta finale usa il proprio **Leggi ad alta voce**.
 
 ## Mentre lavora: scrivergli, permessi e avvisi
 
@@ -304,8 +304,7 @@ modo; se manca qualcosa, Jayth dice cosa installare.
 - **Avviare o arrestare il modello:** chip del modello › **Motore**, o il pulsante **Avvia modello** dell'avviso.
   Avviato occupa memoria e risponde subito; arrestato la libera.
 - I download mostrano percentuale, velocità e tempo, riprendono se si interrompono e vengono verificati con SHA-256.
-- Se esce una nuova versione di uno dei tuoi modelli, Jayth ti avvisa (si disattiva in Impostazioni › Informazioni ›
-  Novità).
+- Se esce una nuova versione di uno dei tuoi modelli, Jayth ti avvisa (si disattiva in Impostazioni › Aggiornamenti).
 
 ## Di che computer ho bisogno
 
@@ -365,11 +364,17 @@ esatto):
     quando l'agente ha bisogno della mia approvazione», «Scorciatoia della finestra rapida».
 - **Personalizzazione:** «Come vuoi che ti chiami?», «Cosa dovrebbe sapere Jayth di te?», «Come vuoi che risponda?»,
   «Lingua delle risposte», «Istruzioni aggiuntive per l'agente».
-  - **Voce:** «Voce per la lettura ad alta voce»: Automatica (la migliore disponibile sul computer: il modello vocale
-    se è scaricato, altrimenti le voci naturali, altrimenti quella di sistema), Modello vocale (ZONOS3, VoxCPM2…),
-    Naturale (Kokoro), Microsoft Azure con la tua chiave, Server vocale via API (compatibile con OpenAI) o quella di
-    sistema; «Tipo di voce» (donna o uomo), «Velocità di lettura» e **Prova la voce** con la sua «Lingua della prova»
-    (dice quale voce suonerà e perché). Jayth legge ogni risposta nella sua lingua.
+  - **Voce:** «Voce per la lettura ad alta voce»: Automatica (la migliore disponibile sul computer per leggere in modo
+    scorrevole: se anche il modello di testo parla, lui; altrimenti il modello vocale se è scaricato —senza scheda
+    grafica, le voci naturali, più veloci, a meno che tu non scelga una voce per quella lingua—; altrimenti le voci
+    naturali; altrimenti quella di sistema), Modello vocale (ZONOS3, VoxCPM2…), Naturale (Kokoro), Microsoft Azure con
+    la tua chiave, Server vocale via API (compatibile con OpenAI) o quella di sistema; «Tipo di voce» (donna o uomo),
+    «Velocità di lettura» e **Prova la voce** con la sua «Lingua della prova» (dice quale voce suonerà e perché). Jayth
+    legge ogni risposta nella sua lingua e come la direbbe una persona: non legge il codice (dice che c'è), di un
+    comando dice il programma e l'azione, di un percorso o di un sito solo il nome, le tabelle per righe e ogni punto
+    di un elenco come una frase; abbreviazioni, unità e date per esteso; i nomi dei file con la loro estensione; ciò
+    che è in un'altra lingua (un comando, una frase in inglese tra virgolette) suona in quella lingua con la stessa
+    voce; e fa pause misurate tra frasi e paragrafi.
     - **Modelli vocali** (llama.cpp, lo stesso motore dei modelli di testo): «Modello vocale» (ZONOS3 Mini, di Zyphra,
       2 GB: donna e uomo nella maggior parte delle lingue —Ximena e Rodrigo in spagnolo, Leonor e Thiago in portoghese,
       Ginevra e Lorenzo in italiano, Liesel e Wolfgang in tedesco, Gaspard in francese, diverse in inglese— e
@@ -441,10 +446,28 @@ esatto):
     tutte le conversazioni.
 - **Registro del modello:** il registro del motore llama.cpp (per la diagnosi) e **Aggiorna**.
 - **Scorciatoie da tastiera:** l'elenco delle scorciatoie.
-- **Informazioni:** versione, autore e licenza (**Visualizza la licenza**, **Politica sul marchio**), **Cerca
-  aggiornamenti**, **Apri su GitHub**.
-  - **Novità:** «Avvisami quando c'è una nuova versione di Jayth», «Scarica gli aggiornamenti in background e installali
-    alla chiusura di Jayth», «Avvisami quando esce una nuova versione dei miei modelli».
+- **Aggiornamenti:** tutto ciò che si aggiorna, in un solo posto.
+  - **Jayth:** la versione installata, **Cerca aggiornamenti**, «Avvisami quando c'è una nuova versione di Jayth» e
+    «Scarica gli aggiornamenti in background e installali alla chiusura di Jayth».
+  - **Motori e modelli:** ciò che Jayth usa internamente per ogni cosa: il motore dei modelli (llama.cpp, anche per la
+    voce e la memoria), quello delle immagini (stable-diffusion.cpp), i modelli di immagini, voce e memoria, e gli
+    ambienti Python della dettatura, delle voci naturali e dell'analisi dei dati. «Quando c'è una nuova versione»:
+    avvisami (predefinito), installala da sola in background o niente (la cerchi tu). «Versioni precedenti»: conserva
+    la precedente per poterci tornare (predefinito), eliminale all'aggiornamento per risparmiare spazio o conservale
+    tutte. **Cerca nuove versioni ora** e l'elenco di ciò che è installato: versione, dimensione, la nuova versione se
+    c'è e le precedenti conservate; ognuno con la propria modalità (Come quella generale, Automatico, Avvisami o Solo
+    quando lo chiedo) e i pulsanti **Aggiorna a…**, **Torna a…** e **Elimina le precedenti**.
+    - Come funziona: si cerca una volta a settimana. Il nuovo si installa accanto a ciò che funziona, si verifica che
+      si avvii e solo allora si usa; se non va, resti con ciò che avevi. Dei motori si propongono le build ufficiali
+      pubblicate da almeno un giorno; i nuovi modelli arrivano dal catalogo del progetto (senza aspettare una versione
+      di Jayth) e gli ambienti Python passano a versioni già testate. Tutto si scarica da fonti ufficiali e si verifica
+      con SHA-256. Se il modello non si avvia con un motore appena aggiornato, Jayth torna da solo al precedente e non
+      propone più quella versione. Tornando a una versione precedente, quel componente passa a «Solo quando lo
+      chiedo». Una build personale del motore non viene toccata.
+  - **Modelli di testo:** «Avvisami quando esce una nuova versione dei miei modelli» (stessa famiglia, dimensione e
+    variante; ti avvisa, non cambia nulla da solo).
+- **Informazioni:** versione, autore e licenza (**Visualizza la licenza**, **Politica sul marchio**),
+  **Aggiornamenti** e **Apri su GitHub**.
   - **Feedback:** **Segnala un errore…** e **Suggerisci un miglioramento…**.
   - **Sostieni Jayth:** **Sostieni Jayth** (apre la pagina con i modi per sostenere il progetto) e **Metti una stella su GitHub**.
 
@@ -513,7 +536,7 @@ dell'aggiornamento… %») senza interrompere nulla. Al termine, il pulsante div
 Jayth si chiude, viene installata la nuova versione (con una piccola finestra «Aggiornamento di Jayth…») e si riapre. Se
 non lo premi, si installa da sola alla chiusura di Jayth. All'apertura della nuova versione compare un avviso con un
 link alle **Novità**. Si può controllare a mano dal menu del profilo › **Cerca aggiornamenti** e disattivare il download
-automatico in Impostazioni › Informazioni › Novità. Conversazioni, impostazioni e modelli si conservano con
+automatico in Impostazioni › Aggiornamenti. Conversazioni, impostazioni e modelli si conservano con
 l'aggiornamento.
 
 ## Dove viene salvato tutto

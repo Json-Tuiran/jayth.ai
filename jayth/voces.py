@@ -270,6 +270,31 @@ class LlamaVoice:
 LLAMA = LlamaVoice()
 
 
+_NATIVE = {"key": None, "val": None}
+
+
+def native(cfg=None):
+    """Si el modelo de texto encendido por Jayth también genera voz (llama-server anuncia voces en /props), dónde
+    pedírsela: {url, voices}; si no, None. Se mira una vez por arranque del modelo."""
+    from . import core
+    cfg = cfg or core.SET.snapshot()
+    if cfg.get("llm_mode") != "local" or not core.LLM_MGR.mine():
+        return None
+    port = int(cfg.get("llm_port") or 0)
+    key = (core.LLM_MGR.proc.pid if core.LLM_MGR.proc is not None else 0, port)
+    if _NATIVE["key"] != key:
+        val = None
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%d/props" % port, timeout=5) as r:
+                vs = list(json.loads(r.read().decode("utf-8")).get("voices") or [])
+            if vs:
+                val = {"url": "http://127.0.0.1:%d/tts" % port, "voices": vs}
+        except Exception:
+            val = None
+        _NATIVE.update(key=key, val=val)
+    return _NATIVE["val"]
+
+
 def tts_request(url, text, lang, out, voice="", ref="", speed=1.0, key="", model="", openai=False, timeout=600):
     """Pide un audio a un servidor de voz: el /tts de llama-server o, con openai=True, /v1/audio/speech (OpenAI y
     compatibles). Con `ref` se clona esa voz (speaker_ref_b64, si el servidor lo admite)."""

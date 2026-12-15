@@ -2905,10 +2905,7 @@ def generate_speech(a, ctx):
             if ctx.stop is not None and ctx.stop.is_set():
                 raise ToolError("Cancelado por el usuario.")
             f = os.path.join(tmp, "%03d.wav" % n)
-            if p["kind"] == "llama":
-                VS.LLAMA.synth(part, lang, f, voice=p.get("voice", ""), ref=p.get("ref", ""), speed=speed, mid=p.get("model") or "zonos3", cfg=cfg)
-            else:
-                V.KOKORO.synth(part, p["voice"], p["code"], speed, f)
+            V.synth_runs(p, part, f, speed, cfg)
             V._tidy_wav(f, pause)
             parts.append(f)
             if ctx.call_id:
