@@ -428,6 +428,12 @@ names):
   - **Image model:** “Chosen model” (Automatic, FLUX.2 [klein] 4B, Z-Image Turbo or Segmind Vega RT), its status and **Install**, **Cancel** or
     **Remove**.
   - **Created images:** “Image size” (Automatic, 512, 768 or 1024 px) and “Folder where they're saved”.
+- **Music:** the agent creates songs (vocals and accompaniment) or music without lyrics for videos, presentations or
+  ads when you ask, on your computer and offline; it takes a few minutes (longer without a graphics card). “Music
+  model”: YuE2 3B (5 GB, non-commercial use only) or MiniMax Music 3 (15 GB, higher quality, commercial use allowed if
+  you display its name; best with a 16 GB graphics card), with **Download the music model**, **Install the engine** if
+  it's missing and **Remove the music model**; it warns you if the computer is low on memory. It doesn't imitate real
+  artists or copy songs: the style is described with genres, tempo, instruments and voice, and the lyrics are original.
 - **Data and privacy:** the data folder (**Open folder**).
   - **Conversations:** **Export conversations (Markdown)…**, free up space from unused images and delete all
     conversations.

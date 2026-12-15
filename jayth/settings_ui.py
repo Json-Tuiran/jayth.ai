@@ -133,6 +133,7 @@ SUBTITLES = {
     "Agente y permisos": tr("Qué puede hacer el agente sin preguntarte y hasta dónde llega."),
     "Herramientas": tr("Internet, control del ordenador, búsqueda web y conectores con otros servicios."),
     "Imágenes": tr("Imágenes creadas en tu propio equipo, sin internet."),
+    "Música": tr("Canciones y música de fondo creadas en tu propio equipo, sin internet."),
     "Conocimiento": tr("Carpetas en las que el agente busca por significado: tus notas, documentos y proyectos."),
     "Datos y privacidad": tr("Dónde se guarda todo y cómo exportarlo o borrarlo."),
     "Registro del modelo": tr("Lo que escribe el motor al trabajar, para diagnosticar problemas."),
@@ -289,6 +290,7 @@ class SettingsDialog(QDialog):
                                        ("Agente y permisos", tr("Agente y permisos"), "est_bloqueado", self.p_agent),
                                        ("Herramientas", tr("Herramientas"), "cod_terminal", self.p_tools),
                                        ("Imágenes", tr("Imágenes"), "uij_imagen", self.p_images),
+                                       ("Música", tr("Música"), "med_musica", self.p_music),
                                        ("Conocimiento", tr("Conocimiento"), "acc_examinar", self.p_knowledge),
                                        ("Datos y privacidad", tr("Datos y privacidad"), "prof_disco", self.p_data),
                                        ("Registro del modelo", tr("Registro del modelo"), "pan_consola", self.p_log),
@@ -1465,6 +1467,10 @@ class SettingsDialog(QDialog):
         off = set(core.SET.snapshot()["tools_disabled"])
         off.discard(name) if on else off.add(name)
         self._save("tools_disabled", sorted(off))
+
+    def p_music(self, v):
+        from .musica_ui import MusicPanel
+        self.music_panel = MusicPanel(self, v)
 
     def p_images(self, v):
         from . import imagegen as IG, provision as P

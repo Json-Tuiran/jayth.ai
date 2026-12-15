@@ -466,6 +466,13 @@ Du öffnest sie über das Profilmenü (**Einstellungen**). Änderungen werden au
   - **Bildmodell:** „Gewähltes Modell“ (Automatisch, FLUX.2 [klein] 4B, Z-Image Turbo oder Segmind Vega RT), sein Status und **Installieren**, **Abbrechen** oder
     **Entfernen**.
   - **Erstellte Bilder:** „Bildgröße“ (Automatisch, 512, 768 oder 1024 px) und „Ordner, in dem sie gespeichert werden“.
+- **Musik:** Der Agent erstellt auf Wunsch Songs (Gesang und Begleitung) oder Musik ohne Text für Videos,
+  Präsentationen oder Werbung, auf deinem Computer und ohne Internet; das dauert ein paar Minuten (ohne Grafikkarte
+  länger). „Musikmodell“: YuE2 3B (5 GB, nur nicht-kommerzielle Nutzung) oder MiniMax Music 3 (15 GB, höhere
+  Qualität, kommerzielle Nutzung erlaubt, wenn sein Name angezeigt wird; am besten mit einer Grafikkarte mit 16 GB),
+  mit **Musikmodell herunterladen**, **Engine installieren**, falls sie fehlt, und **Musikmodell entfernen**; es
+  warnt, wenn der Computer wenig Arbeitsspeicher hat. Es ahmt keine echten Künstler nach und kopiert keine Songs: Der
+  Stil wird mit Genres, Tempo, Instrumenten und Stimme beschrieben, und der Songtext ist original.
 - **Daten und Datenschutz:** der Datenordner (**Ordner öffnen**).
   - **Unterhaltungen:** **Unterhaltungen exportieren (Markdown)…**, Platz von ungenutzten Bildern freigeben und alle
     Unterhaltungen löschen.

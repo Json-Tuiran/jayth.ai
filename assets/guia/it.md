@@ -441,6 +441,13 @@ esatto):
     stato e **Installa**, **Annulla** o **Rimuovi**.
   - **Immagini create:** «Dimensione delle immagini» (Automatico, 512, 768 o 1024 px) e «Cartella in cui vengono
     salvate».
+- **Musica:** l'agente crea canzoni (voce e accompagnamento) o musica senza testo per video, presentazioni o
+  pubblicità quando glielo chiedi, sul tuo computer e senza internet; ci vogliono alcuni minuti (di più senza scheda
+  grafica). «Modello musicale»: YuE2 3B (5 GB, solo uso non commerciale) o MiniMax Music 3 (15 GB, più qualità, uso
+  commerciale consentito mostrandone il nome; meglio con una scheda grafica da 16 GB), con
+  **Scarica il modello musicale**, **Installa il motore** se manca e **Rimuovi il modello musicale**; avvisa se il
+  computer ha poca memoria. Non imita artisti reali né copia canzoni: lo stile si descrive con generi, tempo, strumenti
+  e voce, e il testo è originale.
 - **Dati e privacy:** la cartella dei dati (**Apri cartella**).
   - **Conversazioni:** **Esporta conversazioni (Markdown)…**, liberare lo spazio delle immagini non usate ed eliminare
     tutte le conversazioni.

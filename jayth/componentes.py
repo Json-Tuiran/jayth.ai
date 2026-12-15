@@ -44,7 +44,7 @@ CHECK_DAYS = 7                   # cada cuánto se busca solo (a mano, cuando qu
 ROLLBACK_DAYS = 3                # un motor recién actualizado con el que el modelo no arranca: se vuelve al anterior
 MODES = ("avisar", "auto", "manual")
 KEEPS = ("anterior", "ultima", "todas")
-AREAS = ("imagen", "voz", "memoria")
+AREAS = ("imagen", "voz", "memoria", "musica")
 CAT = {"motores": {}, "paquetes": {}}            # lo leído del catálogo publicado que no son modelos
 LOCK = threading.Lock()                          # una actualización a la vez
 LAST = {}                                        # última comprobación: id → resultado de latest()
@@ -213,6 +213,21 @@ def _voice_entry(e):
     return m
 
 
+def _music_entry(e):
+    m = _common(e)
+    if not _REPO.match(str(e.get("repo", ""))):
+        raise ValueError("repo")
+    fs = _files([dict(f, repo=e["repo"]) for f in e.get("files") or []])
+    if len(fs) != 2:
+        raise ValueError("files")                         # el modelo y su mmproj
+    ctx, ram, score = int(e.get("ctx") or 0), int(e.get("ram") or 0), int(e.get("score") or 0)
+    if not (4096 <= ctx <= 131072 and 1 <= ram <= 512 and 0 <= score <= 8192):
+        raise ValueError("ctx")
+    m.update(repo=e["repo"], files=tuple((f["file"], f["size"], f["sha256"]) for f in fs), ctx=ctx, ram=ram, score=score,
+             commercial=bool(e.get("commercial")), about=_text(e.get("about")))
+    return m
+
+
 def _memory_entry(e):
     m = _common(e)
     f = _files([{k: e.get(k) for k in ("repo", "file", "size", "sha256")}])[0]
@@ -227,8 +242,8 @@ def validate(cat):
     si el archivo entero no tiene el formato esperado."""
     if not isinstance(cat, dict) or cat.get("formato") != FORMAT:
         raise ValueError(tr("El catálogo de componentes no tiene el formato que esta versión de Jayth entiende."))
-    out = {"imagen": [], "voz": [], "memoria": [], "motores": {}, "paquetes": {}, "fecha": str(cat.get("fecha") or "")[:10]}
-    for area, conv in (("imagen", _image_entry), ("voz", _voice_entry), ("memoria", _memory_entry)):
+    out = {"imagen": [], "voz": [], "memoria": [], "musica": [], "motores": {}, "paquetes": {}, "fecha": str(cat.get("fecha") or "")[:10]}
+    for area, conv in (("imagen", _image_entry), ("voz", _voice_entry), ("memoria", _memory_entry), ("musica", _music_entry)):
         for e in cat.get(area) or []:
             try:
                 out[area].append(conv(e))
@@ -245,7 +260,10 @@ def validate(cat):
 
 def apply(cat):
     """Suma al catálogo de esta versión los modelos publicados (sin cambiar los que ya trae)."""
-    from . import imagegen, voces, conocimiento
+    from . import imagegen, voces, conocimiento, musica
+    for m in cat.get("musica", []):
+        if m["id"] not in musica.MUSIC_MODELS:
+            musica.MUSIC_MODELS[m["id"]] = m
     have = {m["id"] for m in imagegen.MODELS}
     for m in cat.get("imagen", []):
         if m["id"] not in have:
@@ -290,11 +308,13 @@ def fetch(timeout=20):
 
 # ---------------------------------------------------------------- modelos por familias («reemplaza»)
 def entries(area):
-    from . import imagegen, voces, conocimiento
+    from . import imagegen, voces, conocimiento, musica
     if area == "imagen":
         return list(imagegen.MODELS)
     if area == "voz":
         return [dict(v, id=k) for k, v in voces.VOICE_MODELS.items()]
+    if area == "musica":
+        return [dict(v, id=k) for k, v in musica.MUSIC_MODELS.items()]
     return list(conocimiento.EMBS)
 
 
@@ -334,6 +354,9 @@ def is_installed(area, mid, cfg=None):
         return not imagegen.missing(cfg, e)
     if area == "voz":
         return voces.model_ready(mid, cfg)
+    if area == "musica":
+        from . import musica
+        return musica.model_ready(mid, cfg)
     return conocimiento.entry_installed(e, cfg)
 
 
@@ -352,6 +375,9 @@ def _size(area, e):
         return imagegen.total_size(e)
     if area == "voz":
         return voces.model_size(e["id"])
+    if area == "musica":
+        from . import musica
+        return musica.model_size(e["id"])
     return e["size"]
 
 
@@ -369,6 +395,9 @@ def active(area, cfg=None):
         return imagegen.model(cfg)["id"]
     if area == "voz":
         return cfg.get("tts_llama_model") or "zonos3"
+    if area == "musica":
+        from . import musica
+        return musica.choice(cfg)
     return conocimiento.emb(cfg)["id"]
 
 
@@ -383,6 +412,10 @@ def _use(area, mid, old):
         if (cfg.get("tts_llama_model") or "zonos3") == old:
             _save({"tts_llama_model": mid})
             voces.LLAMA.close()
+    elif area == "musica":
+        from . import musica
+        if musica.choice(cfg) == old:
+            _save({"music_model": mid})
     else:
         if conocimiento.emb(cfg)["id"] == old:
             _save({"knowledge_model": mid})
@@ -405,6 +438,9 @@ def _download(area, e, progress, stop):
             done += f["size"]
     elif area == "voz":
         voces.download_model(e["id"], progress, stop, cfg)
+    elif area == "musica":
+        from . import musica
+        musica.download_model(e["id"], progress, stop, cfg)
     else:
         P.download(P.hf_url(e["repo"], e["file"]), conocimiento.entry_path(e, cfg), e["size"], e["sha256"], progress, stop)
 
@@ -421,6 +457,9 @@ def _remove_model(area, mid):
         if voces.LLAMA.running(mid):
             voces.LLAMA.close()
         return sum(remove_path(p) for p in voces.model_files(mid, cfg))
+    if area == "musica":
+        from . import musica
+        return musica.remove_model(mid, cfg)
     return remove_path(conocimiento.entry_path(e, cfg))
 
 
@@ -655,7 +694,8 @@ def components(cfg=None):
         out.append({"id": "motor_imagen", "area": "motor", "kind": "engine", "name": tr("Motor de imágenes (stable-diffusion.cpp)"),
                     "version": sv[0]["version"] or "?", "size": dir_size(sv[0]["path"]), "prev": sv[1:], "own": False,
                     "note": (imagegen.backend(cfg) or "").upper()})
-    for area, label in (("imagen", tr("Modelo de imágenes")), ("voz", tr("Modelo de voz")), ("memoria", tr("Modelo de la memoria"))):
+    for area, label in (("imagen", tr("Modelo de imágenes")), ("voz", tr("Modelo de voz")), ("musica", tr("Modelo de música")),
+                        ("memoria", tr("Modelo de la memoria"))):
         groups = {}
         for e in entries(area):
             if is_installed(area, e["id"], cfg):
@@ -878,6 +918,8 @@ def _use_explicit(area, mid):
     elif area == "voz":
         _save({"tts_llama_model": mid})
         voces.LLAMA.close()
+    elif area == "musica":
+        _save({"music_model": mid})
     else:
         _save({"knowledge_model": mid})
         conocimiento.ENGINE.stop()

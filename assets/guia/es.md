@@ -418,6 +418,12 @@ Se abren desde el menú del perfil (**Ajustes**). Los cambios se guardan solos. 
   - **Modelo de imagen:** «Modelo elegido» (Automático, FLUX.2 [klein] 4B, Z-Image Turbo o Segmind Vega RT), su estado y **Instalar**, **Cancelar** o
     **Quitar**.
   - **Imágenes creadas:** «Tamaño de las imágenes» (Automático, 512, 768 o 1024 px) y «Carpeta donde se guardan».
+- **Música:** el agente crea canciones (voz y acompañamiento) o música sin letra para vídeos, presentaciones o anuncios
+  cuando se lo pides, en tu equipo y sin internet; tarda unos minutos (más sin tarjeta gráfica). «Modelo de música»: YuE2
+  3B (5 GB, solo uso no comercial) o MiniMax Music 3 (15 GB, más calidad, uso comercial permitido mostrando su nombre;
+  mejor con una gráfica de 16 GB), con **Descargar el modelo de música**, **Instalar el motor** si falta y **Quitar el
+  modelo de música**; avisa si el equipo tiene poca memoria. No imita a artistas reales ni copia canciones: el estilo se
+  describe con géneros, tempo, instrumentos y voz, y la letra es original.
 - **Datos y privacidad:** la carpeta de datos (**Abrir carpeta**).
   - **Conversaciones:** **Exportar conversaciones (Markdown)…**, liberar espacio de imágenes sin usar y borrar todas las
     conversaciones.

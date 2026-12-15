@@ -50,13 +50,14 @@ TOOL_LABELS = {
     "browser_type": tr("Escribir en el navegador"), "browser_nav": tr("Navegar (atrás, recargar, desplazar)"), "browser_screenshot": tr("Capturar el navegador"),
     "generate_image": tr("Crear imágenes"), "connect_service": tr("Proponer conectar un servicio"), "search_knowledge": tr("Buscar en tu conocimiento"),
     "list_voices": tr("Ver las voces"), "generate_speech": tr("Crear audios con voz"), "create_voice": tr("Crear voces"),
+    "generate_music": tr("Crear música"),
     "replace_in_files": tr("Reemplazar en varios archivos"), "delegate": tr("Encargar subtareas a un ayudante"),
     "undo_changes": tr("Deshacer sus propios cambios"),
 }
 CATEGORIES = {"read": tr("Lectura"), "write": tr("Escritura"), "exec": tr("Ejecución"), "net": tr("Red"), "control": tr("Control del PC"),
               "agent": tr("Agente"), "mcp": tr("Conector")}
 WRITE_TOOLS = {"write_file", "edit_file", "multi_edit", "replace_in_files", "move_path", "delete_path", "create_document",
-               "generate_image", "generate_speech"}   # crean punto de restauracion
+               "generate_image", "generate_speech", "generate_music"}   # crean punto de restauracion
 
 
 _CLIPPED = re.compile(r"\n\.\.\.\[recortad[oa]s? [^\]\n]*\]\.\.\.\n")
@@ -2928,6 +2929,61 @@ def generate_speech(a, ctx):
         shutil.rmtree(tmp, ignore_errors=True)
     return "Creado el audio %s (%.0f s, voz %s) en %.0f s. El usuario puede abrirlo desde el chat o el explorador." % (
         out, secs, V.describe(p), time.time() - t0)
+
+
+@tool("generate_music", "write",
+      "Crea en este equipo una canción (voz y acompañamiento) o una música sin letra (de fondo para un vídeo, una "
+      "presentación, un anuncio o un pódcast), y la guarda como WAV estéreo. style: género, tempo, tonalidad, "
+      "instrumentos, voz y ambiente, mejor en inglés (p. ej. 'Genre: acoustic pop. BPM: 96. Key: C major. Vocals: "
+      "soft female lead. Arrangement: guitar and soft piano. Mood: warm'). lyrics: la letra con etiquetas de estructura "
+      "([verse], [chorus], [bridge]) en el idioma que se cantará; sin lyrics (o instrumental=true), música sin voz. "
+      "Nunca pidas el estilo de un artista real ni la letra de una canción existente: describe el estilo con géneros e "
+      "instrumentos y escribe letras originales. Tarda varios minutos (más sin tarjeta gráfica).",
+      {"style": S("Descripción musical: género, BPM, tonalidad, instrumentos, voz, ambiente"),
+       "lyrics": S("Letra original con [verse], [chorus]… (opcional: sin ella, instrumental)"),
+       "instrumental": B("Sin voz, solo música"),
+       "seconds": {"type": "integer", "description": "Duración aproximada en segundos, de 10 a 360 (opcional; sin ella decide el modelo)"},
+       "path": S("Archivo .wav donde guardarla (opcional; por defecto en la carpeta «musica» de la carpeta de trabajo)")}, ["style"])
+def generate_music(a, ctx):
+    from . import musica as M, core
+    cfg = core.SET.snapshot()
+    style, lyrics = str(a.get("style") or "").strip(), str(a.get("lyrics") or "").strip()
+    if not style:
+        raise ToolError("Falta el estilo (style).")
+    why = M.safe_request(style, lyrics)
+    if why:
+        raise ToolError(why)
+    mid = M.choice(cfg)
+    m = M.MUSIC_MODELS[mid]
+    if not M.model_ready(mid, cfg):
+        raise ToolError("Para crear música hace falta el modelo %s (%s, una sola vez). El usuario puede descargarlo en Ajustes "
+                        "› Música. Díselo y sigue con el resto de la tarea." % (m["name"], _human(M.model_size(mid))))
+    secs = int(a.get("seconds") or 0)
+    secs = max(10, min(360, secs)) if secs else 0
+    out = ctx.path(a["path"]) if a.get("path") else os.path.join(ctx.workspace, "musica", re.sub(r"[^\w-]+", "_", style[:40]).strip("_") + ".wav")
+    if os.path.splitext(out)[1].lower() != ".wav":
+        out = os.path.splitext(out)[0] + ".wav"
+    t0 = time.time()
+    done = threading.Event()
+
+    def tick():                                       # el servidor no dice cuánto lleva: se muestra el tiempo
+        while not done.wait(1.0):
+            if ctx.call_id:
+                PROGRESS[ctx.call_id] = {"text": "%d:%02d" % divmod(int(time.time() - t0), 60)}
+    threading.Thread(target=tick, daemon=True).start()
+    try:
+        M.SERVER.generate(mid, M.song_text(style, lyrics, bool(a.get("instrumental"))), out, secs, cfg, stop=ctx.stop)
+    except RuntimeError as e:
+        raise ToolError(str(e))
+    finally:
+        done.set()
+        PROGRESS.pop(ctx.call_id, None)
+    lic = ("Licencia de %s: %s (solo uso no comercial; díselo al usuario si la quiere para un negocio)." % (m["name"], m["license"])
+           if not m.get("commercial") else
+           "Licencia de %s: %s (uso comercial permitido mostrando «MiniMax-Music3»; si se publica, avisar de que es "
+           "música hecha con IA)." % (m["name"], m["license"]))
+    return "Creada la música %s (%.0f s) con %s en %.0f s. %s El usuario puede escucharla desde el chat." % (
+        out, M.duration(out), m["name"], time.time() - t0, lic)
 
 
 @tool("create_voice", "write",

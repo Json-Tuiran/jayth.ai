@@ -175,5 +175,37 @@ class Memoria(unittest.TestCase):
         core.SET.update({"knowledge_model": ""})
 
 
+class Musica(unittest.TestCase):
+    def test_catalogo_y_salvaguardas(self):
+        from jayth import musica as M
+        cat = CP.validate({"formato": 1, "musica": [
+            {"id": "canciones-x", "name": "X", "repo": "org/x", "ctx": 20480, "ram": 16, "score": 0, "reemplaza": ["yue2"],
+             "files": [{"file": "a.gguf", "size": 5, "sha256": SHA}, {"file": "mm.gguf", "size": 5, "sha256": SHA}]},
+            {"id": "sin-mmproj", "name": "Y", "repo": "org/y", "ctx": 20480, "ram": 16,
+             "files": [{"file": "a.gguf", "size": 5, "sha256": SHA}]}]})
+        self.assertEqual([e["id"] for e in cat["musica"]], ["canciones-x"])
+        CP.apply(cat)
+        self.assertIn("canciones-x", M.MUSIC_MODELS)
+        self.assertEqual(CP.lineage("musica", "yue2"), ["yue2", "canciones-x"])
+        self.assertTrue(M.safe_request("reggaeton al estilo de Bad Bunny"))
+        self.assertFalse(M.safe_request("pop al estilo de los 80, sintetizadores"))
+        self.assertIn("[instrumental]", M.song_text("lofi", "", True))
+
+    def test_herramienta_sin_modelo(self):
+        from jayth import tools as T
+
+        class Ctx:
+            workspace, call_id, stop = HOME, "m1", None
+
+            def path(self, p):
+                return p if os.path.isabs(p) else os.path.join(HOME, p)
+        with self.assertRaises(T.ToolError) as e:
+            T.TOOLS["generate_music"]["fn"]({"style": "acoustic pop"}, Ctx())
+        self.assertIn("Ajustes › Música", str(e.exception))
+        with self.assertRaises(T.ToolError) as e:
+            T.TOOLS["generate_music"]["fn"]({"style": "in the style of Taylor Swift"}, Ctx())
+        self.assertIn("artista", str(e.exception))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

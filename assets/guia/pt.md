@@ -427,6 +427,12 @@ exato):
   - **Modelo de imagem:** “Modelo escolhido” (Automático, FLUX.2 [klein] 4B, Z-Image Turbo ou Segmind Vega RT), o seu estado e **Instalar**,
     **Cancelar** ou **Remover**.
   - **Imagens criadas:** “Tamanho das imagens” (Automático, 512, 768 ou 1024 px) e “Pasta onde são salvas”.
+- **Música:** o agente cria músicas (voz e acompanhamento) ou trilhas sem letra para vídeos, apresentações ou anúncios
+  quando você pede, no seu computador e sem internet; leva alguns minutos (mais sem placa de vídeo). “Modelo de
+  música”: YuE2 3B (5 GB, só uso não comercial) ou MiniMax Music 3 (15 GB, mais qualidade, uso comercial permitido
+  exibindo o nome dele; melhor com uma placa de vídeo de 16 GB), com **Baixar o modelo de música**,
+  **Instalar o motor** se faltar e **Remover o modelo de música**; avisa se o computador tiver pouca memória. Não imita
+  artistas reais nem copia músicas: o estilo é descrito com gêneros, andamento, instrumentos e voz, e a letra é original.
 - **Dados e privacidade:** a pasta de dados (**Abrir pasta**).
   - **Conversas:** **Exportar conversas (Markdown)…**, liberar espaço de imagens não usadas e apagar todas as
     conversas.

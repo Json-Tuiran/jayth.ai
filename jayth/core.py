@@ -99,6 +99,7 @@ DEFAULTS = {
     "comp_pending": [],           # carpetas por borrar que estaban en uso
     "knowledge_model": "",        # modelo de la memoria (vacío: el primero)
     "tts_rates": {},              # velocidad medida de cada voz en este equipo (segundos por segundo de audio)
+    "music_model": "",            # modelo de música (vacío: el descargado, o YuE2)
     # personalizacion
     "assistants": [],            # asistentes propios: {id, name, instructions, files}
     "skills_disabled": [],       # habilidades apagadas (por su id de carpeta)
