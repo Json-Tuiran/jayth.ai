@@ -91,6 +91,8 @@ e removidas e uma nota (“novo”, “para a Lixeira”, “movido para …”)
 antes dessa resposta; com dois ou mais, **Desfazer tudo**. Cada ação que altera arquivos também tem seu próprio botão para
 desfazer só essa alteração. Quando o agente usou ferramentas, a linha “Trabalhou por 3 min 12 s” separa o que ele fez da resposta.
 
+Nas respostas longas, aparecem pontos **Ouvir esta parte** entre as ações: leem só o que o agente contou desde o ponto anterior, com a duração aproximada. As partes são cortadas quando o plano muda de tarefa, nas esperas (uma pergunta, uma permissão, uma mensagem sua ou um bom tempo trabalhando) ou ao juntar ~1 min de texto; frases curtas se juntam à seguinte e a resposta final usa o seu próprio **Ler em voz alta**.
+
 ## Enquanto trabalha: escrever para ele, permissões e avisos
 
 - **Escrever sem pará-lo:** enquanto ele trabalha, dá para escrever e enviar (Enter ou o botão de enviar que aparece ao

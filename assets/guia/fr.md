@@ -101,6 +101,8 @@ avant cette réponse ; avec deux ou plus, **Tout annuler**. Chaque action qui m
 pour annuler uniquement cette modification. Quand l'agent a utilisé des outils, la ligne « A travaillé pendant 3 min 12 s » sépare ce qu'il a
 fait de sa réponse.
 
+Dans les réponses longues, des points **Écouter cette partie** apparaissent entre les actions : ils lisent seulement ce que l'agent a raconté depuis le point précédent, avec une durée approximative. Les parties sont coupées quand le plan passe à une autre tâche, lors des attentes (une question, une autorisation, un message de votre part ou un long moment de travail) ou au bout d'environ 1 min de texte ; les phrases courtes rejoignent la suivante et la réponse finale utilise son propre **Lire à voix haute**.
+
 ## Pendant qu'il travaille : lui écrire, autorisations et notifications
 
 - **Lui écrire sans l'arrêter :** pendant qu'il travaille, on peut écrire et envoyer (Entrée ou le bouton d'envoi qui

@@ -1845,6 +1845,101 @@ class ChangesCard(QFrame):
 
 
 # ---------------------------------------------------------------- mensajes
+def _speak_idle(owner):
+    """El botón de escuchar vuelve a su estado de reposo (si sigue existiendo)."""
+    try:
+        owner.b_speak.setIcon(icon("voz_altavoz", C["mut"], owner.SPEAK_ICON))
+        owner.b_speak.setToolTip(owner.speak_tip())
+    except RuntimeError:
+        pass
+
+
+def speak_toggle(owner, text):
+    """Lee `text` en voz alta para `owner` (la respuesta final o un punto de escucha: tienen b_speak, SPEAK_ICON y
+    speak_tip()); si ese mismo ya está sonando, lo detiene. Solo suena una lectura a la vez."""
+    global _SPEAKING
+    sp = speaker()
+    if _SPEAKING is owner and sp.speaking():
+        sp.stop()
+        _SPEAKING = None
+        return _speak_idle(owner)
+    if _SPEAKING is not None:
+        _speak_idle(_SPEAKING)
+    if not sp.speak(text, core.SET.snapshot().get("voice_rate", 0.0)):
+        return
+    _SPEAKING = owner
+    owner.b_speak.setIcon(icon("trans_detener", C["acc"], 13))
+    owner.b_speak.setToolTip(tr("Detener la lectura"))
+    main = owner.window()
+    if getattr(sp, "note", "") and hasattr(main, "toast"):     # la voz elegida no puede: lee la del sistema y dice por qué
+        main.toast(sp.note, icon_name="est_info")
+
+    def watch():                       # cuando termina de leer, el botón vuelve a su estado
+        global _SPEAKING
+        if _SPEAKING is not owner:
+            return
+        if sp.speaking():
+            return QTimer.singleShot(400, watch)
+        _SPEAKING = None
+        err = sp.error() if hasattr(sp, "error") else ""
+        if err and hasattr(main, "toast"):           # p. ej. Azure rechazó la clave o se quedó sin internet
+            main.toast(tr("No se pudo leer con la voz elegida: %s") % err, icon_name="est_error", color=C["bad"])
+        _speak_idle(owner)
+    QTimer.singleShot(900, watch)
+
+
+# puntos de escucha en las respuestas largas: cada parte junta lo que el agente fue contando entre acciones
+SEG_MIN = 280        # caracteres legibles para que una parte merezca su botón (~20 s de voz); si no, se une a la siguiente
+SEG_TARGET = 900     # con esto (~1 min de voz) la parte se cierra aunque no haya otra razón
+SEG_GAP = 120        # segundos trabajando sin escribir nada: la espera también cierra la parte
+
+
+class ListenMark(QWidget):
+    """Punto de escucha dentro de una respuesta larga: lee en voz alta solo esa parte (lo que el agente fue contando
+    entre acciones desde el punto anterior), sin tener que ir al final ni escucharlo todo. Va bajo el último paso de la
+    parte; las partes se cortan por tareas del plan, esperas (una pregunta, un permiso, un mensaje tuyo, un rato largo
+    trabajando) o cantidad de texto, nunca cada N mensajes."""
+    SPEAK_ICON = 13
+
+    def __init__(self, blocks):
+        super().__init__()
+        self.blocks = []
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        self.b_speak = QPushButton()
+        self.b_speak.setProperty("kind", "flat")
+        self.b_speak.setCursor(Qt.PointingHandCursor)
+        self.b_speak.setIcon(icon("voz_altavoz", C["mut"], self.SPEAK_ICON))
+        self.b_speak.clicked.connect(self.speak)
+        h.addWidget(self.b_speak)
+        h.addStretch(1)
+        self.set_blocks(blocks)
+
+    def set_blocks(self, blocks):
+        """Los pasos que lee; el botón se coloca bajo el último."""
+        from . import voice
+        self.blocks = list(blocks)
+        last = self.blocks[-1]
+        lay = last.layout()
+        if lay.indexOf(self) < 0:
+            if self.parent() is not None:
+                self.parent().layout().removeWidget(self)
+            last.add_extra(self)
+        secs = len(voice.speakable(self.text())) / 15.0           # ~15 caracteres por segundo al leer
+        secs = round(secs / 5.0) * 5 if secs < 60 else round(secs / 30.0) * 30
+        self.b_speak.setText(tr("Escuchar esta parte · ~%s") % CV.fmt_secs(max(5, secs)))
+        self.b_speak.setToolTip(self.speak_tip())
+
+    def text(self):
+        return "\n\n".join(b.text.strip() for b in self.blocks if (b.text or "").strip())
+
+    def speak_tip(self):
+        return tr("Lee en voz alta solo esta parte de la respuesta: lo que el agente contó desde el punto anterior.")
+
+    def speak(self):
+        speak_toggle(self, self.text())
+
+
 class AssistantBlock(QWidget):
     """Un paso del modelo. Arriba, una línea animada con lo que está haciendo («Leyendo tu mensaje…», «Revisando la
     salida…», «Pensando… 12 s»); si razonó, queda «Pensó durante 12 s ›» y un clic despliega el pensamiento. Debajo, su
@@ -2160,46 +2255,14 @@ class AssistantBlock(QWidget):
         self.b_copy.setIcon(icon("ui_check", C["ok"], 15))
         QTimer.singleShot(1200, lambda: self.b_copy.setIcon(icon("acc_copiar", C["mut"], 15)))
 
+    SPEAK_ICON = 15
+
+    def speak_tip(self):
+        return tr("Leer en voz alta")
+
     def speak(self):
         """Lee esta respuesta en voz alta; si ya se está leyendo, la detiene."""
-        global _SPEAKING
-        sp = speaker()
-        if _SPEAKING is self and sp.speaking():
-            sp.stop()
-            _SPEAKING = None
-            self.b_speak.setIcon(icon("voz_altavoz", C["mut"], 15))
-            self.b_speak.setToolTip(tr("Leer en voz alta"))
-            return
-        if _SPEAKING is not None:
-            try:
-                _SPEAKING.b_speak.setIcon(icon("voz_altavoz", C["mut"], 15))
-            except RuntimeError:
-                pass
-        if sp.speak(self.text, core.SET.snapshot().get("voice_rate", 0.0)):
-            _SPEAKING = self
-            self.b_speak.setIcon(icon("trans_detener", C["acc"], 13))
-            self.b_speak.setToolTip(tr("Detener la lectura"))
-            me = self
-            main = self.window()
-            if getattr(sp, "note", "") and hasattr(main, "toast"):     # la voz natural no está lista: lee la del sistema
-                main.toast(sp.note, icon_name="est_info")
-
-            def watch():                       # cuando termina de leer, el botón vuelve a su estado
-                global _SPEAKING
-                if _SPEAKING is not me:
-                    return
-                if sp.speaking():
-                    return QTimer.singleShot(400, watch)
-                _SPEAKING = None
-                err = sp.error() if hasattr(sp, "error") else ""
-                if err and hasattr(main, "toast"):           # p. ej. Azure rechazó la clave o se quedó sin internet
-                    main.toast(tr("No se pudo leer con la voz elegida: %s") % err, icon_name="est_error", color=C["bad"])
-                try:
-                    me.b_speak.setIcon(icon("voz_altavoz", C["mut"], 15))
-                    me.b_speak.setToolTip(tr("Leer en voz alta"))
-                except RuntimeError:
-                    pass
-            QTimer.singleShot(900, watch)
+        speak_toggle(self, self.text)
 
     def report(self):
         excerpt = self.text if len(self.text) < 1500 else self.text[:1500] + "…"
@@ -3268,6 +3331,7 @@ class ChatPanel(QWidget):
             self.turn_images = []
             self.turn_rows = []
             self.turn_t0 = ev["ts"]
+            self._seg_reset()                           # puntos de escucha de esta respuesta
             self.turn_spent = None                      # modelo por API: tokens y coste de este turno
             self.last_tool = None
             if ev.get("marker") == "plan":              # «Ejecutar el plan»: una marca, no un mensaje tuyo con texto interno
@@ -3281,6 +3345,7 @@ class ChatPanel(QWidget):
             else:
                 self.add(UserMessage(ev, self.compact, self))
         elif t == "steer":                              # lo escribiste mientras trabajaba: lo vio en este punto
+            self._seg_close()
             self._end_steps()
             self.add(steer_bubble(ev, self.compact))
             self._render_queue(force=True)
@@ -3350,6 +3415,7 @@ class ChatPanel(QWidget):
                 else:
                     self.blocks.append(self.cur)
                     self.turn_blocks = getattr(self, "turn_blocks", []) + [self.cur]
+                    self._seg_add(self.cur, ev["ts"])
                     self.cur.on_regen = self.regenerate
                     if not self.cur.thought_only():   # solo pensó: su «Pensó 4 s ›» irá dentro de las acciones que siguen
                         self._end_steps()
@@ -3358,11 +3424,16 @@ class ChatPanel(QWidget):
             pass                                        # se muestra en el panel del plan (evento «plan»)
         elif t == "plan":
             self._plan_items = list(ev.get("items") or [])
+            now = next((str(i.get("content") or "") for i in self._plan_items if isinstance(i, dict) and i.get("status") == "in_progress"), None)
+            if now != getattr(self, "_plan_now", None):
+                self._plan_now = now
+                self._seg_close()                       # otra tarea: lo contado hasta aquí es una parte
             if self._loading is not None:      # al abrir una conversación solo cuenta el último plan: se pinta al final
                 self._plan_late = ev.get("items") or []
             else:
                 self.plan_panel.set_items(ev.get("items") or [], live=getattr(self, "_live", False))
         elif t == "question":
+            self._seg_close()                           # espera tu respuesta: lo contado hasta aquí ya se puede escuchar
             card = QuestionCard(ev, self.answer, live=getattr(self, "_live", False) or self.busy)
             self.questions[ev["id"]] = card
             self.add(card)
@@ -3455,6 +3526,7 @@ class ChatPanel(QWidget):
             self.steps.add(row)
             row.box = self.steps
             if row.pending:
+                self._seg_close()                       # espera tu permiso
                 self.waiting += 1
                 self.sync()
                 self._show_waiting(row)
@@ -3559,6 +3631,7 @@ class ChatPanel(QWidget):
             anchor = self._final_anchor(tb[-1] if tb else None)
             if tb:
                 tb[-1].final = anchor is not None or not (tb[-1].text or "").strip()
+            self._seg_finish(tb)
             self._turn_summary(ev, anchor)
             # cómo quedó: las últimas capturas, bajo la respuesta (no dentro de un grupo de acciones plegado)
             home = anchor if anchor is not None else (tb[-1] if tb and self.cl.indexOf(tb[-1]) >= 0 else None)
@@ -3592,6 +3665,59 @@ class ChatPanel(QWidget):
                 if q.inputs.isVisible():
                     q.answered("")
             QTimer.singleShot(0, self.main.sync)          # el estado de arriba vuelve a «Listo»
+
+    # ---- puntos de escucha (ListenMark): partes de una respuesta larga que se pueden escuchar por separado
+    def _seg_reset(self):
+        self._seg, self._seg_chars, self._seg_marks = [], 0, []
+
+    def _seg_add(self, b, ts):
+        """Un paso con texto entra en la parte abierta. Si antes estuvo un buen rato trabajando sin escribir, lo anterior
+        ya es una parte; si la parte llega a ~1 min de voz, se cierra."""
+        from . import voice
+        if getattr(self, "_seg", None) is None:
+            self._seg_reset()
+        if not (b.text or "").strip() or not speaker_available():
+            return
+        if self._seg and b.started - getattr(self._seg[-1], "ended", b.started) > SEG_GAP:
+            self._seg_close()
+        self._seg.append(b)
+        b.ended = ts
+        self._seg_chars += len(voice.speakable(b.text))
+        if self._seg_chars >= SEG_TARGET:
+            self._seg_close()
+
+    def _seg_close(self):
+        """Cierra la parte abierta con su punto de escucha. Con poco texto sigue abierta: se une a la siguiente (así no
+        se llena el chat de botones por frases como «Voy a crear el archivo»)."""
+        if getattr(self, "_seg", None) and self._seg_chars >= SEG_MIN:
+            self._seg_marks.append(ListenMark(self._seg))
+            self._seg, self._seg_chars = [], 0
+
+    def _seg_finish(self, tb):
+        """Fin de la respuesta: la respuesta final ya tiene su botón «Leer en voz alta» (no se repite en su parte); lo
+        que quede abierto es una parte más o, si es poco, se suma a la anterior."""
+        from . import voice
+        if getattr(self, "_seg", None) is None:
+            return self._seg_reset()
+        last = tb[-1] if tb else None
+        if last is not None and getattr(last, "final", False) and (last.text or "").strip():
+            if self._seg and self._seg[-1] is last:
+                self._seg.pop()
+                self._seg_chars = sum(len(voice.speakable(b.text)) for b in self._seg)
+            for m in list(self._seg_marks):
+                if m.blocks and m.blocks[-1] is last:
+                    if len(m.blocks) > 1:
+                        m.set_blocks(m.blocks[:-1])
+                    else:
+                        self._seg_marks.remove(m)
+                        m.hide()
+                        m.deleteLater()
+        if self._seg:
+            if self._seg_chars >= SEG_MIN:
+                self._seg_close()
+            elif self._seg_marks:
+                self._seg_marks[-1].set_blocks(self._seg_marks[-1].blocks + self._seg)
+        self._seg_reset()
 
     def _final_anchor(self, b):
         """La respuesta final del turno si tiene texto y queda después de todas sus acciones (ahí van «Trabajó durante»,
@@ -3938,6 +4064,7 @@ class ChatPanel(QWidget):
             return False
         self.cur = self.steps = self._turn_card = self.turn_spent = self.last_tool = None
         self.turn_blocks, self.turn_images, self.turn_rows = [], [], []
+        self._seg_reset()
         self.turn_undo = False
         self.waiting = m["waiting"]
         self._marks = {i: v for i, v in self._marks.items() if i < at}

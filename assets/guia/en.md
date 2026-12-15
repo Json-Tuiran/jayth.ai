@@ -91,6 +91,8 @@ lines and a note (“new”, “to the Recycle Bin”, “moved to …”): a cl
 response; with two or more, **Undo all**. Each action that changes files also has its own button to undo just that
 change. When the agent used tools, the “Worked for 3 min 12 s” line separates what it did from its response.
 
+In long responses, **Listen to this part** points appear between the actions: they read only what the agent said since the previous point, with an approximate duration. Parts are cut when the plan moves to another task, at waits (a question, a permission, a message from you or a long stretch of work) or after ~1 min of text; short sentences join the next part, and the final response uses its own **Read aloud**.
+
 ## While it works: writing to it, permissions and notifications
 
 - **Writing to it without stopping it:** while it works you can type and send (Enter or the send button that appears

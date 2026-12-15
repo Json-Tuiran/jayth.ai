@@ -95,6 +95,8 @@ nota («nuovo», «nel Cestino», «spostato in …»): un clic lo apre e il suo
 due o più, **Annulla tutto**. Ogni azione che modifica file ha anche un proprio pulsante per annullare solo quella modifica.
 Quando l'agente ha usato strumenti, la riga «Ha lavorato per 3 min 12 s» separa quello che ha fatto dalla risposta.
 
+Nelle risposte lunghe, tra le azioni compaiono punti **Ascolta questa parte**: leggono solo ciò che l'agente ha raccontato dal punto precedente, con la durata approssimativa. Le parti si dividono quando il piano passa a un'altra attività, nelle attese (una domanda, un permesso, un tuo messaggio o un lungo tratto di lavoro) o dopo ~1 min di testo; le frasi brevi si uniscono alla successiva e la risposta finale usa il proprio **Leggi ad alta voce**.
+
 ## Mentre lavora: scrivergli, permessi e avvisi
 
 - **Scrivergli senza fermarlo:** mentre lavora si può scrivere e inviare (Invio o il pulsante di invio che compare

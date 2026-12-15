@@ -88,6 +88,8 @@ añadidas y quitadas y una nota («nuevo», «a la papelera», «movido a …»)
 de esa respuesta; con dos o más, **Deshacer todo**. Cada acción que cambia archivos tiene también su propio botón para
 deshacer solo ese cambio. Cuando el agente usó herramientas, la línea «Trabajó durante 3 min 12 s» separa lo que hizo de su respuesta.
 
+En las respuestas largas, entre las acciones aparecen puntos **Escuchar esta parte**: leen solo lo que el agente contó desde el punto anterior, con su duración aproximada. Las partes se cortan al cambiar de tarea del plan, en las esperas (una pregunta, un permiso, un mensaje tuyo o un rato largo trabajando) o al juntar ~1 min de texto; las frases cortas se unen a la siguiente y la respuesta final usa su propio **Leer en voz alta**.
+
 ## Mientras trabaja: escribirle, permisos y avisos
 
 - **Escribirle sin detenerlo:** mientras trabaja se puede escribir y enviar (Intro o el botón de enviar que aparece junto

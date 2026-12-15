@@ -98,6 +98,8 @@ Schaltfläche stellt sie so wieder her, wie sie vor dieser Antwort war; bei zwei
 Aktion, die Dateien ändert, hat außerdem eine eigene Schaltfläche, um nur diese Änderung rückgängig zu machen. Hat der
 Agent Werkzeuge benutzt, trennt die Zeile „Hat 3 min 12 s gearbeitet“ seine Arbeit von seiner Antwort.
 
+In langen Antworten erscheinen zwischen den Aktionen Punkte **Diesen Teil anhören**: Sie lesen nur vor, was der Agent seit dem vorherigen Punkt erzählt hat, mit ungefährer Dauer. Teile werden getrennt, wenn der Plan zu einer anderen Aufgabe wechselt, bei Wartezeiten (eine Frage, eine Berechtigung, eine Nachricht von dir oder eine lange Arbeitsphase) oder nach etwa 1 Minute Text; kurze Sätze kommen zum nächsten Teil, und die endgültige Antwort hat ihr eigenes **Vorlesen**.
+
 ## Während er arbeitet: ihm schreiben, Berechtigungen und Hinweise
 
 - **Ihm schreiben, ohne ihn zu stoppen:** Während er arbeitet, kann man schreiben und senden (Enter oder die
