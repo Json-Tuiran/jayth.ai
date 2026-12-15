@@ -271,6 +271,7 @@ what to install.
   by hand (user/Model-GGUF), your own .gguf file, or a folder with the original model (config.json + .safetensors),
   which Jayth converts to GGUF on the computer. You pick the quantization (the recommended one is marked) and, if
   available, **vision** so the model can see images and screenshots.
+- **Free cloud AI** (setup assistant, ideal on computers without a graphics card): the first option in “Choose the model”. Pick the service (Google's Gemini or Groq), **Open the key page**, create the free key, paste it and **Test**: Jayth picks a fast model, checks that it answers and saves it as a service in **API models…** (the key, encrypted). On a computer without a graphics card that speeds things up (or an Apple-chip Mac with less than 16 GB), the assistant recommends it and leaves it selected. Actions still happen on the computer with the same permissions; free plans have daily limits and may use what is sent to improve their products, so for private data a local model is better.
 - **API models…**: OpenAI, Claude, Gemini, Ollama, LM Studio or another OpenAI-compatible server (also your own with
   llama.cpp, vLLM or SGLang, on your network or over Tailscale: Jayth treats it as your own server, with no key). Also
   in **Settings › Models › Provider** (URL, model name and key). With an API model, Jayth asks the service how much

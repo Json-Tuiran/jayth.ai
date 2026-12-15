@@ -278,6 +278,7 @@ modo; se manca qualcosa, Jayth dice cosa installare.
   rispondere), un repository scritto a mano (utente/Modello-GGUF), un tuo file .gguf o una cartella con il modello
   originale (config.json + .safetensors), che Jayth converte in GGUF sul computer. Si sceglie la quantizzazione (quella
   consigliata è contrassegnata) e, se esiste, la **visione** perché il modello veda immagini e screenshot.
+- **IA gratuita nel cloud** (assistente di configurazione, ideale sui computer senza scheda grafica): la prima opzione di «Scegli il modello». Si sceglie il servizio (Gemini di Google o Groq), **Apri la pagina della chiave**, si crea la chiave gratuita, la si incolla e **Prova**: Jayth sceglie un modello veloce, verifica che risponda e lo salva come servizio in **Modelli via API…** (la chiave, cifrata). Su un computer senza una scheda grafica che acceleri (o un Mac con chip Apple con meno di 16 GB) l'assistente la consiglia e la lascia selezionata. Le azioni continuano ad avvenire sul computer con gli stessi permessi; i piani gratuiti hanno limiti giornalieri e possono usare ciò che viene inviato per migliorare i loro prodotti, quindi per i dati privati è meglio un modello locale.
 - **Modelli via API…**: OpenAI, Claude, Gemini, Ollama, LM Studio o un altro server compatibile con OpenAI (anche uno
   tuo con llama.cpp, vLLM o SGLang, nella tua rete o tramite Tailscale: Jayth lo tratta come server proprio, senza
   chiave). Anche in
