@@ -1874,16 +1874,19 @@ def speak_toggle(owner, text):
     if getattr(sp, "note", "") and hasattr(main, "toast"):     # la voz elegida no puede: lee la del sistema y dice por qué
         main.toast(sp.note, icon_name="est_info")
 
+    shown = []
+
     def watch():                       # cuando termina de leer, el botón vuelve a su estado
         global _SPEAKING
         if _SPEAKING is not owner:
             return
+        err = sp.error() if hasattr(sp, "error") else ""
+        if err and not shown and hasattr(main, "toast"):   # en cuanto pasa (la natural no arrancó y sigue la del
+            shown.append(err)                               # sistema, o Azure rechazó la clave), no al terminar
+            main.toast(tr("No se pudo leer con la voz elegida: %s") % err, icon_name="est_error", color=C["bad"])
         if sp.speaking():
             return QTimer.singleShot(400, watch)
         _SPEAKING = None
-        err = sp.error() if hasattr(sp, "error") else ""
-        if err and hasattr(main, "toast"):           # p. ej. Azure rechazó la clave o se quedó sin internet
-            main.toast(tr("No se pudo leer con la voz elegida: %s") % err, icon_name="est_error", color=C["bad"])
         _speak_idle(owner)
     QTimer.singleShot(900, watch)
 

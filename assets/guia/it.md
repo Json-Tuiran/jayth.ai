@@ -372,7 +372,7 @@ esatto):
     dettatura» (di default quella dell'interfaccia, o rilevamento automatico) e «Precisione della dettatura» (Small, la
     più precisa, di default). Jayth legge ogni risposta nella sua lingua: le voci naturali parlano spagnolo (Dora,
     Álex), inglese (Heart, Michael), portoghese, francese e italiano senza internet; Azure, le 8 lingue; quella di
-    sistema, le lingue installate.
+    sistema, le lingue installate. Con le voci naturali installate: **Reinstalla le voci naturali** (prepara di nuovo il loro programma senza riscaricare il modello) e **Rimuovi le voci naturali** (libera circa 700 MB). Se la voce naturale non si avvia, legge la voce di sistema e viene mostrato il motivo.
   - **Memoria:** «Usa la memoria (ricorda cose tra una conversazione e l'altra)», l'elenco dei ricordi (aggiungere,
     modificare o eliminare) e **Cancella tutta la memoria**.
 - **Modelli:** il modello attivo, **Gestisci modelli…**, **Aggiungi modello…**, **Configurazione guidata…** e «Cartella

@@ -358,7 +358,7 @@ names):
     Speech key” and “Azure Speech region” (only with Azure), “Dictation language” (the interface language by default, or
     auto-detect) and “Dictation accuracy” (Small, the most accurate, by default). Jayth reads each answer in its
     language: the natural voices speak Spanish (Dora, Álex), English (Heart, Michael), Portuguese, French and Italian
-    offline; Azure, all 8 languages; the system voice, whichever languages are installed.
+    offline; Azure, all 8 languages; the system voice, whichever languages are installed. With the natural voices installed: **Reinstall the natural voices** (prepares their program again without downloading the model again) and **Remove the natural voices** (frees about 700 MB). If the natural voice does not start, the system voice reads and the reason is shown.
   - **Memory:** “Use memory (remember things across conversations)”, the list of memories (add, edit or delete) and
     **Clear all memory**.
 - **Models:** the active model, **Manage models…**, **Add model…**, **Setup wizard…** and “Folder where models are

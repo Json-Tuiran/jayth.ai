@@ -359,7 +359,7 @@ exato):
     soar), “Chave do Azure Speech” e “Região do Azure Speech” (só com o Azure), “Idioma do ditado” (por padrão o da
     interface, ou detectar) e “Precisão do ditado” (Small, a mais precisa, por padrão). O Jayth lê cada resposta no
     idioma dela: as naturais falam espanhol (Dora, Álex), inglês (Heart, Michael), português, francês e italiano sem
-    internet; o Azure, os 8 idiomas; a do sistema, os que estiverem instalados.
+    internet; o Azure, os 8 idiomas; a do sistema, os que estiverem instalados. Com as vozes naturais instaladas: **Reinstalar as vozes naturais** (prepara o programa de novo sem baixar o modelo outra vez) e **Remover as vozes naturais** (libera cerca de 700 MB). Se a voz natural não iniciar, a voz do sistema faz a leitura e o motivo é mostrado.
   - **Memória:** “Usar a memória (lembrar coisas entre conversas)”, a lista de lembranças (adicionar, editar ou
     apagar) e **Apagar toda a memória**.
 - **Modelos:** o modelo ativo, **Gerenciar modelos…**, **Adicionar modelo…**, **Assistente de configuração…** e “Pasta

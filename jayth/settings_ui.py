@@ -637,6 +637,13 @@ class SettingsDialog(QDialog):
         tr_.addWidget(self.tts_lang)
         tr_.addStretch(1)
         tl.addLayout(tr_)
+        fr = QHBoxLayout()                                # mantenimiento de las voces naturales instaladas
+        self.tts_fix = btn(tr("Reinstalar las voces naturales"), None, self._tts_reinstall, "acc_refrescar")
+        self.tts_del = btn(tr("Quitar las voces naturales"), "danger", self._tts_remove, "acc_eliminar")
+        fr.addWidget(self.tts_fix)
+        fr.addWidget(self.tts_del)
+        fr.addStretch(1)
+        tl.addLayout(fr)
         self.tts_lbl = lbl("", "faint")
         self.tts_lbl.setWordWrap(True)
         tl.addWidget(self.tts_lbl)
@@ -956,6 +963,8 @@ class SettingsDialog(QDialog):
             sp = self._tts_sp
             playing = sp is not None and sp.speaking()
             self.tts_prep.setVisible(eng in ("auto", "kokoro") and not ready and not job["running"])
+            self.tts_fix.setVisible(ready and not job["running"])
+            self.tts_del.setVisible(ready and not job["running"])
             for row in self.az_rows:
                 row.setVisible(eng == "azure")
             self.tts_try.setText(tr("Detener") if playing else tr("Probar la voz"))
@@ -965,6 +974,8 @@ class SettingsDialog(QDialog):
                 text = tr("No se pudieron preparar: %s") % job["error"]
             elif playing and sp.now:
                 text = tr("Sonando: %s") % sp.now
+                if sp.error():                             # la natural no arrancó: suena la del sistema, y el porqué
+                    text += "\n" + tr("No se pudo leer con la voz elegida: %s") % sp.error()
             else:
                 p = V.plan(cfg, self.tts_lang.currentData())
                 lines = [tr("Sonará: %s") % V.describe(p)]
@@ -972,9 +983,9 @@ class SettingsDialog(QDialog):
                     lines.append(p["note"])
                 elif eng == "auto" and not ready:
                     lines.append(tr("«Preparar las voces naturales» las descarga una vez (unos 400 MB) y ya funcionan sin internet."))
-                if sp is not None and sp.note and sp.note not in lines:
-                    lines.append(sp.note)
                 err = sp.error() if sp is not None else ""
+                if sp is not None and sp.note and sp.note not in lines and sp.note != err:
+                    lines.append(sp.note)
                 if err:
                     lines.append(tr("No se pudo leer con la voz elegida: %s") % err)
                 text = "\n".join(lines)
@@ -1011,6 +1022,38 @@ class SettingsDialog(QDialog):
                 job["running"] = False
         threading.Thread(target=work, daemon=True).start()
         self._tts_timer.start()
+        self._tts_show()
+
+    def _tts_reinstall(self):
+        """Vuelve a crear el Python aislado de las voces naturales (el modelo, ya comprobado, se conserva)."""
+        from . import voice as V
+        if QMessageBox.question(self, tr("Reinstalar las voces naturales"),
+                                tr("Se vuelve a preparar el programa de las voces naturales (unos minutos; el modelo ya "
+                                   "descargado se conserva). ¿Continuar?")) != QMessageBox.StandardButton.Yes:
+            return
+        if self._tts_sp is not None:
+            self._tts_sp.stop()
+        V.reset_kokoro_env()
+        self._tts_prepare()
+
+    def _tts_remove(self):
+        """Quita las voces naturales de este equipo (~700 MB); se pueden volver a preparar cuando se quiera."""
+        from . import voice as V
+        if QMessageBox.question(self, tr("Quitar las voces naturales"),
+                                tr("Se borran de este equipo las voces naturales (unos 700 MB). Se leerá con la voz del "
+                                   "sistema hasta que las vuelvas a preparar. ¿Quitarlas?")) != QMessageBox.StandardButton.Yes:
+            return
+        if self._tts_sp is not None:
+            self._tts_sp.stop()
+        ok = V.remove_kokoro()
+        if V.choice(core.SET.snapshot())[0] == "kokoro":     # sin ellas, «Natural» no tendría con qué leer
+            combo = self.tts_voice_box.findChild(QComboBox)
+            if combo is not None:
+                combo.blockSignals(True)
+                combo.setCurrentIndex(max(0, combo.findData("auto")))
+                combo.blockSignals(False)
+            self._save("tts_voice", "auto")
+        SettingsDialog._TTS_JOB.update(error="" if ok else tr("No se pudieron borrar todos los archivos; cierra y abre Jayth y vuelve a intentarlo."))
         self._tts_show()
 
     def _tts_try(self):

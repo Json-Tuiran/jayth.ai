@@ -478,19 +478,42 @@ class KokoroWorker:
         self.lock = threading.Lock()
 
     def _start(self):
+        """Arranca el proceso de Kokoro y espera a que tenga el modelo cargado (hasta 2 min). Lo que escriba en su salida de
+        errores queda en runtime/tts/ultimo_error.txt: si no arranca, el aviso dice el motivo real (memoria, un
+        componente que no carga, un paquete incompleto…) en lugar de un «no se pudo» sin más."""
+        import threading
         if self.proc is not None and self.proc.poll() is None:
             return
         script = os.path.join(TTS_HOME, "leer.py")
         with open(script, "w", encoding="utf-8") as f:
             f.write(KOKORO_SERVER)
         m = os.path.join(TTS_HOME, "models")
-        self.proc = subprocess.Popen([tts_python(), script, os.path.join(m, KOKORO_FILES[0][1]), os.path.join(m, KOKORO_FILES[1][1])],
-                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=_env(),
-                                     text=True, encoding="utf-8", bufsize=1, **osys.popen_kwargs())
-        line = self.proc.stdout.readline()
+        self.errlog = os.path.join(TTS_HOME, "ultimo_error.txt")
+        err = open(self.errlog, "w", encoding="utf-8")
+        try:
+            self.proc = subprocess.Popen([tts_python(), script, os.path.join(m, KOKORO_FILES[0][1]), os.path.join(m, KOKORO_FILES[1][1])],
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=_env(), cwd=TTS_HOME,
+                                         text=True, encoding="utf-8", bufsize=1, **osys.popen_kwargs())
+        except OSError as e:
+            err.close()
+            self.proc = None
+            raise RuntimeError(tr("No se pudo iniciar la voz natural: %s") % e)
+        err.close()
+        guard = threading.Timer(120, self.close)          # si se queda colgado cargando, se cierra (readline termina)
+        guard.daemon = True
+        guard.start()
+        other = []
+        try:
+            while True:
+                line = self.proc.stdout.readline() if self.proc is not None else ""
+                if not line or line.startswith("JAYTH_READY"):
+                    break
+                other.append(line.strip())                 # avisos de las bibliotecas antes de estar lista: se ignoran
+        finally:
+            guard.cancel()
         if not line.startswith("JAYTH_READY"):
             self.close()
-            raise RuntimeError(tr("No se pudo iniciar la voz natural."))
+            raise RuntimeError(explain_tts(self.errlog, other))
 
     def synth(self, text, voice, code, speed, out):
         """`code`: el idioma tal como lo entiende Kokoro (es, en-us, pt-br, fr-fr, it), de KOKORO_V."""
@@ -505,7 +528,7 @@ class KokoroWorker:
         if line.startswith("JAYTH_ERR"):
             raise RuntimeError(line[10:])
         self.close()                                       # el proceso se cerró: la próxima vez se vuelve a abrir
-        raise RuntimeError(tr("La voz natural se cerró."))
+        raise RuntimeError(explain_tts(getattr(self, "errlog", "")) if getattr(self, "errlog", "") else tr("La voz natural se cerró."))
 
     def close(self):
         if self.proc is not None and self.proc.poll() is None:
@@ -514,6 +537,49 @@ class KokoroWorker:
 
 
 KOKORO = KokoroWorker()
+
+
+def explain_tts(errlog, other=()):
+    """Por qué no arrancó la voz natural, en palabras, a partir de lo que dejó en su salida de errores."""
+    try:
+        with open(errlog, encoding="utf-8", errors="replace") as f:
+            text = f.read()[-6000:]
+    except OSError:
+        text = ""
+    text = text + "\n" + "\n".join(other or ())
+    lines = [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith(("File ", "^", "warnings.warn"))]
+    last = next((l for l in reversed(lines) if re.search(r"(?i)error|exception|failed|not found|denied|alloc", l)), lines[-1] if lines else "")
+    if re.search(r"(?i)MemoryError|bad.?alloc|out of memory|Failed to allocate|not enough memory|insufficient memory", text):
+        return tr("La voz natural no tuvo memoria suficiente para arrancar (¿hay un modelo grande cargado?). Libera memoria "
+                  "o usa un modelo más pequeño; mientras tanto se lee con la voz del sistema.")
+    if re.search(r"(?i)DLL load failed|ImportError|ModuleNotFoundError|No module named|cannot import", text):
+        return tr("A las voces naturales les falta un componente (%s). Reinstálalas en Ajustes › Personalización › Voz.") % last[:160]
+    if re.search(r"(?i)No such file|FileNotFoundError|cannot open|corrupt|invalid model|Protobuf parsing failed", text):
+        return tr("Las voces naturales están incompletas o dañadas (%s). Reinstálalas en Ajustes › Personalización › Voz.") % last[:160]
+    if last:
+        return tr("No se pudo iniciar la voz natural: %s") % last[:200]
+    return tr("No se pudo iniciar la voz natural (el proceso se cerró sin decir por qué; quizá un antivirus lo bloqueó).")
+
+
+def remove_kokoro():
+    """Quita las voces naturales de este equipo (el Python aislado y el modelo, ~700 MB). Se pueden volver a preparar."""
+    import shutil
+    KOKORO.close()
+    shutil.rmtree(TTS_HOME, ignore_errors=True)
+    return not os.path.exists(TTS_HOME)
+
+
+def reset_kokoro_env():
+    """Para reinstalar: borra el Python aislado y su caché (el modelo, ya comprobado con su huella, se conserva)."""
+    import shutil
+    KOKORO.close()
+    for d in ("env", "python", "cache"):
+        shutil.rmtree(os.path.join(TTS_HOME, d), ignore_errors=True)
+    for f in ("ready.json", "leer.py", "ultimo_error.txt"):
+        try:
+            os.remove(os.path.join(TTS_HOME, f))
+        except OSError:
+            pass
 
 
 def azure_synth(text, voice, code, rate, key, region, out):
@@ -549,6 +615,8 @@ class NeuralSpeaker:
     def __init__(self):
         self.player = self.audio = self.timer = None
         self.queue, self.gen, self.busy, self.error = [], 0, False, ""
+        self.on_fail = None              # si la voz natural no arranca: on_fail(texto, motivo) lee con otra voz
+        self._fail = None
 
     def _ensure_player(self):
         if self.player is None:
@@ -564,7 +632,7 @@ class NeuralSpeaker:
         if self.player is None:
             return False
         from PySide6.QtMultimedia import QMediaPlayer
-        return self.busy or bool(self.queue) or self.player.playbackState() == QMediaPlayer.PlayingState
+        return self.busy or bool(self.queue) or self._fail is not None or self.player.playbackState() == QMediaPlayer.PlayingState
 
     def speak(self, txt, p, rate, cfg):
         """Lee `txt` con la voz natural de `p` (el resultado de plan(): kokoro o azure, voz y código de idioma)."""
@@ -573,15 +641,17 @@ class NeuralSpeaker:
         self._ensure_player()
         self.gen += 1
         gen, kind, voice, code = self.gen, p["kind"], p["voice"], p["code"]
+        original = txt
         if p["lang"] == "es":                              # en español el nombre se dice «Yait» (como en los vídeos)
             txt = re.sub(r"\bJayth\b", "Yait", txt)
         tmp = os.path.join(TTS_HOME, "cache", "lectura")
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp, exist_ok=True)
-        self.busy, self.error = True, ""
+        self.busy, self.error, self._fail = True, "", None
         key, region = cfg.get("azure_speech_key") or "", cfg.get("azure_speech_region") or ""
 
         def work():
+            done = 0
             try:
                 for i, part in enumerate(chunks(txt)):
                     if gen != self.gen:
@@ -593,9 +663,12 @@ class NeuralSpeaker:
                         azure_synth(part, voice, code, rate, key, region, out)
                     if gen == self.gen:
                         self.queue.append(out)
+                        done += 1
             except Exception as e:
                 if gen == self.gen:
                     self.error = str(e)
+                    if not done:                           # no llegó a sonar nada: se lee entero con la voz del sistema
+                        self._fail = (original, str(e))
             finally:
                 if gen == self.gen:
                     self.busy = False
@@ -611,12 +684,17 @@ class NeuralSpeaker:
         if self.queue:
             self.player.setSource(QUrl.fromLocalFile(self.queue.pop(0)))
             self.player.play()
+        elif self._fail is not None and not self.busy:
+            fail, self._fail = self._fail, None
+            self.timer.stop()
+            if self.on_fail:
+                self.on_fail(*fail)
         elif not self.busy:
             self.timer.stop()
 
     def stop(self):
         self.gen += 1
-        self.queue, self.busy = [], False
+        self.queue, self.busy, self._fail = [], False, None
         if self.player is not None:
             from PySide6.QtCore import QUrl
             self.timer.stop()
@@ -633,6 +711,8 @@ class Speaker:
         self.neural = NeuralSpeaker()
         self.note = ""
         self.now = ""                     # qué voz suena: «Dora · natural, en tu equipo · Español»
+        self.neural.on_fail = self._fallback
+        self._last = ("es", "f", 0.0)
 
     def _engine(self):
         if self.tts is None:
@@ -710,18 +790,28 @@ class Speaker:
         lang = lang if lang in TTS_LANGS else detect_lang(txt, prior_lang(cfg))
         p = plan(cfg, lang)
         self.note = p["note"]
+        self._last = (lang, p["gender"], rate)
         if p["kind"] != "system":
             self.now = describe(p)
             return self.neural.speak(txt[:12000], p, rate, cfg)
+        return self._say_system(txt, lang, p["gender"], rate)
+
+    def _say_system(self, txt, lang, gender, rate):
         t = self._engine()
-        name = self._system_voice(t, lang, p["gender"])
+        name = self._system_voice(t, lang, gender)
         if not name and not self.note:
             self.note = tr("Tu sistema no tiene una voz en este idioma (%s): se lee con la predeterminada. Las voces "
                            "naturales de Jayth sí hablan español, inglés, portugués, francés e italiano.") % lang_name(lang)
-        self.now = describe(dict(p, name=name))
+        self.now = describe({"kind": "system", "name": name, "lang": lang})
         t.setRate(rate)
         t.say(txt[:6000])
         return True
+
+    def _fallback(self, txt, why):
+        """La voz natural no arrancó: se lee con la del sistema y `note` dice por qué (el error se ve en Ajustes)."""
+        lang, gender, rate = self._last
+        self.note = why
+        self._say_system(txt, lang, gender, rate)
 
     def stop(self):
         self.neural.stop()

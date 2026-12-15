@@ -394,7 +394,7 @@ Du öffnest sie über das Profilmenü (**Einstellungen**). Änderungen werden au
     mit Azure), „Sprache des Diktats“ (standardmäßig die der Oberfläche, oder automatisch erkennen) und „Genauigkeit des
     Diktats“ (Small, am genauesten, standardmäßig). Jayth liest jede Antwort in ihrer Sprache: Die natürlichen Stimmen
     sprechen Spanisch (Dora, Álex), Englisch (Heart, Michael), Portugiesisch, Französisch und Italienisch ohne Internet;
-    Azure alle 8 Sprachen; die Systemstimme die installierten.
+    Azure alle 8 Sprachen; die Systemstimme die installierten. Mit installierten natürlichen Stimmen: **Natürliche Stimmen neu installieren** (bereitet ihr Programm neu vor, ohne das Modell erneut zu laden) und **Natürliche Stimmen entfernen** (gibt etwa 700 MB frei). Startet die natürliche Stimme nicht, liest die Systemstimme und der Grund wird angezeigt.
   - **Gedächtnis:** „Gedächtnis nutzen (Dinge über Unterhaltungen hinweg merken)“, die Liste der Erinnerungen
     (hinzufügen, bearbeiten oder löschen) und **Gesamtes Gedächtnis löschen**.
 - **Modelle:** das aktive Modell, **Modelle verwalten…**, **Modell hinzufügen…**, **Einrichtungsassistent…** und

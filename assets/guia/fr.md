@@ -402,7 +402,7 @@ options (avec leur nom exact) :
     Azure), « Langue de la dictée » (par défaut celle de l'interface, ou détection automatique) et « Précision de la
     dictée » (Small, la plus précise, par défaut). Jayth lit chaque réponse dans sa langue : les voix naturelles parlent
     espagnol (Dora, Álex), anglais (Heart, Michael), portugais, français et italien sans internet ; Azure, les 8
-    langues ; la voix du système, celles qui sont installées.
+    langues ; la voix du système, celles qui sont installées. Avec les voix naturelles installées : **Réinstaller les voix naturelles** (prépare à nouveau leur programme sans retélécharger le modèle) et **Supprimer les voix naturelles** (libère environ 700 Mo). Si la voix naturelle ne démarre pas, la voix du système lit et la raison est indiquée.
   - **Mémoire :** « Utiliser la mémoire (retenir des choses entre les conversations) », la liste des souvenirs (ajouter,
     modifier ou supprimer) et **Effacer toute la mémoire**.
 - **Modèles :** le modèle actif, **Gérer les modèles…**, **Ajouter un modèle…**, **Assistant de configuration…** et

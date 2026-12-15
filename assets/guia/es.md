@@ -349,7 +349,7 @@ Se abren desde el menú del perfil (**Ajustes**). Los cambios se guardan solos. 
     «Clave de Azure Speech» y «Región de Azure Speech» (solo con Azure), «Idioma del dictado» (por defecto el de la
     interfaz, o detectarlo) y «Precisión del dictado» (Small, la más precisa, por defecto). Jayth lee cada respuesta en
     su idioma: las naturales hablan español (Dora, Álex), inglés (Heart, Michael), portugués, francés e italiano sin
-    internet; Azure, los 8 idiomas; la del sistema, los que tenga instalados.
+    internet; Azure, los 8 idiomas; la del sistema, los que tenga instalados. Con las naturales instaladas: **Reinstalar las voces naturales** (vuelve a preparar su programa sin descargar otra vez el modelo) y **Quitar las voces naturales** (libera unos 700 MB). Si la voz natural no arranca, se lee con la del sistema y se dice el motivo.
   - **Memoria:** «Usar la memoria (recordar cosas entre conversaciones)», la lista de recuerdos (añadir, editar o
     borrar) y **Borrar toda la memoria**.
 - **Modelos:** el modelo activo, **Gestionar modelos…**, **Añadir modelo…**, **Asistente de configuración…** y «Carpeta
