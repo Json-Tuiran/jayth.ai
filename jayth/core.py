@@ -97,6 +97,12 @@ DEFAULTS = {
     "voice_rate": 0.0,           # velocidad de lectura en voz alta (-1 a 1)
     "tts_voice": "auto",         # voz para leer: auto (natural si está preparada) | kokoro | azure | system
     "tts_gender": "f",           # tipo de voz: f (mujer) | m (hombre). El formato antiguo «kokoro:f» también se entiende
+    "tts_llama_model": "zonos3", # modelo de voz de llama.cpp (voces.VOICE_MODELS)
+    "tts_voices": {},            # voz elegida por idioma: {"es": "Ximena_es_F_1"} o una propia {"es": "mia:<id>"}
+    "tts_api_url": "",           # servidor de voz compatible con OpenAI (/v1/audio/speech)
+    "tts_api_key": "",           # su clave (va a la bóveda)
+    "tts_api_model": "",
+    "tts_api_voice": "",
     "azure_speech_key": "",      # clave de Azure Speech (va a la bóveda, como las de API)
     "azure_speech_region": "eastus",
     "download_connections": 6,   # conexiones simultáneas al descargar modelos (1 = una sola, como antes)
@@ -238,7 +244,7 @@ BACKUPS_KEPT = 10        # copias diarias de los ajustes en data/respaldos
 # Claves de API: en settings.json (y en sus respaldos) solo queda esta marca; la clave va cifrada en la bóveda
 # (boveda.py: DPAPI en Windows, atada a la cuenta del usuario). Antes iban en claro y una herramienta del agente que
 # leyera los ajustes las veía (y las mandaba al modelo). En memoria los ajustes siguen teniendo la clave.
-SECRET_KEYS = ("external_key", "brave_key", "azure_speech_key")
+SECRET_KEYS = ("external_key", "brave_key", "azure_speech_key", "tts_api_key")
 VAULT_REF = "@boveda"
 _VAULT_SEEN = {}         # nombre en la bóveda -> último valor leído o escrito (para no reescribirla en cada guardado)
 
@@ -2192,9 +2198,10 @@ def shutdown():
             s.run.request_stop()
     LLM_MGR.stop()
     RPC_HOST.stop()
-    try:                                        # el proceso de las voces naturales (si se usó)
-        from . import voice
+    try:                                        # el proceso de las voces naturales y el servidor de voz (si se usaron)
+        from . import voice, voces
         voice.KOKORO.close()
+        voces.LLAMA.close()
     except Exception:
         pass
     harness.bg_stop_all()

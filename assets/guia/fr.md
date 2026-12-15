@@ -395,14 +395,35 @@ options (avec leur nom exact) :
     notification », « M'avertir quand l'agent a besoin de mon approbation », « Raccourci de la fenêtre rapide ».
 - **Personnalisation :** « Comment voulez-vous qu'il vous appelle ? », « Que doit savoir Jayth sur vous ? », « Comment
   voulez-vous qu'il réponde ? », « Langue des réponses », « Instructions supplémentaires pour l'agent ».
-  - **Voix :** « Voix pour la lecture à voix haute » (Automatique —naturelle si elle est prête—, naturelle sur votre
-    ordinateur, Microsoft Azure avec votre clé ou celle du système), « Type de voix » (femme ou homme), « Vitesse de
-    lecture », **Préparer les voix naturelles** (téléchargées une fois, environ 400 Mo), **Tester la voix** avec sa
-    langue de test (indique quelle voix sera utilisée), « Clé Azure Speech » et « Région Azure Speech » (uniquement avec
-    Azure), « Langue de la dictée » (par défaut celle de l'interface, ou détection automatique) et « Précision de la
-    dictée » (Small, la plus précise, par défaut). Jayth lit chaque réponse dans sa langue : les voix naturelles parlent
-    espagnol (Dora, Álex), anglais (Heart, Michael), portugais, français et italien sans internet ; Azure, les 8
-    langues ; la voix du système, celles qui sont installées. Avec les voix naturelles installées : **Réinstaller les voix naturelles** (prépare à nouveau leur programme sans retélécharger le modèle) et **Supprimer les voix naturelles** (libère environ 700 Mo). Si la voix naturelle ne démarre pas, la voix du système lit et la raison est indiquée.
+  - **Voix :** « Voix pour la lecture à voix haute » : Automatique (la meilleure disponible sur l'ordinateur : le modèle
+    vocal s'il est téléchargé, sinon les voix naturelles, sinon celle du système), Modèle vocal (ZONOS3, VoxCPM2…),
+    Naturelle (Kokoro), Microsoft Azure avec votre clé, Serveur vocal par API (compatible OpenAI) ou celle du système ;
+    « Type de voix » (femme ou homme), « Vitesse de lecture » et **Tester la voix** avec sa « Langue du test » (indique
+    quelle voix sera utilisée et pourquoi). Jayth lit chaque réponse dans sa langue.
+    - **Modèles vocaux** (llama.cpp, le même moteur que les modèles de texte) : « Modèle vocal » (ZONOS3 Mini, de
+      Zyphra, 2 Go : femme et homme dans la plupart des langues —Ximena et Rodrigo en espagnol, Leonor et Thiago en
+      portugais, Ginevra et Lorenzo en italien, Liesel et Wolfgang en allemand, Gaspard en français, plusieurs en
+      anglais— et clonage ; VoxCPM2, d'OpenBMB, 3,6 Go : conçoit aussi des voix à partir d'une description),
+      **Télécharger le modèle vocal**, **Installer le moteur** s'il manque, **Supprimer le modèle vocal** et « Voix en
+      <langue> » (pour la langue du test : une voix du modèle ou l'une de Mes voix ; Automatique choisit selon le type
+      de voix). Tout fonctionne sans internet ; sans carte graphique, ZONOS3 est un peu plus lent que le temps réel.
+    - **Mes voix** : **Créer ma voix…** (l'enregistrer en lisant un texte de 20 à 30 s, ou choisir un fichier audio ;
+      avec un nom, une langue, un type et la confirmation que c'est votre voix ou que vous avez l'autorisation),
+      **Concevoir une voix…** (avec VoxCPM2, en la décrivant, p. ex. « A young woman, warm and calm ») et **Supprimer
+      cette voix**. Elles sont stockées dans le dossier de données (voces/) et utilisées avec les modèles qui clonent ou
+      avec un serveur par API qui le permet.
+    - **Serveur vocal par API** : « Adresse du serveur vocal » (p. ex. http://192.168.1.20:8080/v1 : OpenAI, ou un
+      llama-server avec un modèle vocal sur un autre ordinateur du réseau, qui clone aussi Mes voix), « Clé du serveur
+      vocal », « Modèle sur le serveur » et « Voix sur le serveur ».
+    - **Voix naturelles** (Kokoro) : **Préparer les voix naturelles** (environ 400 Mo ; espagnol, anglais, portugais,
+      français et italien), **Réinstaller les voix naturelles** et **Supprimer les voix naturelles**. Azure : « Clé
+      Azure Speech » et « Région Azure Speech ». Si la voix choisie ne démarre pas, la voix du système lit et la raison
+      est indiquée.
+    - **Dictée** : « Langue de la dictée » (par défaut celle de l'interface, ou détection automatique) et « Précision
+      de la dictée » (Small, la plus précise, par défaut).
+    - **L'agent crée aussi de l'audio** : si vous le lui demandez, il convertit un texte en fichier audio avec une voix
+      (narrations, voix off, voix pour des vidéos), vous indique les voix disponibles et crée de nouvelles voix (conçues
+      ou clonées à partir d'un audio ; vous confirmez chaque clonage).
   - **Mémoire :** « Utiliser la mémoire (retenir des choses entre les conversations) », la liste des souvenirs (ajouter,
     modifier ou supprimer) et **Effacer toute la mémoire**.
 - **Modèles :** le modèle actif, **Gérer les modèles…**, **Ajouter un modèle…**, **Assistant de configuration…** et

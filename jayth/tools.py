@@ -49,13 +49,14 @@ TOOL_LABELS = {
     "browser_open": tr("Abrir páginas en el navegador de Jayth"), "browser_read": tr("Leer la página del navegador"), "browser_click": tr("Pulsar en el navegador"),
     "browser_type": tr("Escribir en el navegador"), "browser_nav": tr("Navegar (atrás, recargar, desplazar)"), "browser_screenshot": tr("Capturar el navegador"),
     "generate_image": tr("Crear imágenes"), "connect_service": tr("Proponer conectar un servicio"), "search_knowledge": tr("Buscar en tu conocimiento"),
+    "list_voices": tr("Ver las voces"), "generate_speech": tr("Crear audios con voz"), "create_voice": tr("Crear voces"),
     "replace_in_files": tr("Reemplazar en varios archivos"), "delegate": tr("Encargar subtareas a un ayudante"),
     "undo_changes": tr("Deshacer sus propios cambios"),
 }
 CATEGORIES = {"read": tr("Lectura"), "write": tr("Escritura"), "exec": tr("Ejecución"), "net": tr("Red"), "control": tr("Control del PC"),
               "agent": tr("Agente"), "mcp": tr("Conector")}
 WRITE_TOOLS = {"write_file", "edit_file", "multi_edit", "replace_in_files", "move_path", "delete_path", "create_document",
-               "generate_image"}   # crean punto de restauracion
+               "generate_image", "generate_speech"}   # crean punto de restauracion
 
 
 _CLIPPED = re.compile(r"\n\.\.\.\[recortad[oa]s? [^\]\n]*\]\.\.\.\n")
@@ -313,6 +314,7 @@ DANGER_KINDS = {
     "sistema": (tr("Cambios graves en el sistema"), "never"),
     "privado": (tr("Datos privados de Jayth"), "never"),
     "tarjeta": (tr("Números de tarjeta"), "never"),
+    "clonar_voz": (tr("Clonar una voz a partir de un audio"), "never"),
 }
 _CMD_KINDS = [   # qué tipo es cada comando peligroso; los que no están aquí son «sistema» (se preguntan siempre)
     ("borrar_cmd", (r"\bRemove-Item\b", r"(^|[\s;|&(])(del|erase|rmdir|rd|rm|ri)\s", r"\bClear-Content\b", r"\bfind\b.*\s-delete\b",
@@ -356,6 +358,8 @@ def danger_kind(name, args, ctx):
                                          r"ctypes|winreg|eval\(|exec\(|__import__)", str(args.get("code", ""))) else None
         if name == "schedule_task":
             return "programar"                  # una tarea que se ejecutará sola
+        if name == "create_voice" and args.get("audio"):
+            return "clonar_voz"                 # imitar la voz de una persona: lo confirma el usuario cada vez
         if name == "delete_path":
             return "borrar"
         if name in ("write_file", "edit_file", "multi_edit", "download_file", "move_path"):
@@ -2827,6 +2831,141 @@ def generate_image(a, ctx):
                         "Reemplazada la" if existed else "Creada la", r["path"], r["width"], r["height"], r["model"], r["seed"],
                         ("%d s" % took) if took < 120 else ("%.1f min" % (took / 60))),
             "image": png, "ui": {"generated": r["path"]}}
+
+@tool("list_voices", "read",
+      "Lista las voces con las que Jayth puede hablar y crear audios: las del modelo de voz (por idioma, de mujer o de "
+      "hombre), las del usuario («Mis voces», clonadas o diseñadas) y si el modelo de voz y el motor están listos. "
+      "Úsalo antes de generate_speech o create_voice.", {"lang": S("Idioma para filtrar: es, en, pt, fr, de, it, ja o zh (opcional)")})
+def list_voices(a, ctx):
+    from . import voces as VS, voice as V, core
+    cfg = core.SET.snapshot()
+    lang = str(a.get("lang") or "").strip().lower()[:2]
+    mid = cfg.get("tts_llama_model") or "zonos3"
+    out = []
+    for k, m in VS.VOICE_MODELS.items():
+        out.append("Modelo de voz %s (%s, %s): %s. Clona voces: %s. Diseña voces desde una descripción: %s." % (
+            k, m["name"], m["license"], "descargado" if VS.model_ready(k, cfg) else "sin descargar (%s)" % _human(VS.model_size(k)),
+            "sí" if m["clone"] else "no", "sí" if m["design"] else "no"))
+    out.append("Motor de Jayth (llama.cpp): %s. Modelo elegido en Ajustes: %s." % ("instalado" if VS.engine_exe(cfg) else "no instalado", mid))
+    pv = VS.model_voices(mid, lang or None)
+    out.append("Voces de %s%s (voice=<id>):" % (mid, " en " + lang if lang else ""))
+    out += ["- %s (%s, %s%s)" % (v["id"], v["lang"], "mujer" if v["gender"] == "f" else "hombre", ", " + v["style"] if v["style"] else "")
+            for v in pv] or ["- ninguna en ese idioma"]
+    mine = VS.user_voices()
+    out.append("Mis voces (voice=mia:<id>):" if mine else "Mis voces: todavía ninguna (create_voice las crea).")
+    out += ["- mia:%s · %s (%s%s)" % (v["id"], v["name"], "diseñada: " + v.get("description", "")[:80] if v.get("source") == "diseño"
+                                      else "clonada de un audio de %.0f s" % v.get("seconds", 0), ", " + v["lang"] if v.get("lang") else "")
+            for v in mine]
+    if V.kokoro_ready():
+        out.append("También están las voces naturales Kokoro (Dora, Álex, Heart, Michael…), que se usan si no hay modelo de voz.")
+    return "\n".join(out)
+
+
+@tool("generate_speech", "write",
+      "Convierte un texto en un archivo de audio con una voz natural, en este equipo: narraciones, locuciones, mensajes, "
+      "audiolibros, voces para vídeos o presentaciones. Usa el modelo de voz de Jayth (ZONOS3 o VoxCPM2) y, si no está, "
+      "las voces naturales Kokoro. voice: una de list_voices (p. ej. Ximena_es_F_1) o una del usuario (mia:<id>); sin "
+      "voice, la elegida en Ajustes para ese idioma. Los textos largos se generan por frases y se unen en un solo archivo.",
+      {"text": S("Texto que se dirá (sin Markdown: escribe los números y siglas como deban sonar)"),
+       "path": S("Archivo .wav donde guardarlo (opcional; por defecto en la carpeta «audios» de la carpeta de trabajo)"),
+       "voice": S("Voz (opcional): id de list_voices o mia:<id>"),
+       "lang": S("Idioma del texto: es, en, pt, fr, de, it, ja o zh (opcional; se detecta)"),
+       "speed": {"type": "number", "description": "Velocidad: 1 normal, 0.8 más lenta, 1.2 más rápida (opcional)"}}, ["text"])
+def generate_speech(a, ctx):
+    import wave, tempfile, shutil
+    from . import voces as VS, voice as V, core
+    cfg = core.SET.snapshot()
+    text = str(a.get("text") or "").strip()
+    if not text:
+        raise ToolError("Falta el texto (text).")
+    lang = str(a.get("lang") or "").strip().lower()[:2]
+    lang = lang if lang in V.TTS_LANGS else V.detect_lang(text, V.prior_lang(cfg))
+    c = dict(cfg, tts_voice="auto")                   # la mejor voz de este equipo, no la del sistema
+    voice = str(a.get("voice") or "").strip()
+    if voice:
+        c["tts_voices"] = dict(cfg.get("tts_voices") or {}, **{lang: voice})
+    p = V.plan(c, lang)
+    if p["kind"] not in ("llama", "kokoro"):
+        raise ToolError("No hay ninguna voz natural instalada en este equipo para crear audios. El usuario puede descargar "
+                        "un modelo de voz en Ajustes › Personalización › Voz («Descargar el modelo de voz») o preparar las "
+                        "voces naturales. Díselo y sigue con el resto de la tarea.")
+    if p["kind"] == "llama" and voice and not voice.startswith("mia:") and voice != p.get("voice"):
+        raise ToolError("La voz %s no existe en el modelo %s para el idioma %s. Mira las disponibles con list_voices." % (voice, p.get("model"), lang))
+    out = ctx.path(a["path"]) if a.get("path") else os.path.join(ctx.workspace, "audios", re.sub(r"[^\w-]+", "_", text[:40]).strip("_") + ".wav")
+    if os.path.splitext(out)[1].lower() != ".wav":
+        out = os.path.splitext(out)[0] + ".wav"
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    speed = max(0.5, min(1.6, float(a.get("speed") or 1.0)))
+    tmp = tempfile.mkdtemp(prefix="jayth_audio_")
+    t0 = time.time()
+    trozos = V.speech_parts(V.spoken(V.speakable(text), lang), 300, 500)
+    try:
+        parts = []
+        for n, (part, pause) in enumerate(trozos):
+            if ctx.stop is not None and ctx.stop.is_set():
+                raise ToolError("Cancelado por el usuario.")
+            f = os.path.join(tmp, "%03d.wav" % n)
+            if p["kind"] == "llama":
+                VS.LLAMA.synth(part, lang, f, voice=p.get("voice", ""), ref=p.get("ref", ""), speed=speed, mid=p.get("model") or "zonos3", cfg=cfg)
+            else:
+                V.KOKORO.synth(part, p["voice"], p["code"], speed, f)
+            V._tidy_wav(f, pause)
+            parts.append(f)
+            if ctx.call_id:
+                PROGRESS[ctx.call_id] = {"text": "%d / %d" % (n + 1, len(trozos))}
+        params, frames = None, []
+        for f in parts:
+            with wave.open(f, "rb") as w:
+                if params is None:
+                    params = w.getparams()
+                frames.append(w.readframes(w.getnframes()))
+        with wave.open(out, "wb") as w:
+            w.setparams(params)
+            for fr in frames:
+                w.writeframes(fr)
+            secs = sum(len(fr) for fr in frames) / float(params.framerate * params.sampwidth * params.nchannels)
+    except RuntimeError as e:
+        raise ToolError(str(e))
+    finally:
+        PROGRESS.pop(ctx.call_id, None)
+        shutil.rmtree(tmp, ignore_errors=True)
+    return "Creado el audio %s (%.0f s, voz %s) en %.0f s. El usuario puede abrirlo desde el chat o el explorador." % (
+        out, secs, V.describe(p), time.time() - t0)
+
+
+@tool("create_voice", "write",
+      "Crea una voz nueva y la guarda en «Mis voces» del usuario: con description, diseñándola desde una descripción "
+      "(modelo VoxCPM2); con audio, clonando la voz de un audio de 10 a 60 s (solo la del propio usuario o la de alguien "
+      "que lo autorice: el usuario lo confirma). Después se usa con generate_speech y al leer en voz alta.",
+      {"name": S("Nombre para la voz"), "description": S("Cómo es la voz, para diseñarla (p. ej. 'A young woman, warm and calm'; en inglés funciona mejor)"),
+       "audio": S("Archivo de audio con la voz que se clonará (WAV recomendado)"), "lang": S("Idioma principal de la voz (es, en, pt…)"),
+       "gender": S("f (mujer) o m (hombre), opcional"), "use_now": B("Usarla desde ya para leer en voz alta en ese idioma")}, ["name"])
+def create_voice(a, ctx):
+    from . import voces as VS, voice as V, core
+    from .voces_ui import READ_TEXT
+    name = str(a.get("name") or "").strip() or "Voz"
+    lang = str(a.get("lang") or "").strip().lower()[:2] or V.prior_lang(core.SET.snapshot())
+    gender = str(a.get("gender") or "").strip().lower()[:1]
+    if bool(a.get("audio")) == bool(a.get("description")):
+        raise ToolError("Indica una sola cosa: description (diseñar la voz) o audio (clonarla).")
+    try:
+        if a.get("audio"):
+            src = ctx.path(a["audio"])
+            if not os.path.isfile(src):
+                raise ToolError("No existe el audio %s." % src)
+            vid = VS.add_user_voice(name, src, source="audio", lang=lang, gender=gender)
+        else:
+            if not VS.model_ready("voxcpm2"):
+                raise ToolError("Para diseñar voces hace falta el modelo VoxCPM2 (%s, una sola vez). El usuario puede "
+                                "descargarlo en Ajustes › Personalización › Voz («Diseñar una voz…»). Díselo." % _human(VS.model_size("voxcpm2")))
+            vid = VS.design_voice(str(a["description"]), READ_TEXT.get(lang, READ_TEXT["en"])[:220], lang, name, gender)
+    except RuntimeError as e:
+        raise ToolError(str(e))
+    if a.get("use_now"):
+        cfg = core.SET.snapshot()
+        core.SET.update({"tts_voices": dict(cfg.get("tts_voices") or {}, **{lang: "mia:" + vid})})
+    return "Creada la voz «%s» (voice=mia:%s)%s. Úsala con generate_speech." % (
+        name, vid, " y elegida para leer en " + lang if a.get("use_now") else "")
 
 
 # ---------------------------------------------------------------- herramientas del propio agente (las gestiona el bucle)

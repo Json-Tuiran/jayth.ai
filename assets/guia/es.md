@@ -343,13 +343,33 @@ Se abren desde el menú del perfil (**Ajustes**). Los cambios se guardan solos. 
     aprobación», «Atajo de la ventana rápida».
 - **Personalización:** «¿Cómo quieres que te llame?», «¿Qué debería saber Jayth de ti?», «¿Cómo quieres que responda?»,
   «Idioma de las respuestas», «Instrucciones adicionales para el agente».
-  - **Voz:** «Voz para leer en voz alta» (Automática —natural si está preparada—, natural en tu equipo, Microsoft Azure
-    con tu clave o la del sistema), «Tipo de voz» (mujer u hombre), «Velocidad de lectura», **Preparar las voces
-    naturales** (se descargan una vez, unos 400 MB), **Probar la voz** con su idioma de prueba (dice qué voz sonará),
-    «Clave de Azure Speech» y «Región de Azure Speech» (solo con Azure), «Idioma del dictado» (por defecto el de la
-    interfaz, o detectarlo) y «Precisión del dictado» (Small, la más precisa, por defecto). Jayth lee cada respuesta en
-    su idioma: las naturales hablan español (Dora, Álex), inglés (Heart, Michael), portugués, francés e italiano sin
-    internet; Azure, los 8 idiomas; la del sistema, los que tenga instalados. Con las naturales instaladas: **Reinstalar las voces naturales** (vuelve a preparar su programa sin descargar otra vez el modelo) y **Quitar las voces naturales** (libera unos 700 MB). Si la voz natural no arranca, se lee con la del sistema y se dice el motivo.
+  - **Voz:** «Voz para leer en voz alta»: Automática (la mejor que haya en el equipo: el modelo de voz si está
+    descargado, si no las naturales, si no la del sistema), Modelo de voz (ZONOS3, VoxCPM2…), Natural (Kokoro), Microsoft
+    Azure con tu clave, Servidor de voz por API (compatible con OpenAI) o la del sistema; «Tipo de voz» (mujer u hombre),
+    «Velocidad de lectura» y **Probar la voz** con su «Idioma de la prueba» (dice qué voz sonará y por qué). Jayth lee
+    cada respuesta en su idioma.
+    - **Modelos de voz** (llama.cpp, el mismo motor que los modelos de texto): «Modelo de voz» (ZONOS3 Mini, de Zyphra,
+      2 GB: mujer y hombre en la mayoría de idiomas —Ximena y Rodrigo en español, Leonor y Thiago en portugués,
+      Ginevra y Lorenzo en italiano, Liesel y Wolfgang en alemán, Gaspard en francés, varias en inglés— y clonación;
+      VoxCPM2, de OpenBMB, 3,6 GB: además diseña voces desde una descripción), **Descargar el modelo de voz**, **Instalar
+      el motor** si falta, **Quitar el modelo de voz** y «Voz en <idioma>» (para el idioma de la prueba: una del modelo
+      o una de Mis voces; Automática elige por el tipo de voz). Todo funciona sin internet; sin tarjeta gráfica ZONOS3 va
+      algo más lento que el tiempo real.
+    - **Mis voces**: **Crear mi voz…** (grabarla leyendo un texto de 20 a 30 s, o elegir un archivo de audio; con nombre,
+      idioma, tipo y la confirmación de que es tu voz o tienes permiso), **Diseñar una voz…** (con VoxCPM2, describiéndola,
+      p. ej. «A young woman, warm and calm») y **Quitar esta voz**. Se guardan en la carpeta de datos (voces/) y se usan
+      con los modelos que clonan o con un servidor por API que lo admita.
+    - **Servidor de voz por API**: «Dirección del servidor de voz» (p. ej. http://192.168.1.20:8080/v1: OpenAI, o un
+      llama-server con un modelo de voz en otro equipo de la red, que también clona Mis voces), «Clave del servidor de
+      voz», «Modelo en el servidor» y «Voz en el servidor».
+    - **Voces naturales** (Kokoro): **Preparar las voces naturales** (unos 400 MB; español, inglés, portugués, francés e
+      italiano), **Reinstalar las voces naturales** y **Quitar las voces naturales**. Azure: «Clave de Azure Speech» y
+      «Región de Azure Speech». Si la voz elegida no arranca, se lee con la del sistema y se dice el motivo.
+    - **Dictado**: «Idioma del dictado» (por defecto el de la interfaz, o detectarlo) y «Precisión del dictado» (Small,
+      la más precisa, por defecto).
+    - **El agente también crea audio**: si se lo pides, convierte un texto en un archivo de audio con una voz (narraciones,
+      locuciones, voces para vídeos), te dice qué voces hay y crea voces nuevas (diseñadas o clonadas de un audio; clonar
+      lo confirmas tú cada vez).
   - **Memoria:** «Usar la memoria (recordar cosas entre conversaciones)», la lista de recuerdos (añadir, editar o
     borrar) y **Borrar toda la memoria**.
 - **Modelos:** el modelo activo, **Gestionar modelos…**, **Añadir modelo…**, **Asistente de configuración…** y «Carpeta

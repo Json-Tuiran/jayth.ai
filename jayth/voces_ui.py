@@ -1,0 +1,493 @@
+# Jayth · Copyright (C) 2026 Ing. Jeison Tuiran · Licencia GPL-3.0 (ver LICENSE y MARCA.md)
+# SPDX-License-Identifier: GPL-3.0-only
+"""Ajustes › Personalización › Voz: modelos de voz de llama.cpp (descarga, voz por idioma) y Mis voces (crear una voz
+grabándola o desde un archivo, o diseñarla con una descripción). La lógica está en voces.py."""
+import os, time, threading
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QFrame, QDialog, QLineEdit,
+                               QPlainTextEdit, QCheckBox, QFileDialog, QMessageBox, QListWidget, QListWidgetItem)
+from . import core, i18n, voces as VS, voice as V
+from .i18n import tr
+from .wizard import btn, lbl
+from .widgets import ElideCombo
+
+# descargas de modelos de voz e instalación del motor (siguen aunque se cierre Ajustes)
+JOB = {"running": False, "text": "", "error": "", "what": ""}
+
+# texto para leer al grabar una voz (~25 s): frases variadas, con preguntas y números
+READ_TEXT = {
+    "es": "Hola, esta es mi voz. Me gusta leer en voz alta, con calma y claridad. ¿Sabías que el café se cultiva en más de "
+          "setenta países? Hoy es un buen día para aprender algo nuevo, escribir una idea o empezar un proyecto. Uno, dos, "
+          "tres: gracias por escucharme.",
+    "en": "Hello, this is my voice. I like reading aloud, calmly and clearly. Did you know that coffee grows in more than "
+          "seventy countries? Today is a good day to learn something new, write down an idea or start a project. One, two, "
+          "three: thanks for listening.",
+    "pt": "Olá, esta é a minha voz. Gosto de ler em voz alta, com calma e clareza. Você sabia que o café é cultivado em mais "
+          "de setenta países? Hoje é um bom dia para aprender algo novo, anotar uma ideia ou começar um projeto. Um, dois, "
+          "três: obrigado por me ouvir.",
+    "fr": "Bonjour, voici ma voix. J'aime lire à voix haute, calmement et clairement. Saviez-vous que le café est cultivé "
+          "dans plus de soixante-dix pays ? C'est une bonne journée pour apprendre quelque chose, noter une idée ou "
+          "commencer un projet. Un, deux, trois : merci de m'écouter.",
+    "de": "Hallo, das ist meine Stimme. Ich lese gern laut vor, ruhig und deutlich. Wusstest du, dass Kaffee in mehr als "
+          "siebzig Ländern angebaut wird? Heute ist ein guter Tag, um etwas Neues zu lernen, eine Idee aufzuschreiben oder "
+          "ein Projekt zu beginnen. Eins, zwei, drei: danke fürs Zuhören.",
+    "it": "Ciao, questa è la mia voce. Mi piace leggere ad alta voce, con calma e chiarezza. Sapevi che il caffè si "
+          "coltiva in più di settanta paesi? Oggi è un buon giorno per imparare qualcosa di nuovo, scrivere un'idea o "
+          "iniziare un progetto. Uno, due, tre: grazie per l'ascolto.",
+    "ja": "こんにちは、これは私の声です。落ち着いて、はっきりと音読するのが好きです。コーヒーが七十か国以上で栽培されていることを"
+          "知っていましたか。今日は新しいことを学んだり、アイデアを書き留めたり、プロジェクトを始めたりするのにいい日です。"
+          "いち、に、さん。聞いてくれてありがとう。",
+    "zh": "你好，这是我的声音。我喜欢平静而清晰地朗读。你知道咖啡在七十多个国家种植吗？今天是学习新东西、记下一个想法或开始"
+          "一个项目的好日子。一、二、三，谢谢你的收听。",
+}
+
+
+def _row(v, label, help_text, control):
+    """Una fila con el aspecto de las de Ajustes (nombre y explicación a la izquierda, control a la derecha)."""
+    from .settings_ui import _Row
+    box = _Row()
+    box.setProperty("setRow", True)
+    bl = QVBoxLayout(box)
+    bl.setContentsMargins(0, 11, 0, 11)
+    top = QHBoxLayout()
+    top.setSpacing(18)
+    texts = QVBoxLayout()
+    texts.setSpacing(2)
+    name = QLabel(label)
+    name.setObjectName("setLabel")
+    name.setWordWrap(True)
+    texts.addWidget(name)
+    hl = None
+    if help_text is not None:
+        hl = QLabel(help_text)
+        hl.setObjectName("setHelp")
+        hl.setWordWrap(True)
+        texts.addWidget(hl)
+    top.addLayout(texts, 1)
+    if control is not None:
+        top.addWidget(control, 0, Qt.AlignVCenter | Qt.AlignRight)
+    bl.addLayout(top)
+    v.addWidget(box)
+    box.name_lbl, box.help_lbl = name, hl
+    return box
+
+
+class VoicesPanel:
+    """Las filas de los modelos de voz dentro de la página de Ajustes (se muestran u ocultan según el motor elegido)."""
+
+    def __init__(self, dlg, v):
+        self.dlg = dlg
+        cfg = core.SET.snapshot()
+        # modelo de voz
+        self.m_combo = ElideCombo()
+        for mid, m in VS.VOICE_MODELS.items():
+            self.m_combo.addItem("%s · %s" % (m["name"], i18n.size(VS.model_size(mid))), mid)
+        self.m_combo.setCurrentIndex(max(0, self.m_combo.findData(cfg.get("tts_llama_model") or "zonos3")))
+        self.m_combo.setFixedWidth(300)
+        self.m_combo.setProperty("setChoice", True)
+        self.m_combo.currentIndexChanged.connect(lambda _i: (dlg._save("tts_llama_model", self.m_combo.currentData()), self.refresh()))
+        self.r_model = _row(v, tr("Modelo de voz"), "", self.m_combo)
+        # estado del modelo: descargar, quitar, motor
+        box = QFrame()
+        box.setObjectName("noteBox")
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(14, 10, 14, 10)
+        row = QHBoxLayout()
+        self.b_get = btn(tr("Descargar el modelo de voz"), "primary", self._download, "acc_descargar")
+        self.b_engine = btn(tr("Instalar el motor"), "primary", self._install_engine, "acc_descargar")
+        self.b_drop = btn(tr("Quitar el modelo de voz"), "danger", self._remove_model, "acc_eliminar")
+        for b in (self.b_get, self.b_engine, self.b_drop):
+            row.addWidget(b)
+        row.addStretch(1)
+        bl.addLayout(row)
+        self.m_lbl = lbl("", "faint")
+        bl.addWidget(self.m_lbl)
+        v.addWidget(box)
+        self.r_state = box
+        # voz por idioma (el de la prueba)
+        self.v_combo = ElideCombo()
+        self.v_combo.setFixedWidth(300)
+        self.v_combo.setProperty("setChoice", True)
+        self.v_combo.activated.connect(self._pick_voice)
+        self.r_voice = _row(v, tr("Voz para este idioma"), "", self.v_combo)
+        # mis voces
+        mine = QFrame()
+        mine.setObjectName("noteBox")
+        ml = QVBoxLayout(mine)
+        ml.setContentsMargins(14, 10, 14, 10)
+        ml.addWidget(lbl(tr("MIS VOCES"), "section"))
+        self.list = QListWidget()
+        self.list.setMaximumHeight(110)
+        ml.addWidget(self.list)
+        mr = QHBoxLayout()
+        mr.addWidget(btn(tr("Crear mi voz…"), None, self._create, "voz_microfono"))
+        self.b_design = btn(tr("Diseñar una voz…"), None, self._design, "vfx_magia")
+        mr.addWidget(self.b_design)
+        self.b_del_voice = btn(tr("Quitar esta voz"), "danger", self._remove_voice, "acc_eliminar")
+        mr.addWidget(self.b_del_voice)
+        mr.addStretch(1)
+        ml.addLayout(mr)
+        ml.addWidget(lbl(tr("Una voz propia se crea con 10 a 60 segundos de audio claro: grábala aquí leyendo un texto o "
+                            "elige un archivo. Solo tu voz o la de alguien que te dé permiso. Se guarda en este equipo y "
+                            "se usa con los modelos que clonan voces (ZONOS3, VoxCPM2) o con un servidor de voz por API "
+                            "que lo admita."), "faint"))
+        v.addWidget(mine)
+        self.r_mine = mine
+        self.timer = QTimer(dlg, interval=500, timeout=self.refresh)
+
+    # ---- estado
+    def rows(self):
+        return (self.r_model, self.r_state, self.r_voice, self.r_mine)
+
+    def set_mode(self, eng):
+        """Con «Automática» o «llama.cpp» se ve todo; con un servidor por API, solo la voz por idioma y Mis voces."""
+        local = eng in ("auto", "llama")
+        for w in (self.r_model, self.r_state):
+            w.setVisible(local)
+        for w in (self.r_voice, self.r_mine):
+            w.setVisible(local or eng == "api")
+
+    def refresh(self):
+        try:
+            cfg = core.SET.snapshot()
+            mid = self.m_combo.currentData() or "zonos3"
+            m = VS.VOICE_MODELS[mid]
+            ready, exe = VS.model_ready(mid, cfg), VS.engine_exe(cfg)
+            self.r_model.help_lbl.setText("%s %s" % (m["about"], tr("Licencia %s.") % m["license"]))
+            busy = JOB["running"]
+            self.b_get.setVisible(not ready and not busy)
+            self.b_get.setText(tr("Descargar el modelo de voz (%s)") % i18n.size(VS.model_size(mid)))
+            self.b_drop.setVisible(ready and not busy)
+            self.b_engine.setVisible(ready and not exe and not busy)
+            if busy:
+                text = JOB["text"]
+            elif JOB["error"]:
+                text = JOB["error"]
+            elif not ready:
+                text = tr("Se descarga una vez de Hugging Face y luego funciona sin internet, con el mismo motor que los "
+                          "modelos de texto.")
+            elif not exe:
+                text = tr("Falta el motor de Jayth (llama.cpp) para usar el modelo: «Instalar el motor» lo descarga.")
+            else:
+                text = tr("Listo en este equipo: %s") % VS.model_dir(mid, cfg)
+            self.m_lbl.setText(text)
+            if not busy:
+                self.timer.stop()
+            self._fill_voices(cfg, mid)
+            self._fill_mine()
+        except RuntimeError:                           # la ventana de Ajustes ya se cerró
+            self.timer.stop()
+
+    def _lang(self):
+        return self.dlg.tts_lang.currentData() or V.prior_lang(core.SET.snapshot())
+
+    def _fill_voices(self, cfg, mid):
+        lang = self._lang()
+        self.r_voice.name_lbl.setText(tr("Voz en %s") % V.lang_name(lang))
+        sel = str((cfg.get("tts_voices") or {}).get(lang) or "")
+        items = [(tr("Automática (según el tipo de voz)"), "")]
+        if V.choice(cfg)[0] != "api":
+            for pv in VS.model_voices(mid, lang):
+                g = tr("mujer") if pv["gender"] == "f" else tr("hombre")
+                items.append(("%s · %s" % (pv["name"], g) + (" · %s" % pv["style"] if pv["style"] else ""), pv["id"]))
+        for uv in VS.user_voices():
+            items.append(("%s · %s" % (uv["name"], tr("tu voz") if uv.get("source") != "diseño" else tr("diseñada")), "mia:" + uv["id"]))
+        key = [d for _t, d in items]
+        cur = [self.v_combo.itemData(i) for i in range(self.v_combo.count())]
+        if key != cur:
+            self.v_combo.blockSignals(True)
+            self.v_combo.clear()
+            for t, d in items:
+                self.v_combo.addItem(t, d)
+            self.v_combo.blockSignals(False)
+        self.v_combo.setCurrentIndex(max(0, self.v_combo.findData(sel)))
+        n = len(VS.model_voices(mid, lang))
+        self.r_voice.help_lbl.setText(tr("Las del modelo en este idioma: %d. Cambia el idioma con «Idioma de la prueba».") % n
+                                      if n else tr("Este modelo no trae voces en este idioma: usa una de Mis voces."))
+
+    def _fill_mine(self):
+        vs = VS.user_voices()
+        ids = [x["id"] for x in vs]
+        if ids != [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())]:
+            self.list.clear()
+            for x in vs:
+                what = tr("diseñada: %s") % x.get("description", "")[:60] if x.get("source") == "diseño" else tr("%.0f s de audio") % x.get("seconds", 0)
+                it = QListWidgetItem("%s  —  %s" % (x["name"], what))
+                it.setData(Qt.UserRole, x["id"])
+                self.list.addItem(it)
+        self.b_del_voice.setEnabled(bool(vs))
+        self.b_design.setToolTip(tr("Necesita el modelo VoxCPM2 descargado") if not VS.model_ready("voxcpm2") else "")
+
+    def _pick_voice(self, _i):
+        cfg = core.SET.snapshot()
+        d = dict(cfg.get("tts_voices") or {})
+        val = self.v_combo.currentData() or ""
+        if val:
+            d[self._lang()] = val
+        else:
+            d.pop(self._lang(), None)
+        self.dlg._save("tts_voices", d)
+
+    # ---- acciones
+    def _run(self, what, work):
+        if JOB["running"]:
+            return
+        JOB.update(running=True, text=tr("Empezando…"), error="", what=what)
+
+        def go():
+            try:
+                work()
+            except Exception as e:
+                JOB["error"] = str(e)
+            finally:
+                JOB["running"] = False
+        threading.Thread(target=go, daemon=True).start()
+        self.timer.start()
+        self.refresh()
+
+    def _download(self):
+        mid = self.m_combo.currentData()
+
+        def prog(done, total, phase=""):
+            JOB["text"] = tr("Descargando %s: %d %% de %s") % (VS.VOICE_MODELS[mid]["name"], int(100 * done / max(1, total)), i18n.size(total))
+        self._run("model", lambda: VS.download_model(mid, prog))
+
+    def _install_engine(self):
+        from . import hardware as HW, provision as P
+
+        def work():
+            rec = HW.recommend_engine(HW.detect())
+            b, cu = rec.get("backend") or "cpu", rec.get("cuda") or ""
+
+            def prog(done, total, phase=""):
+                JOB["text"] = tr("Instalando el motor: %d %%") % int(100 * done / max(1, total))
+            exe, tag = P.install_llama(b, cu, prog)
+            core.engine_installed(exe, tag, b, cu)
+        self._run("engine", work)
+
+    def _remove_model(self):
+        mid = self.m_combo.currentData()
+        if QMessageBox.question(self.dlg, tr("Quitar el modelo de voz"),
+                                tr("Se borra de este equipo «%s» (%s). Se puede volver a descargar. ¿Quitarlo?")
+                                % (VS.VOICE_MODELS[mid]["name"], i18n.size(VS.model_size(mid)))) != QMessageBox.StandardButton.Yes:
+            return
+        VS.LLAMA.close()
+        for p in VS.model_files(mid):
+            for f in (p, p + ".part"):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+        self.refresh()
+
+    def _create(self):
+        d = CreateVoiceDialog(self.dlg, self._lang())
+        if d.exec() == QDialog.Accepted and d.voice_id:
+            self._use(d.voice_id, d.lang)
+
+    def _design(self):
+        if not VS.model_ready("voxcpm2"):
+            if QMessageBox.question(self.dlg, tr("Diseñar una voz"),
+                                    tr("Para diseñar voces hace falta el modelo VoxCPM2 (%s, una sola vez). ¿Descargarlo ahora?")
+                                    % i18n.size(VS.model_size("voxcpm2"))) == QMessageBox.StandardButton.Yes:
+                self._run("model", lambda: VS.download_model("voxcpm2", lambda d, t, ph="": JOB.update(
+                    text=tr("Descargando VoxCPM2: %d %%") % int(100 * d / max(1, t)))))
+            return
+        d = DesignVoiceDialog(self.dlg, self._lang())
+        if d.exec() == QDialog.Accepted and d.voice_id:
+            self._use(d.voice_id, d.lang)
+
+    def _use(self, vid, lang):
+        """La voz recién creada pasa a ser la de ese idioma (con un modelo que clona)."""
+        cfg = core.SET.snapshot()
+        d = dict(cfg.get("tts_voices") or {})
+        d[lang] = "mia:" + vid
+        self.dlg._save("tts_voices", d)
+        if not VS.VOICE_MODELS.get(cfg.get("tts_llama_model") or "zonos3", {}).get("clone"):
+            self.dlg._save("tts_llama_model", "zonos3")
+        self.refresh()
+        self.dlg._tts_show()
+
+    def _remove_voice(self):
+        it = self.list.currentItem() or (self.list.item(0) if self.list.count() == 1 else None)
+        if it is None:
+            return QMessageBox.information(self.dlg, tr("Quitar esta voz"), tr("Elige en la lista la voz que quieres quitar."))
+        vid = it.data(Qt.UserRole)
+        if QMessageBox.question(self.dlg, tr("Quitar esta voz"), tr("¿Borrar la voz «%s» de este equipo?") % it.text().split("  —  ")[0]) \
+                != QMessageBox.StandardButton.Yes:
+            return
+        VS.remove_user_voice(vid)
+        cfg = core.SET.snapshot()
+        d = {k: v for k, v in (cfg.get("tts_voices") or {}).items() if v != "mia:" + vid}
+        self.dlg._save("tts_voices", d)
+        self.refresh()
+
+
+class CreateVoiceDialog(QDialog):
+    """Crear mi voz: grabarla leyendo un texto (o elegir un archivo), ponerle nombre y confirmar el permiso."""
+
+    def __init__(self, parent, lang):
+        super().__init__(parent)
+        self.setWindowTitle(tr("Crear mi voz"))
+        self.setMinimumWidth(560)
+        self.voice_id, self.lang, self.audio = "", lang, ""
+        self.rec, self.t0 = None, 0.0
+        v = QVBoxLayout(self)
+        v.addWidget(lbl(tr("Nombre de la voz:")))
+        self.name = QLineEdit()
+        self.name.setPlaceholderText(tr("p. ej. Mi voz"))
+        v.addWidget(self.name)
+        lr = QHBoxLayout()
+        lr.addWidget(lbl(tr("Idioma:"), wrap=False))
+        self.lang_c = QComboBox()
+        for code in V.TTS_LANGS:
+            self.lang_c.addItem(V.lang_name(code), code)
+        self.lang_c.setCurrentIndex(max(0, self.lang_c.findData(lang)))
+        self.lang_c.currentIndexChanged.connect(lambda _i: self.text.setPlainText(READ_TEXT.get(self.lang_c.currentData(), READ_TEXT["en"])))
+        lr.addWidget(self.lang_c)
+        lr.addWidget(lbl(tr("Tipo:"), wrap=False))
+        self.gender = QComboBox()
+        self.gender.addItem(tr("Mujer"), "f")
+        self.gender.addItem(tr("Hombre"), "m")
+        lr.addWidget(self.gender)
+        lr.addStretch(1)
+        v.addLayout(lr)
+        v.addWidget(lbl(tr("Pulsa «Grabar» y lee este texto con calma, en un sitio sin ruido (20 a 30 segundos):"), "muted"))
+        self.text = QPlainTextEdit(READ_TEXT.get(lang, READ_TEXT["en"]))
+        self.text.setFixedHeight(110)
+        v.addWidget(self.text)
+        br = QHBoxLayout()
+        self.b_rec = btn(tr("Grabar"), "primary", self._toggle, "voz_microfono")
+        br.addWidget(self.b_rec)
+        br.addWidget(btn(tr("Elegir un archivo de audio…"), None, self._file, "act_carpeta_abierta"))
+        br.addStretch(1)
+        v.addLayout(br)
+        self.state = lbl("", "muted")
+        v.addWidget(self.state)
+        self.consent = QCheckBox(tr("Es mi voz, o tengo permiso de la persona para usarla."))
+        v.addWidget(self.consent)
+        fr = QHBoxLayout()
+        fr.addStretch(1)
+        fr.addWidget(btn(tr("Cancelar"), None, self.reject))
+        self.b_ok = btn(tr("Guardar la voz"), "primary", self._save)
+        fr.addWidget(self.b_ok)
+        v.addLayout(fr)
+        self.timer = QTimer(self, interval=250, timeout=self._tick)
+
+    def _toggle(self):
+        if self.rec is None:
+            try:
+                self.rec = V.Recorder()
+                self.rec.start()
+            except Exception as e:
+                self.rec = None
+                return self.state.setText(str(e))
+            self.t0 = time.time()
+            self.b_rec.setText(tr("Detener"))
+            self.timer.start()
+        else:
+            self.timer.stop()
+            path = os.path.join(VS.VOICE_DIR, "_grabacion.wav")
+            os.makedirs(VS.VOICE_DIR, exist_ok=True)
+            got = self.rec.stop(path)
+            self.rec = None
+            self.b_rec.setText(tr("Grabar de nuevo"))
+            if got:
+                self.audio = got
+                self.state.setText(tr("Grabado: %.0f s.") % VS.audio_seconds(got))
+            else:
+                self.state.setText(tr("No se grabó nada: revisa el micrófono."))
+
+    def _tick(self):
+        s = time.time() - self.t0
+        self.state.setText(tr("Grabando… %.0f s") % s)
+        if s >= 60:
+            self._toggle()
+
+    def _file(self):
+        p, _ = QFileDialog.getOpenFileName(self, tr("Elegir un archivo de audio"), os.path.expanduser("~"),
+                                           tr("Audio (*.wav *.mp3 *.ogg *.m4a *.flac);;Todos (*.*)"))
+        if p:
+            self.audio = p
+            self.state.setText(tr("Archivo: %s") % os.path.basename(p))
+
+    def _save(self):
+        if not self.audio:
+            return self.state.setText(tr("Graba tu voz o elige un archivo de audio."))
+        if not self.consent.isChecked():
+            return self.state.setText(tr("Confirma que es tu voz o que tienes permiso para usarla."))
+        try:
+            self.lang = self.lang_c.currentData()
+            self.voice_id = VS.add_user_voice(self.name.text().strip() or tr("Mi voz"), self.audio, source="audio",
+                                              lang=self.lang, gender=self.gender.currentData())
+        except Exception as e:
+            return self.state.setText(str(e))
+        self.accept()
+
+
+class DesignVoiceDialog(QDialog):
+    """Diseñar una voz: describirla con palabras; VoxCPM2 la crea y queda en Mis voces."""
+
+    def __init__(self, parent, lang):
+        super().__init__(parent)
+        self.setWindowTitle(tr("Diseñar una voz"))
+        self.setMinimumWidth(560)
+        self.voice_id, self.lang = "", lang
+        v = QVBoxLayout(self)
+        v.addWidget(lbl(tr("Nombre de la voz:")))
+        self.name = QLineEdit()
+        self.name.setPlaceholderText(tr("p. ej. Narradora"))
+        v.addWidget(self.name)
+        v.addWidget(lbl(tr("Descríbela (en inglés suele funcionar mejor):")))
+        self.desc = QLineEdit()
+        self.desc.setPlaceholderText(tr("p. ej. A young woman, warm and calm, clear diction"))
+        v.addWidget(self.desc)
+        lr = QHBoxLayout()
+        lr.addWidget(lbl(tr("Idioma:"), wrap=False))
+        self.lang_c = QComboBox()
+        for code in V.TTS_LANGS:
+            self.lang_c.addItem(V.lang_name(code), code)
+        self.lang_c.setCurrentIndex(max(0, self.lang_c.findData(lang)))
+        lr.addWidget(self.lang_c)
+        lr.addStretch(1)
+        v.addLayout(lr)
+        self.state = lbl(tr("Crearla tarda de uno a varios minutos según el equipo."), "muted")
+        v.addWidget(self.state)
+        fr = QHBoxLayout()
+        fr.addStretch(1)
+        fr.addWidget(btn(tr("Cancelar"), None, self.reject))
+        self.b_ok = btn(tr("Crear la voz"), "primary", self._go, "vfx_magia")
+        fr.addWidget(self.b_ok)
+        v.addLayout(fr)
+        self.result = None
+        self.timer = QTimer(self, interval=300, timeout=self._poll)
+
+    def _go(self):
+        desc = self.desc.text().strip()
+        if not desc:
+            return self.state.setText(tr("Escribe cómo es la voz."))
+        self.lang = self.lang_c.currentData()
+        name = self.name.text().strip() or tr("Voz diseñada")
+        self.b_ok.setEnabled(False)
+        self.state.setText(tr("Creando la voz… (la primera vez también carga el modelo)"))
+        self.t0 = time.time()
+
+        def work():
+            try:
+                self.result = ("ok", VS.design_voice(desc, READ_TEXT.get(self.lang, READ_TEXT["en"])[:220], self.lang, name))
+            except Exception as e:
+                self.result = ("err", str(e))
+        threading.Thread(target=work, daemon=True).start()
+        self.timer.start()
+
+    def _poll(self):
+        if self.result is None:
+            return self.state.setText(tr("Creando la voz… %.0f s") % (time.time() - self.t0))
+        self.timer.stop()
+        kind, val = self.result
+        if kind == "ok":
+            self.voice_id = val
+            self.accept()
+        else:
+            self.b_ok.setEnabled(True)
+            self.state.setText(tr("No se pudo crear: %s") % val)

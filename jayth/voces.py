@@ -1,0 +1,323 @@
+# Jayth · Copyright (C) 2026 Ing. Jeison Tuiran · Licencia GPL-3.0 (ver LICENSE y MARCA.md)
+# SPDX-License-Identifier: GPL-3.0-only
+"""Modelos de voz de llama.cpp y voces propias.
+
+El mismo motor que ejecuta los modelos de texto (llama-server) genera voz con modelos GGUF de voz: Jayth lo arranca
+aparte, en su propio puerto, cuando hace falta leer, y lo deja cargado mientras está abierto.
+
+- Modelos (VOICE_MODELS), de licencia libre y descargados de Hugging Face con su huella SHA-256:
+  - ZONOS3 Mini (Zyphra, Apache-2.0): voces predefinidas (mujer y hombre en la mayoría de idiomas) y clonación desde un
+    audio. Rápido también sin tarjeta gráfica (100 millones de parámetros activos).
+  - VoxCPM2 (OpenBMB, Apache-2.0): además diseña una voz nueva a partir de una descripción («una mujer joven, cálida»).
+- Mis voces: un audio de 10 a 60 s (grabado en Jayth o de un archivo) que los modelos con clonación imitan; o una voz
+  diseñada con VoxCPM2, guardada como su propio audio. Están en data/voces/<id>/ (voz.wav + voz.json).
+- Servidor por API: cualquier servicio compatible con la API de voz de OpenAI (/v1/audio/speech), por ejemplo un
+  llama-server en otro equipo de la oficina. Si admite clonación (llama-server la admite), también lee con Mis voces.
+"""
+import os, re, json, time, base64, socket, shutil, threading, subprocess, urllib.request, urllib.error
+from . import paths, osys
+from .i18n import tr
+
+# voces predefinidas de ZONOS3 (nombre del archivo de la voz en el modelo → nombre visible, idioma, tipo)
+_ZV = ("Ximena_es_F_1", "Rodrigo_es_M_1", "Savannah_en-American_F_1", "Wyatt_en-American_M_1", "Imogen_en-British_F_1",
+       "Rupert_en-British_M_1", "Cillian_en-Irish_M_1", "Thaddeus_en-announcervoice_M_1", "Leonor_pt_F_1", "Thiago_pt_M_1",
+       "Gaspard_fr_M_1", "Liesel_de_F_1", "Wolfgang_de_M_1", "Ginevra_it_F_1", "Lorenzo_it_M_1",
+       "Meilin_zh-energetic_F_1", "Haoran_zh-energetic_M_1", "Jett_en-energetic_M_1", "Willow_en-asrm_F_1",
+       "Sakura_en-anime_F_1", "Morgana_en-witch_F_1")
+VOICE_MODELS = {
+    "zonos3": {"name": "ZONOS3 Mini (Zyphra)", "repo": "ggml-org/ZONOS3-Mini-GGUF", "license": "Apache-2.0",
+               "files": (("ZONOS3-Mini-Q8_0.gguf", 854726208, "60568efc88e2f9231f4f5c061e246421f575986642d72ab9ae68f77d6cf76be4"),
+                         ("mmproj-ZONOS3-Mini-F32.gguf", 1142502880, "aeeb92325b4b6927bef656390b78e1246148065f947d8b59c2663557a809414d")),
+               "clone": True, "design": False, "speed": True, "voices": _ZV,
+               "about": tr("Voces naturales en 23 idiomas (mujer y hombre en la mayoría) y clonación desde un audio. Va "
+                           "bien también sin tarjeta gráfica.")},
+    "voxcpm2": {"name": "VoxCPM2 (OpenBMB)", "repo": "ggml-org/VoxCPM2-GGUF", "license": "Apache-2.0",
+                "files": (("VoxCPM2-Q8_0.gguf", 1565764064, "b09cd3afab454f23922632fd474aa0d5d667e128e8bf36e81e77ec7e71fac64b"),
+                          ("mmproj-VoxCPM2-BF16.gguf", 2007741504, "2d0be367461d11e12a8544487491936a8f1d61d70d5313bb25dd50a4693be2ee")),
+                "clone": True, "design": True, "speed": False, "voices": (),
+                "about": tr("Diseña voces nuevas a partir de una descripción y también clona; audio de 48 kHz. Más "
+                            "pesado: va mejor con tarjeta gráfica.")},
+}
+VOICE_DIR = os.path.join(paths.DATA, "voces")
+LOG = os.path.join(paths.RUNTIME_DIR, "voz_llama.log")
+_VRE = re.compile(r"^([^_]+)_([a-z]{2})(?:-([^_]+))?_([MF])_\d+$")
+
+
+def parse_voice(vid):
+    """«Ximena_es_F_1» → {id, name: Ximena, lang: es, gender: f, style: ''}."""
+    m = _VRE.match(vid or "")
+    if not m:
+        return {"id": vid, "name": vid, "lang": "", "gender": "", "style": ""}
+    return {"id": vid, "name": m.group(1), "lang": m.group(2), "gender": m.group(4).lower(), "style": m.group(3) or ""}
+
+
+def model_voices(mid, lang=None):
+    """Voces predefinidas de un modelo (todas o las de un idioma)."""
+    vs = [parse_voice(v) for v in VOICE_MODELS.get(mid, {}).get("voices", ())]
+    return [v for v in vs if lang is None or v["lang"] == lang]
+
+
+# ---------------------------------------------------------------- archivos de los modelos
+def model_dir(mid, cfg=None):
+    from . import core
+    return os.path.join(core.models_dir(cfg), VOICE_MODELS[mid]["repo"].replace("/", "__"))
+
+
+def model_files(mid, cfg=None):
+    d = model_dir(mid, cfg)
+    return [os.path.join(d, f[0]) for f in VOICE_MODELS[mid]["files"]]
+
+
+def model_ready(mid, cfg=None):
+    if mid not in VOICE_MODELS:
+        return False
+    return all(os.path.isfile(p) and os.path.getsize(p) == f[1] for p, f in zip(model_files(mid, cfg), VOICE_MODELS[mid]["files"]))
+
+
+def model_size(mid):
+    return sum(f[1] for f in VOICE_MODELS[mid]["files"])
+
+
+def download_model(mid, progress=None, stop=None, cfg=None):
+    """Descarga (o reanuda) los archivos del modelo, comprobando su huella SHA-256."""
+    from .provision import download
+    m = VOICE_MODELS[mid]
+    total, base = model_size(mid), 0
+    pr = progress or (lambda *a: None)
+    for (name, size, sha), dest in zip(m["files"], model_files(mid, cfg)):
+        url = "https://huggingface.co/%s/resolve/main/%s" % (m["repo"], name)
+        download(url, dest, size, sha, lambda d, t, ph, b=base: pr(b + d, total, ph), stop)
+        base += size
+    if not model_ready(mid, cfg):
+        raise RuntimeError(tr("La descarga del modelo de voz no se completó."))
+
+
+def engine_exe(cfg=None):
+    """llama-server con el que se ejecutan los modelos de voz ('' si Jayth aún no tiene motor)."""
+    from . import core
+    cfg = cfg or core.SET.snapshot()
+    exe = cfg.get("llama_exe") or ""
+    return exe if os.path.isfile(exe) else ""
+
+
+# ---------------------------------------------------------------- mis voces
+def _slug(name):
+    s = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")[:40] or "voz"
+    return s + "-" + time.strftime("%Y%m%d%H%M%S")
+
+
+def user_voices():
+    """Las voces propias: [{id, name, lang, gender, source (audio|diseño), description, path}], las más nuevas primero."""
+    out = []
+    if not os.path.isdir(VOICE_DIR):
+        return out
+    for d in os.listdir(VOICE_DIR):
+        meta, wav = os.path.join(VOICE_DIR, d, "voz.json"), os.path.join(VOICE_DIR, d, "voz.wav")
+        if not (os.path.isfile(meta) and os.path.isfile(wav)):
+            continue
+        try:
+            with open(meta, encoding="utf-8") as f:
+                m = json.load(f)
+        except (OSError, ValueError):
+            continue
+        out.append(dict(m, id=d, path=wav))
+    return sorted(out, key=lambda v: v.get("created", 0), reverse=True)
+
+
+def user_voice(vid):
+    return next((v for v in user_voices() if v["id"] == vid), None)
+
+
+def audio_seconds(path):
+    import wave
+    try:
+        with wave.open(path, "rb") as w:
+            return w.getnframes() / float(w.getframerate() or 1)
+    except Exception:
+        return 0.0
+
+
+def add_user_voice(name, audio, source="audio", lang="", gender="", description=""):
+    """Guarda una voz propia a partir de un audio (WAV de 10 a 60 s; otros formatos se convierten con FFmpeg si está)."""
+    vid = _slug(name)
+    d = os.path.join(VOICE_DIR, vid)
+    os.makedirs(d, exist_ok=True)
+    dest = os.path.join(d, "voz.wav")
+    if audio.lower().endswith(".wav"):
+        shutil.copyfile(audio, dest)
+    else:
+        _to_wav(audio, dest)
+    secs = audio_seconds(dest)
+    if secs < 3:
+        shutil.rmtree(d, ignore_errors=True)
+        raise RuntimeError(tr("El audio es demasiado corto (%.0f s): hacen falta al menos 10 segundos de voz clara.") % secs)
+    with open(os.path.join(d, "voz.json"), "w", encoding="utf-8") as f:
+        json.dump({"name": name.strip() or tr("Mi voz"), "lang": lang, "gender": gender, "source": source,
+                   "description": description, "seconds": round(secs, 1), "created": time.time()}, f, ensure_ascii=False)
+    return vid
+
+
+def remove_user_voice(vid):
+    shutil.rmtree(os.path.join(VOICE_DIR, os.path.basename(vid)), ignore_errors=True)
+
+
+def _to_wav(src, dest):
+    """MP3, OGG, M4A… → WAV mono de 24 kHz con el FFmpeg que trae Jayth (el de Qt) o el del sistema."""
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        raise RuntimeError(tr("Para usar ese formato hace falta FFmpeg: elige un archivo WAV."))
+    r = subprocess.run([ff, "-y", "-loglevel", "error", "-i", src, "-ac", "1", "-ar", "24000", "-t", "60", dest],
+                       capture_output=True, timeout=120, **osys.popen_kwargs())
+    if r.returncode != 0 or not os.path.isfile(dest):
+        raise RuntimeError(tr("No se pudo convertir el audio: %s") % r.stderr.decode("utf-8", "replace")[-200:])
+
+
+# ---------------------------------------------------------------- servidor de voz (llama-server)
+def _free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def _explain_log(text):
+    t = text or ""
+    if re.search(r"(?i)unknown (model )?architecture|unsupported (model|arch)|unknown projector|failed to load (model|mmproj)", t):
+        return tr("El motor de Jayth es anterior a este modelo de voz: actualízalo (Ajustes › Modelos › Asistente de "
+                  "configuración… › Motor, «Actualizar a la última versión»).")
+    if re.search(r"(?i)out of memory|failed to allocate|bad.?alloc|not enough memory", t):
+        return tr("No hay memoria suficiente para el modelo de voz (¿hay un modelo grande cargado?).")
+    last = [l.strip() for l in t.splitlines() if re.search(r"(?i)error|failed|exception", l)]
+    return tr("El servidor de voz no arrancó: %s") % (last[-1][:200] if last else tr("sin detalles"))
+
+
+class LlamaVoice:
+    """El llama-server que genera voz: uno solo, con el modelo de voz elegido, arrancado la primera vez que se lee."""
+
+    def __init__(self):
+        self.proc, self.port, self.mid = None, 0, ""
+        self.lock = threading.Lock()
+
+    def running(self, mid=None):
+        return self.proc is not None and self.proc.poll() is None and (mid is None or mid == self.mid)
+
+    def start(self, mid, cfg=None, timeout=240):
+        """Arranca (si no está) el servidor con ese modelo y espera a que tenga el modelo cargado."""
+        from . import core
+        cfg = cfg or core.SET.snapshot()
+        with self.lock:
+            if self.running(mid):
+                return self.port
+            self.close()
+            exe = engine_exe(cfg)
+            if not exe:
+                raise RuntimeError(tr("Jayth aún no tiene su motor (llama.cpp). Instálalo desde Ajustes › Modelos › "
+                                      "Asistente de configuración…, o elige otra voz."))
+            if not model_ready(mid, cfg):
+                raise RuntimeError(tr("El modelo de voz aún no está descargado."))
+            gguf, mmproj = model_files(mid, cfg)
+            self.port = _free_port()
+            cmd = [exe, "-m", gguf, "-mm", mmproj, "--host", "127.0.0.1", "--port", str(self.port),
+                   "-t", str(int(cfg.get("threads") or os.cpu_count() or 4)), "-np", "1"]
+            os.makedirs(os.path.dirname(LOG), exist_ok=True)
+            log = open(LOG, "w", encoding="utf-8", errors="replace")
+            try:
+                self.proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                             cwd=os.path.dirname(exe), **osys.popen_kwargs())
+            finally:
+                log.close()
+            self.mid = mid
+            end = time.time() + timeout
+            while time.time() < end:
+                if self.proc.poll() is not None:
+                    break
+                try:
+                    with urllib.request.urlopen("http://127.0.0.1:%d/health" % self.port, timeout=3) as r:
+                        if r.status == 200:
+                            return self.port
+                except Exception:
+                    pass
+                time.sleep(0.5)
+            self.close()
+            try:
+                with open(LOG, encoding="utf-8", errors="replace") as f:
+                    text = f.read()[-8000:]
+            except OSError:
+                text = ""
+            raise RuntimeError(_explain_log(text) if text else tr("El servidor de voz no respondió a tiempo."))
+
+    def voices(self):
+        """Voces predefinidas que anuncia el servidor (GET /props)."""
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%d/props" % self.port, timeout=10) as r:
+                return list(json.loads(r.read().decode("utf-8")).get("voices") or [])
+        except Exception:
+            return []
+
+    def synth(self, text, lang, out, voice="", ref="", speed=1.0, mid="zonos3", cfg=None):
+        """Un trozo de texto → WAV en `out`, con una voz predefinida o clonando `ref` (un WAV)."""
+        port = self.start(mid, cfg)
+        return tts_request("http://127.0.0.1:%d/tts" % port, text, lang, out, voice=voice, ref=ref,
+                           speed=speed if VOICE_MODELS[mid].get("speed") else 1.0)
+
+    def close(self):
+        if self.proc is not None and self.proc.poll() is None:
+            osys.kill_tree(self.proc.pid)
+        self.proc = None
+
+
+LLAMA = LlamaVoice()
+
+
+def tts_request(url, text, lang, out, voice="", ref="", speed=1.0, key="", model="", openai=False, timeout=600):
+    """Pide un audio a un servidor de voz: el /tts de llama-server o, con openai=True, /v1/audio/speech (OpenAI y
+    compatibles). Con `ref` se clona esa voz (speaker_ref_b64, si el servidor lo admite)."""
+    body = {"input": text, "response_format": "wav"}
+    if openai:
+        body["model"] = model or "tts-1"
+    if ref:                                   # clonar: una voz predefinida no se puede combinar con la referencia
+        with open(ref, "rb") as f:
+            body["speaker_ref_b64"] = base64.b64encode(f.read()).decode("ascii")
+    elif voice or openai:
+        body["voice"] = voice or "alloy"
+    if lang and not openai:
+        body["lang"] = lang
+    if speed and abs(float(speed) - 1.0) > 0.01:
+        body["speed"] = round(float(speed), 2)
+    headers = {"Content-Type": "application/json", "User-Agent": "Jayth"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read()
+    except urllib.error.HTTPError as e:
+        detail = e.read(600).decode("utf-8", "replace")
+        if e.code in (401, 403):
+            raise RuntimeError(tr("El servidor de voz rechazó la clave (HTTP %d).") % e.code)
+        raise RuntimeError(tr("El servidor de voz respondió con un error (HTTP %d): %s") % (e.code, detail[:200]))
+    except Exception as e:
+        raise RuntimeError(tr("No se pudo conectar con el servidor de voz: %s") % e)
+    if len(data) < 64:
+        raise RuntimeError(tr("El servidor de voz no devolvió audio."))
+    with open(out, "wb") as f:
+        f.write(data)
+    return out
+
+
+def design_voice(description, sample, lang, name, gender="", cfg=None, seed=7):
+    """Crea una voz nueva desde una descripción con VoxCPM2: genera una muestra con esa voz y la guarda en Mis voces.
+    Devuelve el id de la voz."""
+    import tempfile
+    out = os.path.join(tempfile.gettempdir(), "jayth_voz_disenada.wav")
+    port = LLAMA.start("voxcpm2", cfg)
+    body_text = "(%s)%s" % (description.strip().strip("()"), sample.strip())
+    url = "http://127.0.0.1:%d/tts" % port
+    req = urllib.request.Request(url, data=json.dumps({"input": body_text, "response_format": "wav", "seed": seed}).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=900) as r:
+        data = r.read()
+    with open(out, "wb") as f:
+        f.write(data)
+    return add_user_voice(name, out, source="diseño", lang=lang, gender=gender, description=description)

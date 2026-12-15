@@ -365,14 +365,33 @@ esatto):
     quando l'agente ha bisogno della mia approvazione», «Scorciatoia della finestra rapida».
 - **Personalizzazione:** «Come vuoi che ti chiami?», «Cosa dovrebbe sapere Jayth di te?», «Come vuoi che risponda?»,
   «Lingua delle risposte», «Istruzioni aggiuntive per l'agente».
-  - **Voce:** «Voce per la lettura ad alta voce» (Automatica —naturale se è pronta—, naturale sul tuo computer,
-    Microsoft Azure con la tua chiave o quella di sistema), «Tipo di voce» (donna o uomo), «Velocità di lettura»,
-    **Prepara le voci naturali** (si scaricano una volta, circa 400 MB), **Prova la voce** con la sua lingua di prova
-    (dice quale voce suonerà), «Chiave di Azure Speech» e «Regione di Azure Speech» (solo con Azure), «Lingua della
-    dettatura» (di default quella dell'interfaccia, o rilevamento automatico) e «Precisione della dettatura» (Small, la
-    più precisa, di default). Jayth legge ogni risposta nella sua lingua: le voci naturali parlano spagnolo (Dora,
-    Álex), inglese (Heart, Michael), portoghese, francese e italiano senza internet; Azure, le 8 lingue; quella di
-    sistema, le lingue installate. Con le voci naturali installate: **Reinstalla le voci naturali** (prepara di nuovo il loro programma senza riscaricare il modello) e **Rimuovi le voci naturali** (libera circa 700 MB). Se la voce naturale non si avvia, legge la voce di sistema e viene mostrato il motivo.
+  - **Voce:** «Voce per la lettura ad alta voce»: Automatica (la migliore disponibile sul computer: il modello vocale
+    se è scaricato, altrimenti le voci naturali, altrimenti quella di sistema), Modello vocale (ZONOS3, VoxCPM2…),
+    Naturale (Kokoro), Microsoft Azure con la tua chiave, Server vocale via API (compatibile con OpenAI) o quella di
+    sistema; «Tipo di voce» (donna o uomo), «Velocità di lettura» e **Prova la voce** con la sua «Lingua della prova»
+    (dice quale voce suonerà e perché). Jayth legge ogni risposta nella sua lingua.
+    - **Modelli vocali** (llama.cpp, lo stesso motore dei modelli di testo): «Modello vocale» (ZONOS3 Mini, di Zyphra,
+      2 GB: donna e uomo nella maggior parte delle lingue —Ximena e Rodrigo in spagnolo, Leonor e Thiago in portoghese,
+      Ginevra e Lorenzo in italiano, Liesel e Wolfgang in tedesco, Gaspard in francese, diverse in inglese— e
+      clonazione; VoxCPM2, di OpenBMB, 3,6 GB: progetta anche voci da una descrizione), **Scarica il modello vocale**,
+      **Installa il motore** se manca, **Rimuovi il modello vocale** e «Voce in <lingua>» (per la lingua della prova:
+      una del modello o una delle Mie voci; Automatica sceglie in base al tipo di voce). Tutto funziona senza internet;
+      senza scheda grafica ZONOS3 è un po' più lento del tempo reale.
+    - **Le mie voci**: **Crea la mia voce…** (registrarla leggendo un testo di 20-30 s, o scegliere un file audio; con
+      nome, lingua, tipo e la conferma che è la tua voce o che hai il permesso), **Progetta una voce…** (con VoxCPM2,
+      descrivendola, ad es. «A young woman, warm and calm») e **Rimuovi questa voce**. Si salvano nella cartella dei
+      dati (voces/) e si usano con i modelli che clonano o con un server via API che lo supporti.
+    - **Server vocale via API**: «Indirizzo del server vocale» (ad es. http://192.168.1.20:8080/v1: OpenAI, o un
+      llama-server con un modello vocale su un altro computer della rete, che clona anche le Mie voci), «Chiave del
+      server vocale», «Modello sul server» e «Voce sul server».
+    - **Voci naturali** (Kokoro): **Prepara le voci naturali** (circa 400 MB; spagnolo, inglese, portoghese, francese e
+      italiano), **Reinstalla le voci naturali** e **Rimuovi le voci naturali**. Azure: «Chiave di Azure Speech» e
+      «Regione di Azure Speech». Se la voce scelta non si avvia, legge la voce di sistema e viene mostrato il motivo.
+    - **Dettatura**: «Lingua della dettatura» (di default quella dell'interfaccia, o rilevamento automatico) e
+      «Precisione della dettatura» (Small, la più precisa, di default).
+    - **Anche l'agente crea audio**: se glielo chiedi, converte un testo in un file audio con una voce (narrazioni,
+      voci fuori campo, voci per video), ti dice quali voci ci sono e crea voci nuove (progettate o clonate da un audio;
+      confermi tu ogni clonazione).
   - **Memoria:** «Usa la memoria (ricorda cose tra una conversazione e l'altra)», l'elenco dei ricordi (aggiungere,
     modificare o eliminare) e **Cancella tutta la memoria**.
 - **Modelli:** il modello attivo, **Gestisci modelli…**, **Aggiungi modello…**, **Configurazione guidata…** e «Cartella

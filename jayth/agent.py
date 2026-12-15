@@ -107,6 +107,11 @@ GROUPS = {   # grupo: (para qué sirve, herramientas, cómo usarlas: se le da al
     "procesos": ("Python para datos y gráficos, procesos en segundo plano y esperas", ["run_python", "command_output", "list_commands", "stop_command", "wait"],
                  "- Datos (CSV, Excel), cálculos y gráficos: run_python con pandas y matplotlib; los gráficos se muestran solos al usuario. Procesos lanzados con background=true: command_output y stop_command."),
     "imagenes": ("crear imágenes nuevas en este equipo", ["generate_image"], ""),
+    "audio": ("crear audios con voz natural (narraciones, locuciones) y voces nuevas, en este equipo",
+              ["list_voices", "generate_speech", "create_voice"],
+              "- Audios con voz: list_voices dice qué voces hay (del modelo de voz y Mis voces del usuario); generate_speech "
+              "convierte un texto en un archivo de audio con una de ellas; create_voice crea una voz nueva desde una "
+              "descripción o clonando un audio (solo con permiso de la persona; el usuario lo confirma)."),
     "conocimiento": ("buscar por significado en las carpetas de conocimiento del usuario (sus notas, documentos y proyectos)",
                      ["search_knowledge"],
                      "- search_knowledge busca por significado en las carpetas de conocimiento del usuario y devuelve los fragmentos más parecidos con su archivo y línea; después lee con read_file o read_document lo que necesites. Cita de qué archivo sale cada dato."),

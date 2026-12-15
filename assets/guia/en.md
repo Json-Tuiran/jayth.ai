@@ -352,13 +352,33 @@ names):
     approval”, “Quick window shortcut”.
 - **Personalization:** “What should it call you?”, “What should Jayth know about you?”, “How do you want it to
   respond?”, “Response language”, “Additional instructions for the agent”.
-  - **Voice:** “Voice for reading aloud” (Automatic —natural if prepared—, natural on your computer, Microsoft Azure
-    with your key, or the system voice), “Voice type” (female or male), “Reading speed”, **Prepare the natural voices**
-    (downloaded once, about 400 MB), **Test the voice** with its test language (it says which voice will sound), “Azure
-    Speech key” and “Azure Speech region” (only with Azure), “Dictation language” (the interface language by default, or
-    auto-detect) and “Dictation accuracy” (Small, the most accurate, by default). Jayth reads each answer in its
-    language: the natural voices speak Spanish (Dora, Álex), English (Heart, Michael), Portuguese, French and Italian
-    offline; Azure, all 8 languages; the system voice, whichever languages are installed. With the natural voices installed: **Reinstall the natural voices** (prepares their program again without downloading the model again) and **Remove the natural voices** (frees about 700 MB). If the natural voice does not start, the system voice reads and the reason is shown.
+  - **Voice:** “Voice for reading aloud”: Automatic (the best one on the computer: the voice model if it's downloaded,
+    otherwise the natural voices, otherwise the system voice), Voice model (ZONOS3, VoxCPM2…), Natural (Kokoro),
+    Microsoft Azure with your key, Voice server via API (OpenAI-compatible) or the system voice; “Voice type” (female or
+    male), “Reading speed” and **Test the voice** with its “Test language” (it says which voice will sound and why).
+    Jayth reads each answer in its language.
+    - **Voice models** (llama.cpp, the same engine as the text models): “Voice model” (ZONOS3 Mini, by Zyphra, 2 GB:
+      female and male in most languages —Ximena and Rodrigo in Spanish, Leonor and Thiago in Portuguese, Ginevra and
+      Lorenzo in Italian, Liesel and Wolfgang in German, Gaspard in French, several in English— and cloning; VoxCPM2, by
+      OpenBMB, 3.6 GB: also designs voices from a description), **Download the voice model**, **Install the engine** if
+      it's missing, **Remove the voice model** and “Voice in <language>” (for the test language: one of the model's
+      voices or one of My voices; Automatic picks by voice type). Everything works offline; without a graphics card
+      ZONOS3 runs a bit slower than real time.
+    - **My voices**: **Create my voice…** (record it by reading a 20–30 s text, or choose an audio file; with a name,
+      language, type and confirmation that it's your voice or you have permission), **Design a voice…** (with VoxCPM2, by
+      describing it, e.g. “A young woman, warm and calm”) and **Remove this voice**. They're saved in the data folder
+      (voces/) and used with the models that clone or with an API server that supports it.
+    - **Voice server via API**: “Voice server address” (e.g. http://192.168.1.20:8080/v1: OpenAI, or a llama-server with a
+      voice model on another computer on the network, which can also clone My voices), “Voice server key”, “Model on the
+      server” and “Voice on the server”.
+    - **Natural voices** (Kokoro): **Prepare the natural voices** (about 400 MB; Spanish, English, Portuguese, French and
+      Italian), **Reinstall the natural voices** and **Remove the natural voices**. Azure: “Azure Speech key” and “Azure
+      Speech region”. If the chosen voice doesn't start, the system voice reads and the reason is shown.
+    - **Dictation**: “Dictation language” (the interface language by default, or auto-detect) and “Dictation accuracy”
+      (Small, the most accurate, by default).
+    - **The agent also creates audio**: if you ask, it turns a text into an audio file with a voice (narrations,
+      voice-overs, voices for videos), tells you which voices are available and creates new voices (designed or cloned
+      from an audio file; you confirm each cloning).
   - **Memory:** “Use memory (remember things across conversations)”, the list of memories (add, edit or delete) and
     **Clear all memory**.
 - **Models:** the active model, **Manage models…**, **Add model…**, **Setup wizard…** and “Folder where models are

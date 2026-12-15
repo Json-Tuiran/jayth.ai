@@ -255,18 +255,231 @@ class Recorder:
 
 
 # ---------------------------------------------------------------- lectura (texto a voz)
+# Lo que se ve en el chat no es lo que hay que decir: una respuesta trae Markdown, código, rutas, comandos, tablas,
+# enlaces, emojis, comillas y abreviaturas. speakable() lo convierte en prosa (estructura, igual en todos los idiomas)
+# y spoken() lo ajusta al idioma de la voz (abreviaturas, símbolos, unidades y cómo se pronuncian algunas palabras).
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U00002B00-\U00002BFF️‍⃣]")
+_PATH = re.compile(r"(?<![\w/\\])(?!\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b)(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{1,2}[\\/]|/(?=[\w.-]+/))[^\s`\"'«»“”<>|,;)]+"
+                   r"|(?<![\w/\\])(?!\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b)(?:[\w.-]+[\\/]){2,}[\w.-]+")
+_URL = re.compile(r"\b(?:https?://|www\.)([^\s/)>\]]+)[^\s)>\]]*")
+_CODE_LANGS_SHELL = {"bash", "sh", "shell", "zsh", "powershell", "ps1", "pwsh", "cmd", "bat", "console", "terminal"}
+_ENDS = ".!?…:;,"
+
+
+def _base(path):
+    """De una ruta, lo que se dice: el nombre del archivo o de la carpeta."""
+    p = path.rstrip("\\/")
+    return re.split(r"[\\/]", p)[-1] or p
+
+
+def _inline_code(code):
+    """Lo que se dice de un `código en línea`: un nombre se lee (sin guiones bajos); de un comando, el programa y su
+    orden («npm install», no sus opciones ni rutas); una ruta, el nombre del archivo; algo ilegible, nada."""
+    c = code.strip()
+    if not c:
+        return ""
+    if _PATH.fullmatch(c) or (re.search(r"[\\/]", c) and " " not in c):
+        return _base(c)
+    if " " in c:
+        words = []
+        for w in c.split():                              # el programa y sus órdenes; las opciones y rutas, no
+            if w.startswith("-") or re.search(r"[\\/:=]", w):
+                continue
+            if not re.fullmatch(r"[A-Za-z][\w.+-]*", w) or len(words) == 3:
+                break
+            words.append(w)
+        first = c.split()[0]
+        return " ".join(words) or (_base(first) if re.search(r"[\\/]", first) else "")
+    if len(c) <= 48 and re.fullmatch(r"[\w.+#@-]+", c):
+        return re.sub(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])", " ", c)
+    return ""
+
+
+def _table(rows):
+    """Una tabla Markdown leída por filas: «celda, celda, celda.»; las muy largas, las primeras y cuántas faltan."""
+    cells = [[c.strip() for c in r.strip().strip("|").split("|")] for r in rows]
+    cells = [r for r in cells if not all(re.fullmatch(r":?-{2,}:?", c or "-") for c in r)]
+    out = [", ".join(c for c in r if c) + "." for r in cells[:7] if any(r)]
+    if len(cells) > 7:
+        out.append(tr("Y %d filas más.") % (len(cells) - 7))
+    return "\n".join(out)
+
+
 def speakable(md):
-    """Texto de una respuesta sin marcas de formato, código ni enlaces, para leerlo en voz alta."""
-    t = re.sub(r"```.*?```", " (%s) " % tr("bloque de código"), md or "", flags=re.S)
-    t = re.sub(r"`([^`]*)`", r"\1", t)
-    t = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", t)
-    t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)
-    t = re.sub(r"https?://\S+", " %s " % tr("enlace"), t)
-    t = re.sub(r"^\s*\|?[\s:|-]{3,}\|?\s*$", " ", t, flags=re.M)        # separadores de tablas
-    t = t.replace("|", ", ")
-    t = re.sub(r"^\s{0,3}(#{1,6}|[-*+]|\d+[.)])\s+", "", t, flags=re.M)
-    t = re.sub(r"[*_~>#]+", "", t)
-    return re.sub(r"[ \t]+", " ", re.sub(r"\n{2,}", ". ", t)).replace("\n", " ").strip()
+    """Texto de una respuesta convertido en prosa para leerla en voz alta: sin formato, sin código (se dice que lo hay),
+    sin rutas ni enlaces largos, con las tablas por filas y cada título o punto de una lista como su propia frase.
+    Los párrafos quedan separados por una línea en blanco (ahí la lectura hace una pausa algo mayor)."""
+    t = (md or "").replace("\r\n", "\n").replace("\r", "\n")
+    blocks = []
+
+    def code_block(m):
+        blocks.append(1)
+        return "\n\n\x00%s\x00\n\n" % tr("bloque de código")
+    t = re.sub(r"^[ \t]*(```|~~~)[^\n]*\n.*?(?:^[ \t]*\1[ \t]*$|\Z)", code_block, t, flags=re.S | re.M)
+    t = re.sub(r"<think>.*?</think>", " ", t, flags=re.S)
+    lines, out, tab = t.split("\n"), [], []
+    for ln in lines + [""]:
+        if re.match(r"^\s*\|.*\|\s*$", ln):
+            tab.append(ln)
+            continue
+        if tab:
+            out += ["", _table(tab), ""]
+            tab = []
+        out.append(ln)
+    t = "\n".join(out)
+    t = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", t)                                  # imágenes
+    t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)                               # enlaces: su texto
+    t = re.sub(r"`([^`\n]+)`", lambda m: _inline_code(m.group(1)), t)
+    t = _URL.sub(lambda m: re.sub(r"^www\.", "", m.group(1)), t)                 # direcciones: solo el sitio
+    t = _PATH.sub(lambda m: _base(m.group(0)), t)
+    t = _EMOJI.sub("", t)
+    t = re.sub(r"<[^>\n]{1,40}>", " ", t)                                        # etiquetas HTML sueltas
+    t = re.sub(r"\s*(?:→|⟶|=>|->|⇒|➜|➔|›|»(?=\s*\w))\s*", ", ", t)
+    t = re.sub(r"\s+[—–]\s+", ", ", t)
+    t = re.sub(r"[«»“”„\"「」『』]", "", t)
+    t = re.sub(r"(?<![\w])'|'(?![\w])", "", t)                                    # comillas simples, no apóstrofos
+    paras, cur = [], []
+    for ln in t.split("\n"):
+        s = ln.strip()
+        if not s or re.fullmatch(r"[-*_=]{3,}", s):
+            if cur:
+                paras.append(" ".join(cur))
+                cur = []
+            continue
+        head = re.match(r"^#{1,6}\s+", s)
+        item = re.match(r"^(?:[-*+•]|\d{1,3}[.)])\s+", s)
+        s = re.sub(r"^(?:#{1,6}|>+|[-*+•]|\d{1,3}[.)])\s+", "", s)
+        s = re.sub(r"(?<!\w)[*_~]{1,3}(?=\S)|(?<=\S)[*_~]{1,3}(?!\w)", "", s)      # negritas y cursivas
+        s = re.sub(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])", " ", s)
+        s = re.sub(r"[ \t]+", " ", s).strip()
+        if not s:
+            continue
+        if head or item or len(cur) == 0 and s[-1] not in _ENDS:
+            if s[-1] not in _ENDS:
+                s += "."                                                         # cada título o punto, una frase
+        if head:                                                                 # un título abre su propio párrafo
+            if cur:
+                paras.append(" ".join(cur))
+            paras.append(s)
+            cur = []
+            continue
+        if cur and cur[-1][-1] not in _ENDS and (item or s[:1].isupper()):
+            cur[-1] += "."
+        cur.append(s)
+    if cur:
+        paras.append(" ".join(cur))
+    res, last_code = [], False
+    for p in paras:                                                              # varios bloques seguidos: se dice una vez
+        code = p.startswith("\x00")
+        if code and last_code:
+            continue
+        res.append("(%s)" % p.strip("\x00.") if code else p)
+        last_code = code
+    return "\n\n".join(res).strip()
+
+
+# abreviaturas, símbolos y unidades por idioma (lo que el motor de voz leería mal o letra a letra)
+_ABBR = {
+    "es": {"p. ej.": "por ejemplo", "p.ej.": "por ejemplo", "etc.": "etcétera", "aprox.": "aproximadamente", "Sr.": "señor",
+           "Sra.": "señora", "Dr.": "doctor", "Dra.": "doctora", "núm.": "número", "pág.": "página", "tel.": "teléfono",
+           "máx.": "máximo", "mín.": "mínimo", "vs.": "contra", "EE. UU.": "Estados Unidos", "Ud.": "usted", "Uds.": "ustedes"},
+    "en": {"e.g.": "for example", "i.e.": "that is", "etc.": "et cetera", "vs.": "versus", "approx.": "approximately",
+           "Mr.": "Mister", "Mrs.": "Missus", "Dr.": "Doctor", "No.": "number", "min.": "minimum", "max.": "maximum"},
+    "pt": {"p. ex.": "por exemplo", "etc.": "etcétera", "aprox.": "aproximadamente", "Sr.": "senhor", "Sra.": "senhora",
+           "nº": "número", "pág.": "página"},
+    "fr": {"p. ex.": "par exemple", "etc.": "et cetera", "env.": "environ", "M.": "Monsieur", "Mme": "Madame", "n°": "numéro"},
+    "de": {"z. B.": "zum Beispiel", "z.B.": "zum Beispiel", "usw.": "und so weiter", "bzw.": "beziehungsweise", "ca.": "circa",
+           "d. h.": "das heißt", "Nr.": "Nummer"},
+    "it": {"ad es.": "ad esempio", "es.": "esempio", "ecc.": "eccetera", "ca.": "circa", "Sig.": "signor", "n.": "numero"},
+}
+_WORDSYM = {  # %, &, +, °, ×, ~ (antes de un número), # (antes de un número)
+    "es": ("por ciento", "y", "más", "grados", "por", "unos", "número"),
+    "en": ("percent", "and", "plus", "degrees", "times", "about", "number"),
+    "pt": ("por cento", "e", "mais", "graus", "vezes", "cerca de", "número"),
+    "fr": ("pour cent", "et", "plus", "degrés", "fois", "environ", "numéro"),
+    "de": ("Prozent", "und", "plus", "Grad", "mal", "etwa", "Nummer"),
+    "it": ("per cento", "e", "più", "gradi", "per", "circa", "numero"),
+}
+_UNITS = {
+    "es": {"TB": "teras", "GB": "gigas", "MB": "megas", "KB": "kilobytes", "kB": "kilobytes", "GHz": "gigahercios",
+           "MHz": "megahercios", "ms": "milisegundos", "km/h": "kilómetros por hora", "km": "kilómetros", "kg": "kilos",
+           "min": "minutos", "h": "horas", "s": "segundos", "W": "vatios", "fps": "fotogramas por segundo"},
+    "en": {"TB": "terabytes", "GB": "gigabytes", "MB": "megabytes", "KB": "kilobytes", "kB": "kilobytes", "GHz": "gigahertz",
+           "MHz": "megahertz", "ms": "milliseconds", "km/h": "kilometers per hour", "km": "kilometers", "kg": "kilograms",
+           "min": "minutes", "h": "hours", "s": "seconds", "W": "watts", "fps": "frames per second"},
+    "pt": {"TB": "terabytes", "GB": "gigabytes", "MB": "megabytes", "KB": "kilobytes", "GHz": "gigahertz", "ms": "milissegundos",
+           "km": "quilômetros", "kg": "quilos", "min": "minutos", "h": "horas", "s": "segundos"},
+    "fr": {"To": "téraoctets", "Go": "gigaoctets", "Mo": "mégaoctets", "Ko": "kilooctets", "TB": "téraoctets", "GB": "gigaoctets",
+           "MB": "mégaoctets", "GHz": "gigahertz", "ms": "millisecondes", "km": "kilomètres", "kg": "kilos", "min": "minutes",
+           "h": "heures", "s": "secondes"},
+    "de": {"TB": "Terabyte", "GB": "Gigabyte", "MB": "Megabyte", "KB": "Kilobyte", "GHz": "Gigahertz", "ms": "Millisekunden",
+           "km": "Kilometer", "kg": "Kilo", "min": "Minuten", "h": "Stunden", "s": "Sekunden"},
+    "it": {"TB": "terabyte", "GB": "gigabyte", "MB": "megabyte", "KB": "kilobyte", "GHz": "gigahertz", "ms": "millisecondi",
+           "km": "chilometri", "kg": "chili", "min": "minuti", "h": "ore", "s": "secondi"},
+}
+# cómo suenan en español nombres y siglas que una voz española leería letra a letra o a la española
+_SAY_ES = {"Jayth": "Yait", "GitHub": "Guit jab", "YouTube": "Yutub", "WhatsApp": "Guasap", "Google": "Gúgol",
+           "Microsoft": "Máicrosoft", "Windows": "Uíndous", "Python": "Páiton", "JSON": "yéison", "PDF": "pe de efe",
+           "USB": "u ese be", "CPU": "ce pe u", "GPU": "ge pe u", "API": "a pe i", "URL": "u erre ele", "PC": "pe ce",
+           "IA": "i a", "llama.cpp": "llama ce pe pe", "Hugging Face": "Jáguin Feis", "software": "sóftuer",
+           "hardware": "járduer", "online": "onláin", "email": "imeil", "e-mail": "imeil", "Chrome": "Crom",
+           "iPhone": "áifon", "Wi-Fi": "uaifai", "macOS": "mac o ese", "OpenAI": "Open ei ai", "Claude": "Clod",
+           "Gemini": "Yéminai", "Word": "Güord", "PowerPoint": "Páuer point", "Outlook": "Áutluk", "Gmail": "Ge meil",
+           "Facebook": "Féisbuk", "Azure": "Ázur", "Qwen": "Chuen", "VoxCPM2": "Vox ce pe eme dos", "ZONOS3": "Zonos tres",
+           "Kokoro": "Kokoro", "SSD": "ese ese de", "RAM": "ram", "HTML": "hache te eme ele", "CSS": "ce ese ese",
+           "SQL": "ese cu ele", "FAQ": "preguntas frecuentes", "OK": "okey", "ok": "okey", "Ok": "okey"}
+_MONTHS = {"es": ("enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre", "{d} de {m} de {y}"),
+           "pt": ("janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro", "{d} de {m} de {y}"),
+           "fr": ("janvier février mars avril mai juin juillet août septembre octobre novembre décembre", "{d} {m} {y}"),
+           "it": ("gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre", "{d} {m} {y}"),
+           "de": ("Januar Februar März April Mai Juni Juli August September Oktober November Dezember", "{d}. {m} {y}"),
+           "en": ("January February March April May June July August September October November December", "{m} {d}, {y}")}
+
+
+def _date(m, lang):
+    """15/12/2026 o 2026-12-15 → «15 de diciembre de 2026» (en inglés 12/15/2026 → «December 15, 2026»)."""
+    names, fmt = _MONTHS[lang]
+    g = m.groups()
+    if g[3]:                                                                     # 2026-12-15
+        y, mo, d = int(g[3]), int(g[4]), int(g[5])
+    elif lang == "en":
+        mo, d, y = int(g[0]), int(g[1]), int(g[2])
+    else:
+        d, mo, y = int(g[0]), int(g[1]), int(g[2])
+    if not (1 <= mo <= 12 and 1 <= d <= 31):
+        return m.group(0)
+    return fmt.format(d=d, m=names.split()[mo - 1], y=y if y > 99 else 2000 + y)
+
+
+_SAY = {"es": _SAY_ES, "en": {"Jayth": "Jayth", "llama.cpp": "llama C P P", "GUI": "G U I"}}
+
+
+def spoken(txt, lang):
+    """El texto ya en prosa (speakable) ajustado al idioma de la voz: abreviaturas, símbolos, unidades y la
+    pronunciación de algunos nombres y siglas."""
+    t = txt or ""
+    for a, b in sorted(_ABBR.get(lang, {}).items(), key=lambda kv: -len(kv[0])):
+        t = re.sub(r"(?<!\w)%s(?!\w)" % re.escape(a), b, t)
+    w = _WORDSYM.get(lang)
+    if w:
+        t = re.sub(r"(?<=\d)\s?%", " " + w[0], t)
+        t = re.sub(r"\s&\s", " %s " % w[1], t)
+        t = re.sub(r"\b([A-Za-z])\+\+", r"\1 %s %s" % (w[2], w[2]), t)
+        t = re.sub(r"(?<=\d)\s?°\s?C\b", " " + w[3], t)
+        t = re.sub(r"(?<=\d)\s?[×x]\s?(?=\d)", " %s " % w[4], t)
+        t = re.sub(r"[~≈]\s?(?=\d)", w[5] + " ", t)
+        t = re.sub(r"(?<!\w)#\s?(?=\d)", w[6] + " ", t)
+    units = _UNITS.get(lang)
+    if units:
+        alt = "|".join(re.escape(u) for u in sorted(units, key=len, reverse=True))
+        t = re.sub(r"(?<=\d)\s?(%s)(?![\w/])" % alt, lambda m: " " + units[m.group(1)], t)
+    for a, b in sorted(_SAY.get(lang, {}).items(), key=lambda kv: -len(kv[0])):
+        t = re.sub(r"(?<![\w.])%s(?![\w])" % re.escape(a), b, t)
+    if lang in _MONTHS:
+        t = re.sub(r"\b(?:(\d{1,2})/(\d{1,2})/(\d{2,4})|(\d{4})-(\d{2})-(\d{2}))\b", lambda m: _date(m, lang), t)
+    t = re.sub(r"(?<=\w)/(?=\w)", " ", t)                                        # y/o, sí/no
+    t = re.sub(r"[ \t]+", " ", t)
+    return re.sub(r" ([,.;:!?])", r"\1", t).strip()
 
 
 # ---------------------------------------------------------------- idioma del texto
@@ -335,6 +548,83 @@ def chunks(txt, first=160, rest=420):
     return out
 
 
+def speech_parts(txt, first=160, rest=420):
+    """Trozos para leer de corrido y la pausa (ms) que va tras cada uno. Cada trozo son frases completas; un párrafo
+    largo no se mezcla con el siguiente (tras él, una pausa algo mayor) y los cortos (puntos de una lista) se juntan
+    para no cortar la lectura a cada línea. El primero es corto: empieza a sonar enseguida."""
+    out, cur = [], ""
+    paras = [p.strip() for p in re.split(r"\n\s*\n", txt or "") if p.strip()]
+    for pi, para in enumerate(paras):
+        sents = [x.strip() for x in re.split(r"(?<=[.!?…])\s+(?=[^\sa-zà-ÿ])", para) if x.strip()]
+        for x in sents:
+            limit = first if not out else rest
+            while len(x) > rest:                          # una frase larguísima: se corta por comas o espacios
+                cut = max(x.rfind(", ", 0, rest), x.rfind("; ", 0, rest), x.rfind(": ", 0, rest))
+                cut = cut + 1 if cut > 60 else max(x.rfind(" ", 0, rest), 40)
+                if cur:
+                    out.append((cur, PAUSE_SENT))
+                    cur = ""
+                out.append((x[:cut].strip(), PAUSE_SENT))
+                x = x[cut:].strip(" ,")
+            if cur and len(cur) + len(x) + 1 > limit:
+                out.append((cur, PAUSE_SENT))
+                cur = x
+            else:
+                cur = (cur + " " + x).strip()
+        last = pi == len(paras) - 1
+        if cur and (last or len(cur) >= (first if not out else rest) // 2):
+            out.append((cur, 0 if last else PAUSE_PARA))
+            cur = ""
+    if cur:
+        out.append((cur, 0))
+    return out
+
+
+PAUSE_SENT, PAUSE_PARA = 180, 420                         # ms de silencio entre trozos (más el natural de la voz)
+
+
+def _tidy_wav(path, pause_ms=0, keep_ms=60):
+    """Quita el silencio sobrante al principio y al final de un trozo (cada motor deja el suyo) y añade la pausa
+    medida: así la lectura tiene siempre el mismo ritmo. Solo WAV de 16 bits; con otro formato no lo toca."""
+    import wave, array, sys
+    try:
+        with wave.open(path, "rb") as w:
+            p = w.getparams()
+            if p.sampwidth != 2 or p.nframes == 0:
+                return
+            data = array.array("h", w.readframes(p.nframes))
+    except Exception:
+        return
+    if sys.byteorder == "big":
+        data.byteswap()
+    ch = max(1, p.nchannels)
+    n = len(data) // ch
+    peak = max((abs(v) for v in data[::11]), default=0)
+    thr = max(300, int(peak * 0.03))
+    a = 0
+    while a < n and all(abs(data[a * ch + c]) <= thr for c in range(ch)):
+        a += 1
+    b = n - 1
+    while b > a and all(abs(data[b * ch + c]) <= thr for c in range(ch)):
+        b -= 1
+    if a >= b:
+        return
+    keep = int(p.framerate * keep_ms / 1000)
+    a, b = max(0, a - keep), min(n, b + 1 + keep)
+    new = data[a * ch:b * ch]
+    new.extend(array.array("h", bytes(2 * ch * int(p.framerate * pause_ms / 1000))))
+    if sys.byteorder == "big":
+        new.byteswap()
+    try:
+        with wave.open(path, "wb") as w:
+            w.setnchannels(p.nchannels)
+            w.setsampwidth(2)
+            w.setframerate(p.framerate)
+            w.writeframes(new.tobytes())
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------- voces naturales
 # Kokoro-82M (Apache 2.0): voces neuronales que funcionan en este equipo, sin internet; se descargan una vez (~400 MB)
 # en un Python aislado, como el dictado. Azure Speech (Microsoft): las mismas voces de Edge, por su servicio oficial con
@@ -352,7 +642,7 @@ AZURE_V = {"es": ("es-MX", ("es-MX-DaliaNeural", "Dalia"), ("es-MX-JorgeNeural",
            "it": ("it-IT", ("it-IT-ElsaNeural", "Elsa"), ("it-IT-DiegoNeural", "Diego")),
            "ja": ("ja-JP", ("ja-JP-NanamiNeural", "Nanami"), ("ja-JP-KeitaNeural", "Keita")),
            "zh": ("zh-CN", ("zh-CN-XiaoxiaoNeural", "Xiaoxiao"), ("zh-CN-YunxiNeural", "Yunxi"))}
-ENGINES = ("auto", "kokoro", "azure", "system")
+ENGINES = ("auto", "llama", "kokoro", "azure", "api", "system")
 # frase de «Probar la voz» en cada idioma (en ese idioma, no en el de la interfaz)
 SAMPLES = {"es": "Hola, soy Jayth. Así sonará cuando te lea las respuestas.",
            "en": "Hi, I'm Jayth. This is how I'll sound when I read your answers.",
@@ -384,14 +674,68 @@ def prior_lang(cfg=None):
     return rl if rl in TTS_LANGS else (i18n.LANG if i18n.LANG in TTS_LANGS else "en")
 
 
+def voice_for(cfg, lang, gender):
+    """La voz elegida para ese idioma (Ajustes guarda una por idioma en tts_voices): una propia («mia:<id>») o una
+    predefinida del modelo de voz; si no hay elección, la predefinida del tipo pedido (o cualquiera del idioma).
+    Devuelve {voice, ref, name} o None si el modelo no tiene voz en ese idioma y no hay voces propias."""
+    from . import voces as VS
+    mid = cfg.get("tts_llama_model") or "zonos3"
+    sel = str((cfg.get("tts_voices") or {}).get(lang) or "")
+    if sel.startswith("mia:"):
+        v = VS.user_voice(sel[4:])
+        if v is not None and VS.VOICE_MODELS.get(mid, {}).get("clone"):
+            return {"voice": "", "ref": v["path"], "name": v["name"]}
+    pre = VS.model_voices(mid, lang)
+    pick = next((v for v in pre if v["id"] == sel), None) or next((v for v in pre if v["gender"] == gender), None) or \
+        (pre[0] if pre else None)
+    if pick is not None:
+        return {"voice": pick["id"], "ref": "", "name": pick["name"]}
+    mine = VS.user_voices() if VS.VOICE_MODELS.get(mid, {}).get("clone") else []
+    mine = [v for v in mine if not v.get("lang") or v.get("lang") == lang] or mine    # mejor una del mismo idioma
+    if mine:                                           # sin voz del modelo en ese idioma: una propia, si la hay
+        return {"voice": "", "ref": mine[0]["path"], "name": mine[0]["name"]}
+    return None
+
+
 def plan(cfg, lang):
-    """Qué voz sonará para un texto en `lang`: {kind: kokoro|azure|system, voice, name, code, lang, note}. Si la voz
-    elegida no puede (sin preparar, sin clave o sin ese idioma), la del sistema, y `note` explica por qué."""
+    """Qué voz sonará para un texto en `lang`: {kind: llama|kokoro|azure|api|system, voice, ref, name, code, lang, note}.
+    Si la voz elegida no puede (sin descargar, sin clave o sin ese idioma), la del sistema, y `note` explica por qué."""
+    from . import voces as VS
     eng, g = choice(cfg)
     k = 1 if g == "f" else 2
     note = ""
-    if eng == "auto":
-        eng = "kokoro" if lang in KOKORO_V and kokoro_ready() else "system"
+    mid = cfg.get("tts_llama_model") or "zonos3"
+    if eng == "auto":                                  # la mejor que haya en este equipo para leer de corrido
+        llama_ok = bool(VS.model_ready(mid, cfg) and VS.engine_exe(cfg) and voice_for(cfg, lang, g))
+        kokoro_ok = lang in KOKORO_V and kokoro_ready()
+        chosen = bool((cfg.get("tts_voices") or {}).get(lang))  # una voz elegida para este idioma: se respeta
+        slow = (cfg.get("backend") or "cpu") == "cpu"   # sin gráfica, el modelo de voz va más lento que la lectura
+        if llama_ok and (chosen or not (slow and kokoro_ok)):
+            eng = "llama"
+        else:
+            eng = "kokoro" if kokoro_ok else ("llama" if llama_ok else "system")
+    if eng == "llama":
+        if not VS.model_ready(mid, cfg):
+            eng, note = "system", tr("El modelo de voz aún no está descargado: se usa la voz del sistema. Descárgalo en "
+                                     "Ajustes › Personalización › Voz.")
+        elif not VS.engine_exe(cfg):
+            eng, note = "system", tr("Jayth aún no tiene su motor (llama.cpp): se usa la voz del sistema.")
+        else:
+            v = voice_for(cfg, lang, g)
+            if v is None:
+                eng, note = "system", tr("Este modelo de voz no tiene una voz en %s: crea la tuya en Mis voces o elige otra "
+                                         "voz. Mientras tanto, la del sistema.") % lang_name(lang)
+            else:
+                return dict(v, kind="llama", code=lang, lang=lang, gender=g, note=note, model=mid)
+    if eng == "api":
+        if not (cfg.get("tts_api_url") or "").strip():
+            eng, note = "system", tr("Falta la dirección del servidor de voz: se usa la del sistema.")
+        else:
+            sel = str((cfg.get("tts_voices") or {}).get(lang) or "")
+            v = VS.user_voice(sel[4:]) if sel.startswith("mia:") else None
+            return {"kind": "api", "voice": cfg.get("tts_api_voice") or "", "ref": v["path"] if v else "",
+                    "name": v["name"] if v else (cfg.get("tts_api_voice") or ""), "code": lang, "lang": lang, "gender": g,
+                    "note": note}
     if eng == "kokoro" and not kokoro_ready():
         eng, note = "system", tr("Las voces naturales aún no están preparadas: se usa la del sistema. Prepáralas en "
                                  "Ajustes › Personalización › Voz.")
@@ -409,7 +753,13 @@ def plan(cfg, lang):
 
 def describe(p):
     """«Dora · natural, en tu equipo · Español» para mostrar qué voz suena."""
-    where = {"kokoro": tr("natural, en tu equipo"), "azure": "Microsoft Azure", "system": tr("del sistema")}[p["kind"]]
+    if p["kind"] == "llama":
+        from . import voces as VS
+        model = VS.VOICE_MODELS.get(p.get("model") or "zonos3", {}).get("name", "").split(" (")[0]
+        where = (tr("tu voz") + " · " if p.get("ref") else "") + tr("%s, en tu equipo") % model
+    else:
+        where = {"kokoro": tr("natural, en tu equipo"), "azure": "Microsoft Azure", "api": tr("servidor de voz"),
+                 "system": tr("del sistema")}[p["kind"]]
     return " · ".join(x for x in (p.get("name") or "", where, lang_name(p["lang"])) if x)
 
 
@@ -608,6 +958,14 @@ def azure_synth(text, voice, code, rate, key, region, out):
     return out
 
 
+def api_url(url):
+    """Dirección de la API de voz compatible con OpenAI: «http://pc:8080/v1» → «http://pc:8080/v1/audio/speech»."""
+    u = (url or "").strip().rstrip("/")
+    if u.endswith("/audio/speech"):
+        return u
+    return u + ("/audio/speech" if u.endswith("/v1") else "/v1/audio/speech")
+
+
 class NeuralSpeaker:
     """Lee con una voz natural (Kokoro o Azure): prepara el texto por frases en segundo plano y las reproduce seguidas
     con Qt Multimedia mientras prepara la siguiente."""
@@ -625,7 +983,7 @@ class NeuralSpeaker:
             self.player = QMediaPlayer()
             self.audio = QAudioOutput()
             self.player.setAudioOutput(self.audio)
-            self.timer = QTimer(interval=120)
+            self.timer = QTimer(interval=40)
             self.timer.timeout.connect(self._tick)
 
     def speaking(self):
@@ -642,8 +1000,6 @@ class NeuralSpeaker:
         self.gen += 1
         gen, kind, voice, code = self.gen, p["kind"], p["voice"], p["code"]
         original = txt
-        if p["lang"] == "es":                              # en español el nombre se dice «Yait» (como en los vídeos)
-            txt = re.sub(r"\bJayth\b", "Yait", txt)
         tmp = os.path.join(TTS_HOME, "cache", "lectura")
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp, exist_ok=True)
@@ -653,14 +1009,24 @@ class NeuralSpeaker:
         def work():
             done = 0
             try:
-                for i, part in enumerate(chunks(txt)):
+                for i, (part, pause) in enumerate(speech_parts(txt, 110 if kind == "llama" else 160)):
                     if gen != self.gen:
                         return
-                    out = os.path.join(tmp, "%03d.%s" % (i, "wav" if kind == "kokoro" else "mp3"))
+                    out = os.path.join(tmp, "%03d.%s" % (i, "mp3" if kind == "azure" else "wav"))
+                    speed = max(0.5, min(1.6, 1.0 + rate * 0.5))
                     if kind == "kokoro":
-                        KOKORO.synth(part, voice, code, max(0.5, min(1.6, 1.0 + rate * 0.5)), out)
+                        KOKORO.synth(part, voice, code, speed, out)
+                    elif kind == "llama":
+                        from . import voces as VS
+                        VS.LLAMA.synth(part, code, out, voice=voice, ref=p.get("ref", ""), speed=speed, mid=p.get("model") or "zonos3", cfg=cfg)
+                    elif kind == "api":
+                        from . import voces as VS
+                        VS.tts_request(api_url(cfg.get("tts_api_url")), part, code, out, voice=voice, ref=p.get("ref", ""),
+                                       speed=speed, key=cfg.get("tts_api_key") or "", model=cfg.get("tts_api_model") or "", openai=True)
                     else:
                         azure_synth(part, voice, code, rate, key, region, out)
+                    if out.endswith(".wav"):
+                        _tidy_wav(out, pause)
                     if gen == self.gen:
                         self.queue.append(out)
                         done += 1
@@ -788,12 +1154,13 @@ class Speaker:
             cfg = dict(cfg, tts_voice=engine)
         rate = max(-1.0, min(1.0, float(rate)))
         lang = lang if lang in TTS_LANGS else detect_lang(txt, prior_lang(cfg))
+        txt = spoken(txt, lang)
         p = plan(cfg, lang)
         self.note = p["note"]
         self._last = (lang, p["gender"], rate)
         if p["kind"] != "system":
             self.now = describe(p)
-            return self.neural.speak(txt[:12000], p, rate, cfg)
+            return self.neural.speak(txt[:80000], p, rate, cfg)
         return self._say_system(txt, lang, p["gender"], rate)
 
     def _say_system(self, txt, lang, gender, rate):

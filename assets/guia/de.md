@@ -387,14 +387,35 @@ Du öffnest sie über das Profilmenü (**Einstellungen**). Änderungen werden au
     Freigabe braucht“, „Tastenkürzel für das Schnellfenster“.
 - **Personalisierung:** „Wie möchtest du genannt werden?“, „Was sollte Jayth über dich wissen?“, „Wie soll geantwortet
   werden?“, „Sprache der Antworten“, „Zusätzliche Anweisungen für den Agenten“.
-  - **Stimme:** „Stimme zum Vorlesen“ (Automatisch —natürlich, wenn vorbereitet—, natürlich auf deinem Computer,
-    Microsoft Azure mit deinem Schlüssel oder die Systemstimme), „Stimmtyp“ (weiblich oder männlich),
-    „Vorlesegeschwindigkeit“, **Natürliche Stimmen vorbereiten** (einmaliger Download, etwa 400 MB), **Stimme testen**
-    mit seiner Testsprache (zeigt, welche Stimme klingen wird), „Azure-Speech-Schlüssel“ und „Azure-Speech-Region“ (nur
-    mit Azure), „Sprache des Diktats“ (standardmäßig die der Oberfläche, oder automatisch erkennen) und „Genauigkeit des
-    Diktats“ (Small, am genauesten, standardmäßig). Jayth liest jede Antwort in ihrer Sprache: Die natürlichen Stimmen
-    sprechen Spanisch (Dora, Álex), Englisch (Heart, Michael), Portugiesisch, Französisch und Italienisch ohne Internet;
-    Azure alle 8 Sprachen; die Systemstimme die installierten. Mit installierten natürlichen Stimmen: **Natürliche Stimmen neu installieren** (bereitet ihr Programm neu vor, ohne das Modell erneut zu laden) und **Natürliche Stimmen entfernen** (gibt etwa 700 MB frei). Startet die natürliche Stimme nicht, liest die Systemstimme und der Grund wird angezeigt.
+  - **Stimme:** „Stimme zum Vorlesen“: Automatisch (die beste auf dem Computer: das Stimmmodell, wenn es
+    heruntergeladen ist, sonst die natürlichen Stimmen, sonst die Systemstimme), Stimmmodell (ZONOS3, VoxCPM2…),
+    Natürlich (Kokoro), Microsoft Azure mit deinem Schlüssel, Stimmserver per API (OpenAI-kompatibel) oder die
+    Systemstimme; „Stimmtyp“ (weiblich oder männlich), „Vorlesegeschwindigkeit“ und **Stimme testen** mit der
+    „Testsprache“ (zeigt, welche Stimme klingen wird und warum). Jayth liest jede Antwort in ihrer Sprache.
+    - **Stimmmodelle** (llama.cpp, dieselbe Engine wie die Textmodelle): „Stimmmodell“ (ZONOS3 Mini von Zyphra, 2 GB:
+      weiblich und männlich in den meisten Sprachen —Ximena und Rodrigo auf Spanisch, Leonor und Thiago auf
+      Portugiesisch, Ginevra und Lorenzo auf Italienisch, Liesel und Wolfgang auf Deutsch, Gaspard auf Französisch,
+      mehrere auf Englisch— und Klonen; VoxCPM2 von OpenBMB, 3,6 GB: entwirft außerdem Stimmen aus einer Beschreibung),
+      **Stimmmodell herunterladen**, **Engine installieren**, falls sie fehlt, **Stimmmodell entfernen** und „Stimme
+      auf <Sprache>“ (für die Testsprache: eine des Modells oder eine aus Meine Stimmen; Automatisch wählt nach
+      Stimmtyp). Alles funktioniert ohne Internet; ohne Grafikkarte ist ZONOS3 etwas langsamer als Echtzeit.
+    - **Meine Stimmen**: **Meine Stimme erstellen…** (sie aufnehmen, indem du einen Text von 20 bis 30 s vorliest, oder
+      eine Audiodatei wählen; mit Name, Sprache, Typ und der Bestätigung, dass es deine Stimme ist oder du die
+      Erlaubnis hast), **Stimme entwerfen…** (mit VoxCPM2, indem du sie beschreibst, z. B. „A young woman, warm and
+      calm“) und **Diese Stimme entfernen**. Sie werden im Datenordner (voces/) gespeichert und mit den Modellen
+      genutzt, die klonen, oder mit einem API-Server, der das unterstützt.
+    - **Stimmserver per API**: „Adresse des Stimmservers“ (z. B. http://192.168.1.20:8080/v1: OpenAI oder ein
+      llama-server mit einem Stimmmodell auf einem anderen Computer im Netzwerk, der auch Meine Stimmen klont),
+      „Schlüssel des Stimmservers“, „Modell auf dem Server“ und „Stimme auf dem Server“.
+    - **Natürliche Stimmen** (Kokoro): **Natürliche Stimmen vorbereiten** (etwa 400 MB; Spanisch, Englisch,
+      Portugiesisch, Französisch und Italienisch), **Natürliche Stimmen neu installieren** und **Natürliche Stimmen
+      entfernen**. Azure: „Azure-Speech-Schlüssel“ und „Azure-Speech-Region“. Startet die gewählte Stimme nicht, liest
+      die Systemstimme und der Grund wird angezeigt.
+    - **Diktat**: „Sprache des Diktats“ (standardmäßig die der Oberfläche, oder automatisch erkennen) und „Genauigkeit
+      des Diktats“ (Small, am genauesten, standardmäßig).
+    - **Der Agent erstellt auch Audio**: Wenn du ihn darum bittest, wandelt er einen Text mit einer Stimme in eine
+      Audiodatei um (Erzählungen, Voiceovers, Stimmen für Videos), sagt dir, welche Stimmen es gibt, und erstellt neue
+      Stimmen (entworfen oder aus einem Audio geklont; das Klonen bestätigst du jedes Mal).
   - **Gedächtnis:** „Gedächtnis nutzen (Dinge über Unterhaltungen hinweg merken)“, die Liste der Erinnerungen
     (hinzufügen, bearbeiten oder löschen) und **Gesamtes Gedächtnis löschen**.
 - **Modelle:** das aktive Modell, **Modelle verwalten…**, **Modell hinzufügen…**, **Einrichtungsassistent…** und

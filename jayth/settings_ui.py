@@ -440,8 +440,11 @@ class SettingsDialog(QDialog):
             QTimer.singleShot(0, self._ask_restart_language)
         if key in ("image_model", "image_size", "models_dir", "backend") and getattr(self, "img_box", None) is not None:
             self.img_box.refresh()
-        if key in ("tts_voice", "tts_gender", "azure_speech_key") and getattr(self, "tts_lbl", None) is not None:
-            QTimer.singleShot(0, self._tts_show)          # qué voz sonará ahora, y los campos de Azure
+        if key in ("tts_voice", "tts_gender", "azure_speech_key", "tts_llama_model", "tts_voices", "tts_api_url") \
+                and getattr(self, "tts_lbl", None) is not None:
+            QTimer.singleShot(0, self._tts_show)          # qué voz sonará ahora, y los campos de Azure o del servidor
+            if getattr(self, "vpanel", None) is not None:
+                QTimer.singleShot(0, self.vpanel.refresh)
 
     def _ask_restart_language(self):
         """El idioma se elige al arrancar: ofrece reiniciar Jayth para verlo ya."""
@@ -608,13 +611,16 @@ class SettingsDialog(QDialog):
             core.SET.update({"tts_voice": eng, "tts_gender": g})
         self.tts_voice_box = self.field(
             v, "tts_voice", tr("Voz para leer en voz alta"), "choice",
-            choices=[(tr("Automática: natural si está preparada (recomendada)"), "auto"),
+            choices=[(tr("Automática: la mejor que haya en tu equipo (recomendada)"), "auto"),
+                     (tr("Modelo de voz (ZONOS3, VoxCPM2…), en tu equipo"), "llama"),
                      (tr("Natural, en tu equipo (sin internet)"), "kokoro"),
                      (tr("Microsoft Azure (con tu clave)"), "azure"),
+                     (tr("Servidor de voz por API (compatible con OpenAI)"), "api"),
                      (tr("Del sistema (la de tu Windows, macOS o Linux)"), "system")],
-            help=tr("Lee cada respuesta en su idioma. Las naturales hablan español, inglés, portugués, francés e italiano, "
-                    "funcionan sin internet y el texto no sale de tu equipo (se descargan una vez, unos 400 MB). Las de Azure "
-                    "hablan los 8 idiomas de Jayth con tu clave de Azure Speech, y el texto se envía a Microsoft."))
+            help=tr("Lee cada respuesta en su idioma. Los modelos de voz (ZONOS3, VoxCPM2) dan varias voces por idioma, "
+                    "clonan tu voz o crean voces nuevas, con el mismo motor que los modelos de texto. Las naturales "
+                    "(Kokoro) hablan español, inglés, portugués, francés e italiano. Todo eso funciona sin internet y el "
+                    "texto no sale de tu equipo. Azure y los servidores por API reciben el texto."))
         self.field(v, "tts_gender", tr("Tipo de voz"), "choice", choices=[(tr("Mujer"), "f"), (tr("Hombre"), "m")])
         self.field(v, "voice_rate", tr("Velocidad de lectura"), "choice",
                    choices=[(tr("Lenta"), -0.3), (tr("Normal"), 0.0), (tr("Algo rápida"), 0.25), (tr("Rápida"), 0.5)])
@@ -633,7 +639,7 @@ class SettingsDialog(QDialog):
         for code in _voice.TTS_LANGS:
             self.tts_lang.addItem(_voice.lang_name(code), code)
         self.tts_lang.setCurrentIndex(max(0, self.tts_lang.findData(_voice.prior_lang(cfg))))
-        self.tts_lang.currentIndexChanged.connect(lambda _i: self._tts_show())
+        self.tts_lang.currentIndexChanged.connect(lambda _i: (self._tts_show(), getattr(self, "vpanel", None) and self.vpanel.refresh()))
         tr_.addWidget(self.tts_lang)
         tr_.addStretch(1)
         tl.addLayout(tr_)
@@ -657,7 +663,18 @@ class SettingsDialog(QDialog):
                                "gratuito incluye 500 000 caracteres al mes). Se guarda cifrada en este equipo.")),
             self.field(v, "azure_speech_region", tr("Región de Azure Speech"), "text", placeholder="eastus",
                        help=tr("La región en la que creaste el recurso, por ejemplo eastus o westeurope."))]
+        self.api_rows = [
+            self.field(v, "tts_api_url", tr("Dirección del servidor de voz"), "text", placeholder="http://192.168.1.20:8080/v1",
+                       help=tr("Un servicio compatible con la API de voz de OpenAI: OpenAI, o un llama-server con un modelo de "
+                               "voz en otro equipo de tu red (ese también clona Mis voces).")),
+            self.field(v, "tts_api_key", tr("Clave del servidor de voz"), "secret", help=tr("Vacía si el servidor no la pide. Se guarda cifrada.")),
+            self.field(v, "tts_api_model", tr("Modelo en el servidor"), "text", placeholder="tts-1"),
+            self.field(v, "tts_api_voice", tr("Voz en el servidor"), "text", placeholder="alloy",
+                       help=tr("El nombre de una de sus voces. Si eliges una de Mis voces, se envía tu audio para clonarla."))]
+        from .voces_ui import VoicesPanel
+        self.vpanel = VoicesPanel(self, v)
         self._tts_show()
+        self.vpanel.refresh()
         self.field(v, "voice_lang", tr("Idioma del dictado"), "choice",
                    choices=[(tr("El de la interfaz (recomendado)"), ""), (tr("Detectar automáticamente"), "auto"),
                             (tr("Español"), "es"), (tr("Inglés"), "en"), (tr("Portugués"), "pt"), (tr("Francés"), "fr"),
@@ -962,11 +979,16 @@ class SettingsDialog(QDialog):
             ready = V.kokoro_ready()
             sp = self._tts_sp
             playing = sp is not None and sp.speaking()
-            self.tts_prep.setVisible(eng in ("auto", "kokoro") and not ready and not job["running"])
+            best = V.plan(cfg, self.tts_lang.currentData())["kind"]     # con «Automática», qué voz saldría ahora
+            self.tts_prep.setVisible((eng == "kokoro" or (eng == "auto" and best == "system")) and not ready and not job["running"])
             self.tts_fix.setVisible(ready and not job["running"])
             self.tts_del.setVisible(ready and not job["running"])
             for row in self.az_rows:
                 row.setVisible(eng == "azure")
+            for row in getattr(self, "api_rows", ()):
+                row.setVisible(eng == "api")
+            if getattr(self, "vpanel", None) is not None:
+                self.vpanel.set_mode(eng)
             self.tts_try.setText(tr("Detener") if playing else tr("Probar la voz"))
             if job["running"]:
                 text = tr("Preparando las voces naturales: %s") % job["text"]
@@ -981,7 +1003,7 @@ class SettingsDialog(QDialog):
                 lines = [tr("Sonará: %s") % V.describe(p)]
                 if p["note"]:
                     lines.append(p["note"])
-                elif eng == "auto" and not ready:
+                elif eng == "auto" and not ready and p["kind"] == "system":
                     lines.append(tr("«Preparar las voces naturales» las descarga una vez (unos 400 MB) y ya funcionan sin internet."))
                 err = sp.error() if sp is not None else ""
                 if sp is not None and sp.note and sp.note not in lines and sp.note != err:
