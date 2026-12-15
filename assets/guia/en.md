@@ -350,10 +350,13 @@ names):
     approval”, “Quick window shortcut”.
 - **Personalization:** “What should it call you?”, “What should Jayth know about you?”, “How do you want it to
   respond?”, “Response language”, “Additional instructions for the agent”.
-  - **Voice:** “Dictation accuracy”, “Dictation language”, “Voice for reading aloud” (system; natural on your
-    computer, female —Dora in Spanish, Heart in English— or male —Álex, Michael—, offline; or Microsoft Azure with
-    your key: Dalia, Ava, Jorge, Andrew), “Reading speed”, **Prepare the natural voices** (downloaded once, about
-    400 MB), **Test the voice**, “Azure Speech key” and “Azure Speech region”.
+  - **Voice:** “Voice for reading aloud” (Automatic —natural if prepared—, natural on your computer, Microsoft Azure
+    with your key, or the system voice), “Voice type” (female or male), “Reading speed”, **Prepare the natural voices**
+    (downloaded once, about 400 MB), **Test the voice** with its test language (it says which voice will sound), “Azure
+    Speech key” and “Azure Speech region” (only with Azure), “Dictation language” (the interface language by default, or
+    auto-detect) and “Dictation accuracy” (Small, the most accurate, by default). Jayth reads each answer in its
+    language: the natural voices speak Spanish (Dora, Álex), English (Heart, Michael), Portuguese, French and Italian
+    offline; Azure, all 8 languages; the system voice, whichever languages are installed.
   - **Memory:** “Use memory (remember things across conversations)”, the list of memories (add, edit or delete) and
     **Clear all memory**.
 - **Models:** the active model, **Manage models…**, **Add model…**, **Setup wizard…** and “Folder where models are

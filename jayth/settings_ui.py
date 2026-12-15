@@ -1,7 +1,7 @@
 # Jayth · Copyright (C) 2026 Ing. Jeison Tuiran · Licencia GPL-3.0 (ver LICENSE y MARCA.md)
 # SPDX-License-Identifier: GPL-3.0-only
 """Ventana de Ajustes con secciones (los cambios se guardan al instante)."""
-import os, re, sys, json, subprocess, threading, webbrowser, urllib.request, datetime
+import os, re, sys, json, time, subprocess, threading, webbrowser, urllib.request, datetime
 from PySide6.QtCore import Qt, QTimer, QSize, QLocale
 from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QPushButton, QListWidget, QListWidgetItem,
@@ -440,6 +440,8 @@ class SettingsDialog(QDialog):
             QTimer.singleShot(0, self._ask_restart_language)
         if key in ("image_model", "image_size", "models_dir", "backend") and getattr(self, "img_box", None) is not None:
             self.img_box.refresh()
+        if key in ("tts_voice", "tts_gender", "azure_speech_key") and getattr(self, "tts_lbl", None) is not None:
+            QTimer.singleShot(0, self._tts_show)          # qué voz sonará ahora, y los campos de Azure
 
     def _ask_restart_language(self):
         """El idioma se elige al arrancar: ofrece reiniciar Jayth para verlo ya."""
@@ -600,20 +602,20 @@ class SettingsDialog(QDialog):
                    placeholder=tr("Ej.: Antes de borrar o mover archivos, explícame qué vas a hacer."))
         self._section(v, tr("Voz"))
         from . import voice as _voice
-        self.field(v, "voice_model", tr("Precisión del dictado"), "choice", choices=[("%s: %s" % (k.capitalize(), d), k) for k, d in _voice.MODELS.items()],
-                   help=tr("El dictado funciona en tu equipo. El modelo elegido se descarga la primera vez que lo uses."))
-        self.field(v, "voice_lang", tr("Idioma del dictado"), "choice",
-                   choices=[(tr("Detectar automáticamente"), ""), (tr("Español"), "es"), (tr("Inglés"), "en"), (tr("Portugués"), "pt"), (tr("Francés"), "fr"), (tr("Alemán"), "de"), (tr("Italiano"), "it"),
-                            (tr("Japonés"), "ja"), (tr("Chino"), "zh")])
-        self.field(v, "tts_voice", tr("Voz para leer en voz alta"), "choice",
-                   choices=[(tr("Del sistema (la de tu Windows, macOS o Linux)"), "system"),
-                            (tr("Natural, en tu equipo · mujer (Dora en español, Heart en inglés)"), "kokoro:f"),
-                            (tr("Natural, en tu equipo · hombre (Álex en español, Michael en inglés)"), "kokoro:m"),
-                            (tr("Microsoft Azure · mujer (Dalia en español, Ava en inglés)"), "azure:f"),
-                            (tr("Microsoft Azure · hombre (Jorge en español, Andrew en inglés)"), "azure:m")],
-                   help=tr("Las naturales suenan como una persona, funcionan sin internet y el texto no sale de tu equipo: se "
-                           "descargan una vez (unos 400 MB). Las de Azure son las voces neuronales de Microsoft: necesitan tu "
-                           "clave de Azure Speech (tiene un nivel gratuito cada mes) y el texto se envía a Microsoft."))
+        cfg = core.SET.snapshot()
+        if ":" in str(cfg.get("tts_voice") or ""):        # formato de la 0.9.8 («kokoro:f»): motor y tipo de voz por separado
+            eng, g = _voice.choice(cfg)
+            core.SET.update({"tts_voice": eng, "tts_gender": g})
+        self.tts_voice_box = self.field(
+            v, "tts_voice", tr("Voz para leer en voz alta"), "choice",
+            choices=[(tr("Automática: natural si está preparada (recomendada)"), "auto"),
+                     (tr("Natural, en tu equipo (sin internet)"), "kokoro"),
+                     (tr("Microsoft Azure (con tu clave)"), "azure"),
+                     (tr("Del sistema (la de tu Windows, macOS o Linux)"), "system")],
+            help=tr("Lee cada respuesta en su idioma. Las naturales hablan español, inglés, portugués, francés e italiano, "
+                    "funcionan sin internet y el texto no sale de tu equipo (se descargan una vez, unos 400 MB). Las de Azure "
+                    "hablan los 8 idiomas de Jayth con tu clave de Azure Speech, y el texto se envía a Microsoft."))
+        self.field(v, "tts_gender", tr("Tipo de voz"), "choice", choices=[(tr("Mujer"), "f"), (tr("Hombre"), "m")])
         self.field(v, "voice_rate", tr("Velocidad de lectura"), "choice",
                    choices=[(tr("Lenta"), -0.3), (tr("Normal"), 0.0), (tr("Algo rápida"), 0.25), (tr("Rápida"), 0.5)])
         tc = QFrame()
@@ -623,20 +625,39 @@ class SettingsDialog(QDialog):
         tr_ = QHBoxLayout()
         self.tts_prep = btn(tr("Preparar las voces naturales"), "primary", self._tts_prepare, "acc_descargar")
         tr_.addWidget(self.tts_prep)
-        tr_.addWidget(btn(tr("Probar la voz"), None, self._tts_try, "voz_altavoz"))
+        self.tts_try = btn(tr("Probar la voz"), None, self._tts_try, "voz_altavoz")
+        tr_.addWidget(self.tts_try)
+        tr_.addSpacing(10)
+        tr_.addWidget(QLabel(tr("Idioma de la prueba:")))
+        self.tts_lang = QComboBox()                       # en qué idioma se prueba (no es un ajuste)
+        for code in _voice.TTS_LANGS:
+            self.tts_lang.addItem(_voice.lang_name(code), code)
+        self.tts_lang.setCurrentIndex(max(0, self.tts_lang.findData(_voice.prior_lang(cfg))))
+        self.tts_lang.currentIndexChanged.connect(lambda _i: self._tts_show())
+        tr_.addWidget(self.tts_lang)
         tr_.addStretch(1)
         tl.addLayout(tr_)
         self.tts_lbl = lbl("", "faint")
         self.tts_lbl.setWordWrap(True)
         tl.addWidget(self.tts_lbl)
         v.addWidget(tc)
+        self._tts_sp = None
+        self._tts_until = 0.0                             # tras «Probar», vigilar unos segundos aunque aún no suene
         self._tts_timer = QTimer(self, interval=400, timeout=self._tts_show)
+        self.az_rows = [
+            self.field(v, "azure_speech_key", tr("Clave de Azure Speech"), "secret",
+                       help=tr("Solo para las voces de Azure. Se crea gratis en portal.azure.com con un recurso «Speech» (el nivel "
+                               "gratuito incluye 500 000 caracteres al mes). Se guarda cifrada en este equipo.")),
+            self.field(v, "azure_speech_region", tr("Región de Azure Speech"), "text", placeholder="eastus",
+                       help=tr("La región en la que creaste el recurso, por ejemplo eastus o westeurope."))]
         self._tts_show()
-        self.field(v, "azure_speech_key", tr("Clave de Azure Speech"), "secret",
-                   help=tr("Solo para las voces de Azure. Se crea gratis en portal.azure.com con un recurso «Speech» (el nivel "
-                           "gratuito incluye 500 000 caracteres al mes). Se guarda cifrada en este equipo."))
-        self.field(v, "azure_speech_region", tr("Región de Azure Speech"), "text", placeholder="eastus",
-                   help=tr("La región en la que creaste el recurso, por ejemplo eastus o westeurope."))
+        self.field(v, "voice_lang", tr("Idioma del dictado"), "choice",
+                   choices=[(tr("El de la interfaz (recomendado)"), ""), (tr("Detectar automáticamente"), "auto"),
+                            (tr("Español"), "es"), (tr("Inglés"), "en"), (tr("Portugués"), "pt"), (tr("Francés"), "fr"),
+                            (tr("Alemán"), "de"), (tr("Italiano"), "it"), (tr("Japonés"), "ja"), (tr("Chino"), "zh")],
+                   help=tr("Con el idioma fijado, el dictado no confunde tu voz con otro idioma, sobre todo en frases cortas."))
+        self.field(v, "voice_model", tr("Precisión del dictado"), "choice", choices=[("%s: %s" % (k.capitalize(), d), k) for k, d in _voice.MODELS.items()],
+                   help=tr("El dictado funciona en tu equipo. El modelo elegido se descarga la primera vez que lo uses."))
         self._section(v, tr("Memoria"))
         v.addWidget(lbl(tr("Lo que %s recuerda de ti entre conversaciones (lo guarda cuando le dices algo duradero, como «uso pnpm»). "
                         "Puedes editarlo o borrarlo.") % APP_NAME, "faint"))
@@ -924,21 +945,41 @@ class SettingsDialog(QDialog):
     _TTS_JOB = {"running": False, "text": "", "error": ""}
 
     def _tts_show(self):
+        """Estado de la voz: qué voz sonará (o suena) en el idioma de la prueba, si falta prepararla o la clave, y los
+        campos de Azure solo cuando se eligió Azure."""
         from . import voice as V
         job = SettingsDialog._TTS_JOB
         try:
+            cfg = core.SET.snapshot()
+            eng, _g = V.choice(cfg)
             ready = V.kokoro_ready()
-            self.tts_prep.setVisible(not ready and not job["running"])
+            sp = self._tts_sp
+            playing = sp is not None and sp.speaking()
+            self.tts_prep.setVisible(eng in ("auto", "kokoro") and not ready and not job["running"])
+            for row in self.az_rows:
+                row.setVisible(eng == "azure")
+            self.tts_try.setText(tr("Detener") if playing else tr("Probar la voz"))
             if job["running"]:
-                self.tts_lbl.setText(tr("Preparando las voces naturales: %s") % job["text"])
+                text = tr("Preparando las voces naturales: %s") % job["text"]
             elif job["error"]:
-                self.tts_lbl.setText(tr("No se pudieron preparar: %s") % job["error"])
-            elif ready:
-                self.tts_lbl.setText(tr("Voces naturales preparadas en este equipo (Dora, Álex, Heart y Michael)."))
+                text = tr("No se pudieron preparar: %s") % job["error"]
+            elif playing and sp.now:
+                text = tr("Sonando: %s") % sp.now
             else:
-                self.tts_lbl.setText(tr("Las voces naturales aún no están en este equipo: «Preparar» las descarga una vez "
-                                        "(unos 400 MB) y ya funcionan sin internet."))
-            if not job["running"]:
+                p = V.plan(cfg, self.tts_lang.currentData())
+                lines = [tr("Sonará: %s") % V.describe(p)]
+                if p["note"]:
+                    lines.append(p["note"])
+                elif eng == "auto" and not ready:
+                    lines.append(tr("«Preparar las voces naturales» las descarga una vez (unos 400 MB) y ya funcionan sin internet."))
+                if sp is not None and sp.note and sp.note not in lines:
+                    lines.append(sp.note)
+                err = sp.error() if sp is not None else ""
+                if err:
+                    lines.append(tr("No se pudo leer con la voz elegida: %s") % err)
+                text = "\n".join(lines)
+            self.tts_lbl.setText(text)
+            if not job["running"] and not playing and time.time() > self._tts_until:
                 self._tts_timer.stop()
         except RuntimeError:                               # la ventana de Ajustes ya se cerró
             pass
@@ -949,6 +990,10 @@ class SettingsDialog(QDialog):
         job = SettingsDialog._TTS_JOB
         if job["running"]:
             return
+        if V.choice(core.SET.snapshot())[0] == "system":   # quien prepara las naturales quiere oírlas: «Automática»
+            combo = self.tts_voice_box.findChild(QComboBox)
+            if combo is not None:
+                combo.setCurrentIndex(max(0, combo.findData("auto")))
         job.update(running=True, text=tr("empezando…"), error="")
 
         def prog(done, total, phase=""):
@@ -969,12 +1014,18 @@ class SettingsDialog(QDialog):
         self._tts_show()
 
     def _tts_try(self):
+        """Lee una frase de prueba en el idioma elegido junto al botón, con la voz de Ajustes; si ya suena, la detiene."""
         from .desktop import speaker
-        sample = (tr("Hola, soy %s. Así sonará cuando te lea las respuestas.") % APP_NAME)
-        sp = speaker()
-        sp.speak(sample, core.SET.snapshot().get("voice_rate", 0.0))
-        if getattr(sp, "note", ""):
-            self.tts_lbl.setText(sp.note)
+        from . import voice as V
+        sp = self._tts_sp = speaker()
+        if sp.speaking():
+            sp.stop()
+            return self._tts_show()
+        lang = self.tts_lang.currentData()
+        sp.speak(V.SAMPLES[lang], core.SET.snapshot().get("voice_rate", 0.0), lang=lang)
+        self._tts_until = time.time() + 4
+        self._tts_timer.start()
+        self._tts_show()
 
     # ---- prestar este equipo a otro Jayth (ggml-rpc-server)
     def _rpc_show(self):

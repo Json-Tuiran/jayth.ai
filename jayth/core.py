@@ -92,10 +92,11 @@ DEFAULTS = {
     # personalizacion
     "assistants": [],            # asistentes propios: {id, name, instructions, files}
     "skills_disabled": [],       # habilidades apagadas (por su id de carpeta)
-    "voice_model": "base",       # modelo de dictado: tiny, base o small
-    "voice_lang": "",            # idioma del dictado ("" = detectar)
+    "voice_model": "small",      # modelo de dictado: tiny, base o small (el más preciso)
+    "voice_lang": "",            # idioma del dictado ("" = el de la interfaz, "auto" = detectarlo, o un código)
     "voice_rate": 0.0,           # velocidad de lectura en voz alta (-1 a 1)
-    "tts_voice": "system",       # voz para leer: system | kokoro:f | kokoro:m (naturales, en este equipo) | azure:f | azure:m
+    "tts_voice": "auto",         # voz para leer: auto (natural si está preparada) | kokoro | azure | system
+    "tts_gender": "f",           # tipo de voz: f (mujer) | m (hombre). El formato antiguo «kokoro:f» también se entiende
     "azure_speech_key": "",      # clave de Azure Speech (va a la bóveda, como las de API)
     "azure_speech_region": "eastus",
     "download_connections": 6,   # conexiones simultáneas al descargar modelos (1 = una sola, como antes)

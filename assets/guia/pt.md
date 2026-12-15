@@ -351,10 +351,13 @@ exato):
     minha aprovação”, “Atalho da janela rápida”.
 - **Personalização:** “Como você quer ser chamado?”, “O que o Jayth deveria saber sobre você?”, “Como você quer que
   ele responda?”, “Idioma das respostas”, “Instruções adicionais para o agente”.
-  - **Voz:** “Precisão do ditado”, “Idioma do ditado”, “Voz para ler em voz alta” (do sistema; natural no seu
-    computador, feminina —Dora em espanhol, Heart em inglês— ou masculina —Álex, Michael—, sem internet; ou Microsoft
-    Azure com a sua chave: Dalia, Ava, Jorge, Andrew), “Velocidade de leitura”, **Preparar as vozes naturais** (são
-    baixadas uma vez, cerca de 400 MB), **Testar a voz**, “Chave do Azure Speech” e “Região do Azure Speech”.
+  - **Voz:** “Voz para ler em voz alta” (Automática —natural se estiver preparada—, natural no seu computador, Microsoft
+    Azure com sua chave ou a do sistema), “Tipo de voz” (feminina ou masculina), “Velocidade de leitura”, **Preparar as
+    vozes naturais** (baixadas uma vez, cerca de 400 MB), **Testar a voz** com seu idioma de teste (diz qual voz vai
+    soar), “Chave do Azure Speech” e “Região do Azure Speech” (só com o Azure), “Idioma do ditado” (por padrão o da
+    interface, ou detectar) e “Precisão do ditado” (Small, a mais precisa, por padrão). O Jayth lê cada resposta no
+    idioma dela: as naturais falam espanhol (Dora, Álex), inglês (Heart, Michael), português, francês e italiano sem
+    internet; o Azure, os 8 idiomas; a do sistema, os que estiverem instalados.
   - **Memória:** “Usar a memória (lembrar coisas entre conversas)”, a lista de lembranças (adicionar, editar ou
     apagar) e **Apagar toda a memória**.
 - **Modelos:** o modelo ativo, **Gerenciar modelos…**, **Adicionar modelo…**, **Assistente de configuração…** e “Pasta

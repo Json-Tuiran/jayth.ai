@@ -393,11 +393,14 @@ options (avec leur nom exact) :
     notification », « M'avertir quand l'agent a besoin de mon approbation », « Raccourci de la fenêtre rapide ».
 - **Personnalisation :** « Comment voulez-vous qu'il vous appelle ? », « Que doit savoir Jayth sur vous ? », « Comment
   voulez-vous qu'il réponde ? », « Langue des réponses », « Instructions supplémentaires pour l'agent ».
-  - **Voix :** « Précision de la dictée », « Langue de la dictée », « Voix pour la lecture à voix haute » (celle du
-    système ; naturelle sur votre ordinateur, féminine —Dora en espagnol, Heart en anglais— ou masculine —Álex,
-    Michael—, sans internet ; ou Microsoft Azure avec votre clé : Dalia, Ava, Jorge, Andrew), « Vitesse de lecture »,
-    **Préparer les voix naturelles** (téléchargées une seule fois, environ 400 Mo), **Tester la voix**, « Clé Azure
-    Speech » et « Région Azure Speech ».
+  - **Voix :** « Voix pour la lecture à voix haute » (Automatique —naturelle si elle est prête—, naturelle sur votre
+    ordinateur, Microsoft Azure avec votre clé ou celle du système), « Type de voix » (femme ou homme), « Vitesse de
+    lecture », **Préparer les voix naturelles** (téléchargées une fois, environ 400 Mo), **Tester la voix** avec sa
+    langue de test (indique quelle voix sera utilisée), « Clé Azure Speech » et « Région Azure Speech » (uniquement avec
+    Azure), « Langue de la dictée » (par défaut celle de l'interface, ou détection automatique) et « Précision de la
+    dictée » (Small, la plus précise, par défaut). Jayth lit chaque réponse dans sa langue : les voix naturelles parlent
+    espagnol (Dora, Álex), anglais (Heart, Michael), portugais, français et italien sans internet ; Azure, les 8
+    langues ; la voix du système, celles qui sont installées.
   - **Mémoire :** « Utiliser la mémoire (retenir des choses entre les conversations) », la liste des souvenirs (ajouter,
     modifier ou supprimer) et **Effacer toute la mémoire**.
 - **Modèles :** le modèle actif, **Gérer les modèles…**, **Ajouter un modèle…**, **Assistant de configuration…** et

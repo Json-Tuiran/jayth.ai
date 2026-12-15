@@ -1,9 +1,12 @@
 # Ventana de escritorio (Qt). El resto usa la biblioteca estandar de Python.
-PySide6-Essentials>=6.12
+# Versión fija: si Qt cambia entre dos versiones de Jayth, cambian cientos de archivos y la actualización deja de ser un
+# parche pequeño (pasó de la 0.9.8 a la 0.9.9 con PySide6 6.12.1). Subirla a propósito, sabiendo que esa actualización
+# será completa.
+PySide6-Essentials==6.12.1
 # Navegador integrado del lienzo (Qt WebEngine): vista previa de las páginas web que crea el agente
-PySide6-Addons>=6.12
+PySide6-Addons==6.12.1
 # (desde Qt 6.12 el navegador se distribuye en su propio paquete)
-PySide6-WebEngine>=6.12
+PySide6-WebEngine==6.12.1.140
 # Certificados HTTPS propios (la app empaquetada no depende de los del sistema)
 certifi
 # Leer PDF (herramienta read_document)

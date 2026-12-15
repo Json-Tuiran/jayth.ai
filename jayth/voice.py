@@ -11,13 +11,35 @@ from . import paths, osys
 from .i18n import tr
 
 HOME = os.path.join(paths.RUNTIME_DIR, "voice")
-MODELS = {"tiny": tr("Muy rápido, menos preciso (75 MB)"), "base": tr("Equilibrado (145 MB)"), "small": tr("Más preciso, más lento (480 MB)")}
+MODELS = {"tiny": tr("Muy rápido, menos preciso (75 MB)"), "base": tr("Equilibrado (145 MB)"),
+          "small": tr("El más preciso, recomendado (480 MB)")}
+# frase de contexto para Whisper en cada idioma: le dice el idioma, que escriba con tildes y puntuación, y el nombre Jayth
+PROMPTS = {"es": "Hola, Jayth. Transcripción en español, con tildes y signos de puntuación.",
+           "en": "Hi, Jayth. A transcription in English, with punctuation.",
+           "pt": "Olá, Jayth. Transcrição em português, com acentos e pontuação.",
+           "fr": "Bonjour, Jayth. Transcription en français, avec accents et ponctuation.",
+           "de": "Hallo, Jayth. Eine Transkription auf Deutsch, mit Satzzeichen.",
+           "it": "Ciao, Jayth. Trascrizione in italiano, con accenti e punteggiatura.",
+           "ja": "こんにちは、Jayth。日本語の文字起こしです。",
+           "zh": "你好，Jayth。这是中文转写，带标点符号。"}
+
+
+def dictation_lang(setting):
+    """Idioma que se le pide a Whisper: '' (ajuste por defecto) = el de la interfaz; 'auto' = que lo detecte él."""
+    from . import i18n
+    if setting == "auto":
+        return ""
+    if setting in PROMPTS:
+        return setting
+    return i18n.LANG if i18n.LANG in PROMPTS else ""
+
 
 TRANSCRIBE = r'''
 import sys, json, wave
 import numpy as np
 from faster_whisper import WhisperModel
 wav, size, root, lang = sys.argv[1], sys.argv[2], sys.argv[3], (sys.argv[4] if len(sys.argv) > 4 else "")
+prompt = sys.argv[5] if len(sys.argv) > 5 else "Jayth."
 # el WAV (PCM de 16 bits) se lee aquí mismo y se pasa a 16 kHz mono: así no depende del decodificador de audio
 with wave.open(wav, "rb") as w:
     ch, rate, n = w.getnchannels(), w.getframerate(), w.getnframes()
@@ -29,7 +51,8 @@ if rate != 16000 and len(audio):
 from faster_whisper.utils import download_model
 path = download_model(size, cache_dir=root, local_files_only=True)     # ya descargado al preparar el dictado
 model = WhisperModel(path, device="cpu", compute_type="int8")
-segments, info = model.transcribe(audio, language=lang or None, vad_filter=True, beam_size=3, initial_prompt="Jayth.")
+segments, info = model.transcribe(audio, language=lang or None, vad_filter=True, beam_size=5, initial_prompt=prompt,
+                                  condition_on_previous_text=False)
 text = " ".join(s.text.strip() for s in segments).strip()
 print("JAYTH_JSON " + json.dumps({"text": text, "language": info.language}, ensure_ascii=False))
 '''
@@ -116,7 +139,8 @@ def ensure_stt(progress=None, stop=None, model="base"):
 
 
 def transcribe(wav_path, model="base", lang="", timeout=600):
-    """Texto de una grabación (si falta el modelo elegido, lo descarga antes)."""
+    """Texto de una grabación (si falta el modelo elegido, lo descarga antes). `lang`: el ajuste «Idioma del dictado»
+    ('' = el de la interfaz, 'auto' = detectarlo, o un código)."""
     if not stt_ready():
         raise RuntimeError(tr("El dictado aún no está preparado."))
     model = model if model in MODELS else "base"
@@ -124,7 +148,8 @@ def transcribe(wav_path, model="base", lang="", timeout=600):
     script = os.path.join(HOME, "transcribir.py")
     with open(script, "w", encoding="utf-8") as f:
         f.write(TRANSCRIBE)
-    r = subprocess.run([env_python(), script, wav_path, model, os.path.join(HOME, "models"), lang or ""],
+    lang = dictation_lang(lang)
+    r = subprocess.run([env_python(), script, wav_path, model, os.path.join(HOME, "models"), lang, PROMPTS.get(lang, "Jayth.")],
                        capture_output=True, timeout=timeout, env=_env(), **osys.popen_kwargs())
     out = r.stdout.decode("utf-8", "replace")
     for line in out.splitlines():
@@ -244,8 +269,49 @@ def speakable(md):
     return re.sub(r"[ \t]+", " ", re.sub(r"\n{2,}", ". ", t)).replace("\n", " ").strip()
 
 
+# ---------------------------------------------------------------- idioma del texto
+TTS_LANGS = ("es", "en", "pt", "fr", "de", "it", "ja", "zh")
+_WORDS = {
+    "es": "el la los las que de y en es para con un una por no se lo del al como más pero su este esta muy también hay está son "
+          "tu te mi soy eres así cuando qué cómo hola gracias",
+    "en": "the and is are you to of in that it for with this be on not have was your can will what an as at by from or i i'm "
+          "how when hi thanks",
+    "pt": "o a os as que de e em é para com um uma por não se do da dos das no na como mais mas seu sua você está são também "
+          "eu sou olá obrigado",
+    "fr": "le la les des de et en est pour avec un une par pas ne se du au aux que qui dans sur plus mais vous nous il elle ce "
+          "cette je suis bonjour merci",
+    "de": "der die das und ist nicht ein eine zu den mit von für auf sich dem des im ich sie es wir auch wie aber oder bin "
+          "hallo danke",
+    "it": "il lo la gli le di e che è per con un una non si del della nel al come più ma sono anche questo questa ciao "
+          "grazie",
+}
+_WSETS = {l: set(w.split()) for l, w in _WORDS.items()}
+_CHARS = {"es": "ñ¿¡", "pt": "ãõ", "de": "äöüß", "fr": "èêëœàùî"}       # letras que delatan el idioma
+
+
+def detect_lang(txt, prior=""):
+    """Idioma de un texto para leerlo con la voz que corresponde: uno de TTS_LANGS. `prior` (el idioma de la interfaz)
+    decide si el texto es corto o dudoso; así «Hola, ¿qué tal?» no se lee con una voz inglesa."""
+    t = (txt or "").lower()
+    prior = prior if prior in TTS_LANGS else ""
+    if re.search(r"[぀-ヿ]", t):                              # hiragana o katakana
+        return "ja"
+    if len(re.findall(r"[一-鿿]", t)) >= 2:
+        return "ja" if prior == "ja" else "zh"
+    words = re.findall(r"[a-záéíóúüñàâäçèêëîïôöùûœãõß']+", t)
+    score = {l: sum(1 for w in words if w in s) for l, s in _WSETS.items()}
+    for l, chars in _CHARS.items():
+        score[l] += 3 * sum(t.count(c) for c in chars)
+    best = max(score, key=score.get)
+    if score[best] < 2:                                                # muy corto: manda el idioma de la interfaz
+        return prior or (best if score[best] else "en")
+    if prior and score.get(prior, 0) >= 0.8 * score[best]:
+        return prior
+    return best
+
+
 def is_spanish(txt):
-    return len(re.findall(r"\b(el|la|los|las|que|de|y|en|es|para|con|una?|por|no|se)\b", txt.lower())) >= max(2, len(txt.split()) // 14)
+    return detect_lang(txt) == "es"
 
 
 def chunks(txt, first=160, rest=420):
@@ -273,9 +339,80 @@ def chunks(txt, first=160, rest=420):
 # Kokoro-82M (Apache 2.0): voces neuronales que funcionan en este equipo, sin internet; se descargan una vez (~400 MB)
 # en un Python aislado, como el dictado. Azure Speech (Microsoft): las mismas voces de Edge, por su servicio oficial con
 # la clave del usuario (tiene un nivel gratuito); el texto se envía a Microsoft.
-VOICES = {"kokoro:f": {"es": "ef_dora", "en": "af_heart"}, "kokoro:m": {"es": "em_alex", "en": "am_michael"},
-          "azure:f": {"es": "es-MX-DaliaNeural", "en": "en-US-AvaNeural"},
-          "azure:m": {"es": "es-MX-JorgeNeural", "en": "en-US-AndrewNeural"}}
+# idioma → (código que entiende el servicio, (voz de mujer, nombre), (voz de hombre, nombre)). Kokoro no tiene voz de
+# hombre en francés ni voces en alemán; en japonés y chino necesita otro lector de fonemas (ahí se usa la del sistema).
+KOKORO_V = {"es": ("es", ("ef_dora", "Dora"), ("em_alex", "Álex")), "en": ("en-us", ("af_heart", "Heart"), ("am_michael", "Michael")),
+            "pt": ("pt-br", ("pf_dora", "Dora"), ("pm_alex", "Álex")), "fr": ("fr-fr", ("ff_siwis", "Siwis"), ("ff_siwis", "Siwis")),
+            "it": ("it", ("if_sara", "Sara"), ("im_nicola", "Nicola"))}
+AZURE_V = {"es": ("es-MX", ("es-MX-DaliaNeural", "Dalia"), ("es-MX-JorgeNeural", "Jorge")),
+           "en": ("en-US", ("en-US-AvaNeural", "Ava"), ("en-US-AndrewNeural", "Andrew")),
+           "pt": ("pt-BR", ("pt-BR-FranciscaNeural", "Francisca"), ("pt-BR-AntonioNeural", "Antonio")),
+           "fr": ("fr-FR", ("fr-FR-DeniseNeural", "Denise"), ("fr-FR-HenriNeural", "Henri")),
+           "de": ("de-DE", ("de-DE-KatjaNeural", "Katja"), ("de-DE-ConradNeural", "Conrad")),
+           "it": ("it-IT", ("it-IT-ElsaNeural", "Elsa"), ("it-IT-DiegoNeural", "Diego")),
+           "ja": ("ja-JP", ("ja-JP-NanamiNeural", "Nanami"), ("ja-JP-KeitaNeural", "Keita")),
+           "zh": ("zh-CN", ("zh-CN-XiaoxiaoNeural", "Xiaoxiao"), ("zh-CN-YunxiNeural", "Yunxi"))}
+ENGINES = ("auto", "kokoro", "azure", "system")
+# frase de «Probar la voz» en cada idioma (en ese idioma, no en el de la interfaz)
+SAMPLES = {"es": "Hola, soy Jayth. Así sonará cuando te lea las respuestas.",
+           "en": "Hi, I'm Jayth. This is how I'll sound when I read your answers.",
+           "pt": "Olá, eu sou o Jayth. É assim que vou soar quando ler as respostas.",
+           "fr": "Bonjour, je suis Jayth. Voici ma voix quand je lis les réponses.",
+           "de": "Hallo, ich bin Jayth. So klinge ich, wenn ich dir die Antworten vorlese.",
+           "it": "Ciao, sono Jayth. Ecco come suonerò quando leggo le risposte.",
+           "ja": "こんにちは、Jayth です。回答を読み上げるときは、このような声になります。",
+           "zh": "你好，我是 Jayth。我朗读回答时就是这个声音。"}
+
+
+def lang_name(lang):
+    return {"es": tr("Español"), "en": tr("Inglés"), "pt": tr("Portugués"), "fr": tr("Francés"), "de": tr("Alemán"),
+            "it": tr("Italiano"), "ja": tr("Japonés"), "zh": tr("Chino")}.get(lang, lang)
+
+
+def choice(cfg):
+    """(motor, tipo de voz) elegidos en Ajustes. Acepta el formato antiguo «kokoro:f» de la versión 0.9.8."""
+    v = str(cfg.get("tts_voice") or "auto")
+    eng, _, g = v.partition(":")
+    g = g or cfg.get("tts_gender") or "f"
+    return (eng if eng in ENGINES else "auto"), ("m" if g == "m" else "f")
+
+
+def prior_lang(cfg=None):
+    """Idioma que manda cuando el texto es corto o dudoso: el de las respuestas si está fijado, si no el de la interfaz."""
+    from . import i18n
+    rl = str((cfg or {}).get("response_language") or "")
+    return rl if rl in TTS_LANGS else (i18n.LANG if i18n.LANG in TTS_LANGS else "en")
+
+
+def plan(cfg, lang):
+    """Qué voz sonará para un texto en `lang`: {kind: kokoro|azure|system, voice, name, code, lang, note}. Si la voz
+    elegida no puede (sin preparar, sin clave o sin ese idioma), la del sistema, y `note` explica por qué."""
+    eng, g = choice(cfg)
+    k = 1 if g == "f" else 2
+    note = ""
+    if eng == "auto":
+        eng = "kokoro" if lang in KOKORO_V and kokoro_ready() else "system"
+    if eng == "kokoro" and not kokoro_ready():
+        eng, note = "system", tr("Las voces naturales aún no están preparadas: se usa la del sistema. Prepáralas en "
+                                 "Ajustes › Personalización › Voz.")
+    elif eng == "kokoro" and lang not in KOKORO_V:
+        eng, note = "system", tr("Las voces naturales no tienen voz en este idioma (%s): se usa la del sistema.") % lang_name(lang)
+    elif eng == "azure" and not cfg.get("azure_speech_key"):
+        eng, note = "system", tr("Falta la clave de Azure Speech: se usa la voz del sistema. Escríbela en Ajustes › "
+                                 "Personalización › Voz.")
+    if eng in ("kokoro", "azure"):
+        code, *vs = (KOKORO_V if eng == "kokoro" else AZURE_V)[lang]
+        voice, name = vs[k - 1]
+        return {"kind": eng, "voice": voice, "name": name, "code": code, "lang": lang, "gender": g, "note": note}
+    return {"kind": "system", "voice": "", "name": "", "code": lang, "lang": lang, "gender": g, "note": note}
+
+
+def describe(p):
+    """«Dora · natural, en tu equipo · Español» para mostrar qué voz suena."""
+    where = {"kokoro": tr("natural, en tu equipo"), "azure": "Microsoft Azure", "system": tr("del sistema")}[p["kind"]]
+    return " · ".join(x for x in (p.get("name") or "", where, lang_name(p["lang"])) if x)
+
+
 TTS_HOME = os.path.join(paths.RUNTIME_DIR, "tts")
 KOKORO_FILES = (("https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx", "kokoro-v1.0.onnx",
                  325532387, "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5"),
@@ -355,11 +492,12 @@ class KokoroWorker:
             self.close()
             raise RuntimeError(tr("No se pudo iniciar la voz natural."))
 
-    def synth(self, text, voice, lang, speed, out):
+    def synth(self, text, voice, code, speed, out):
+        """`code`: el idioma tal como lo entiende Kokoro (es, en-us, pt-br, fr-fr, it), de KOKORO_V."""
         with self.lock:
             self._start()
-            self.proc.stdin.write(json.dumps({"text": text, "voice": voice, "lang": "es" if lang == "es" else "en-us",
-                                              "speed": speed, "out": out}, ensure_ascii=False) + "\n")
+            self.proc.stdin.write(json.dumps({"text": text, "voice": voice, "lang": code, "speed": speed, "out": out},
+                                             ensure_ascii=False) + "\n")
             self.proc.stdin.flush()
             line = self.proc.stdout.readline().strip()
         if line.startswith("JAYTH_OK"):
@@ -378,13 +516,14 @@ class KokoroWorker:
 KOKORO = KokoroWorker()
 
 
-def azure_synth(text, voice, lang, rate, key, region, out):
-    """Un trozo de texto con una voz de Azure Speech (servicio oficial de Microsoft, con la clave del usuario) → MP3."""
+def azure_synth(text, voice, code, rate, key, region, out):
+    """Un trozo de texto con una voz de Azure Speech (servicio oficial de Microsoft, con la clave del usuario) → MP3.
+    `code`: el idioma de la voz (es-MX, en-US…), de AZURE_V."""
     import urllib.request, urllib.error
     from html import escape
     region = re.sub(r"[^a-z0-9]", "", (region or "eastus").lower()) or "eastus"
     ssml = ("<speak version='1.0' xml:lang='%s'><voice name='%s'><prosody rate='%+d%%'>%s</prosody></voice></speak>"
-            % ("es-MX" if lang == "es" else "en-US", voice, int(round(rate * 50)), escape(text)))
+            % (code, voice, int(round(rate * 50)), escape(text)))
     req = urllib.request.Request("https://%s.tts.speech.microsoft.com/cognitiveservices/v1" % region, data=ssml.encode("utf-8"),
                                  headers={"Ocp-Apim-Subscription-Key": key, "Content-Type": "application/ssml+xml",
                                           "X-Microsoft-OutputFormat": "audio-24khz-96kbitrate-mono-mp3", "User-Agent": "Jayth"})
@@ -427,20 +566,19 @@ class NeuralSpeaker:
         from PySide6.QtMultimedia import QMediaPlayer
         return self.busy or bool(self.queue) or self.player.playbackState() == QMediaPlayer.PlayingState
 
-    def speak(self, txt, engine, rate, cfg):
+    def speak(self, txt, p, rate, cfg):
+        """Lee `txt` con la voz natural de `p` (el resultado de plan(): kokoro o azure, voz y código de idioma)."""
         import threading, shutil
         self.stop()
         self._ensure_player()
         self.gen += 1
-        gen, lang = self.gen, ("es" if is_spanish(txt) else "en")
-        voice = VOICES[engine][lang]
-        if lang == "es":                                   # en español el nombre se dice «Yait» (como en los vídeos)
+        gen, kind, voice, code = self.gen, p["kind"], p["voice"], p["code"]
+        if p["lang"] == "es":                              # en español el nombre se dice «Yait» (como en los vídeos)
             txt = re.sub(r"\bJayth\b", "Yait", txt)
         tmp = os.path.join(TTS_HOME, "cache", "lectura")
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp, exist_ok=True)
         self.busy, self.error = True, ""
-        kind = engine.split(":")[0]
         key, region = cfg.get("azure_speech_key") or "", cfg.get("azure_speech_region") or ""
 
         def work():
@@ -450,9 +588,9 @@ class NeuralSpeaker:
                         return
                     out = os.path.join(tmp, "%03d.%s" % (i, "wav" if kind == "kokoro" else "mp3"))
                     if kind == "kokoro":
-                        KOKORO.synth(part, voice, lang, max(0.5, min(1.6, 1.0 + rate * 0.5)), out)
+                        KOKORO.synth(part, voice, code, max(0.5, min(1.6, 1.0 + rate * 0.5)), out)
                     else:
-                        azure_synth(part, voice, lang, rate, key, region, out)
+                        azure_synth(part, voice, code, rate, key, region, out)
                     if gen == self.gen:
                         self.queue.append(out)
             except Exception as e:
@@ -494,6 +632,7 @@ class Speaker:
         self.tts = None
         self.neural = NeuralSpeaker()
         self.note = ""
+        self.now = ""                     # qué voz suena: «Dora · natural, en tu equipo · Español»
 
     def _engine(self):
         if self.tts is None:
@@ -509,11 +648,44 @@ class Speaker:
 
     @staticmethod
     def available():
+        """¿Se puede leer en voz alta? Con una voz del sistema o con las naturales ya preparadas."""
         try:
             from PySide6.QtTextToSpeech import QTextToSpeech
-            return any(e != "mock" for e in QTextToSpeech.availableEngines())
+            if any(e != "mock" for e in QTextToSpeech.availableEngines()):
+                return True
         except Exception:
-            return False
+            pass
+        return kokoro_ready()
+
+    def _system_voice(self, t, lang, gender):
+        """Pone en el lector del sistema una voz del idioma (y del tipo elegido si la hay). Devuelve su nombre, o ''
+        si el sistema no tiene ninguna voz en ese idioma."""
+        try:
+            from PySide6.QtCore import QLocale
+            from PySide6.QtTextToSpeech import QVoice
+            locs = [l for l in t.availableLocales() if l.name().lower().replace("-", "_").split("_")[0] == lang]
+            if not locs:
+                return ""
+            mine = QLocale.system().name()
+            locs.sort(key=lambda l: l.name() != mine)       # la variante del sistema primero (es_CO antes que es_ES)
+            want = QVoice.Gender.Female if gender == "f" else QVoice.Gender.Male
+            best = None
+            for loc in locs:
+                t.setLocale(loc)
+                vs = list(t.availableVoices())
+                pick = next((v for v in vs if v.gender() == want), None)
+                if pick is not None:
+                    best = (loc, pick)
+                    break
+                if best is None and vs:
+                    best = (loc, vs[0])
+            if best is None:
+                return ""
+            t.setLocale(best[0])
+            t.setVoice(best[1])
+            return best[1].name()
+        except Exception:
+            return ""
 
     def speaking(self):
         if self.neural.speaking():
@@ -521,32 +693,32 @@ class Speaker:
         from PySide6.QtTextToSpeech import QTextToSpeech
         return self.tts is not None and self.tts.state() in (QTextToSpeech.Speaking, QTextToSpeech.Synthesizing)
 
-    def speak(self, text, rate=0.0, engine=None, cfg=None):
-        """Empieza a leer. `engine`: 'system', 'kokoro:f', 'kokoro:m', 'azure:f' o 'azure:m' (por defecto, el de Ajustes)."""
+    def speak(self, text, rate=0.0, engine=None, cfg=None, lang=None):
+        """Empieza a leer con la voz de Ajustes (motor y tipo de voz) en el idioma del texto. `engine` la cambia para
+        esta lectura ('auto', 'kokoro', 'azure', 'system' o el formato antiguo 'kokoro:f'); `lang` fija el idioma."""
         self.stop()
-        self.note = ""
+        self.note = self.now = ""
         txt = speakable(text)
         if not txt:
             return False
         if cfg is None:
             from . import core
             cfg = core.SET.snapshot()
-        engine = engine or cfg.get("tts_voice") or "system"
+        if engine:
+            cfg = dict(cfg, tts_voice=engine)
         rate = max(-1.0, min(1.0, float(rate)))
-        if engine in VOICES:
-            if engine.startswith("kokoro") and not kokoro_ready():
-                self.note = tr("Las voces naturales aún no están preparadas: se usa la del sistema. Prepáralas en "
-                               "Ajustes › Personalización › Voz.")
-            elif engine.startswith("azure") and not cfg.get("azure_speech_key"):
-                self.note = tr("Falta la clave de Azure Speech: se usa la voz del sistema. Escríbela en Ajustes › "
-                               "Personalización › Voz.")
-            else:
-                return self.neural.speak(txt[:12000], engine, rate, cfg)
+        lang = lang if lang in TTS_LANGS else detect_lang(txt, prior_lang(cfg))
+        p = plan(cfg, lang)
+        self.note = p["note"]
+        if p["kind"] != "system":
+            self.now = describe(p)
+            return self.neural.speak(txt[:12000], p, rate, cfg)
         t = self._engine()
-        want = "es" if is_spanish(txt) else "en"
-        voices = [v for v in t.availableVoices() if v.locale().name().lower().startswith(want)]
-        if voices:
-            t.setVoice(voices[0])
+        name = self._system_voice(t, lang, p["gender"])
+        if not name and not self.note:
+            self.note = tr("Tu sistema no tiene una voz en este idioma (%s): se lee con la predeterminada. Las voces "
+                           "naturales de Jayth sí hablan español, inglés, portugués, francés e italiano.") % lang_name(lang)
+        self.now = describe(dict(p, name=name))
         t.setRate(rate)
         t.say(txt[:6000])
         return True

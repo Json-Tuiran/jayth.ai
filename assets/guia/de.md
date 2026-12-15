@@ -385,11 +385,14 @@ Du öffnest sie über das Profilmenü (**Einstellungen**). Änderungen werden au
     Freigabe braucht“, „Tastenkürzel für das Schnellfenster“.
 - **Personalisierung:** „Wie möchtest du genannt werden?“, „Was sollte Jayth über dich wissen?“, „Wie soll geantwortet
   werden?“, „Sprache der Antworten“, „Zusätzliche Anweisungen für den Agenten“.
-  - **Stimme:** „Genauigkeit des Diktats“, „Sprache des Diktats“, „Stimme zum Vorlesen“ (Systemstimme; natürlich auf
-    deinem Computer, weiblich —Dora auf Spanisch, Heart auf Englisch— oder männlich —Álex, Michael—, ohne Internet;
-    oder Microsoft Azure mit deinem Schlüssel: Dalia, Ava, Jorge, Andrew), „Vorlesegeschwindigkeit“, **Natürliche
-    Stimmen vorbereiten** (werden einmal heruntergeladen, etwa 400 MB), **Stimme testen**, „Azure-Speech-Schlüssel“
-    und „Azure-Speech-Region“.
+  - **Stimme:** „Stimme zum Vorlesen“ (Automatisch —natürlich, wenn vorbereitet—, natürlich auf deinem Computer,
+    Microsoft Azure mit deinem Schlüssel oder die Systemstimme), „Stimmtyp“ (weiblich oder männlich),
+    „Vorlesegeschwindigkeit“, **Natürliche Stimmen vorbereiten** (einmaliger Download, etwa 400 MB), **Stimme testen**
+    mit seiner Testsprache (zeigt, welche Stimme klingen wird), „Azure-Speech-Schlüssel“ und „Azure-Speech-Region“ (nur
+    mit Azure), „Sprache des Diktats“ (standardmäßig die der Oberfläche, oder automatisch erkennen) und „Genauigkeit des
+    Diktats“ (Small, am genauesten, standardmäßig). Jayth liest jede Antwort in ihrer Sprache: Die natürlichen Stimmen
+    sprechen Spanisch (Dora, Álex), Englisch (Heart, Michael), Portugiesisch, Französisch und Italienisch ohne Internet;
+    Azure alle 8 Sprachen; die Systemstimme die installierten.
   - **Gedächtnis:** „Gedächtnis nutzen (Dinge über Unterhaltungen hinweg merken)“, die Liste der Erinnerungen
     (hinzufügen, bearbeiten oder löschen) und **Gesamtes Gedächtnis löschen**.
 - **Modelle:** das aktive Modell, **Modelle verwalten…**, **Modell hinzufügen…**, **Einrichtungsassistent…** und
