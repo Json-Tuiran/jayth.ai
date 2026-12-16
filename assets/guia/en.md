@@ -388,10 +388,14 @@ names):
     - **My voices**: **Create my voice…** (record it by reading a 20–30 s text, or choose an audio or video file; with a
       name, language, type, **Listen** to check the recording and confirmation that it's your voice or you have
       permission), **Design a voice…** (with VoxCPM2, by describing it, e.g. “A young woman, warm and calm”) and
-      **Remove this voice**. With a voice selected in the list: **Listen to the recording**, **Test how it reads** (a
-      sentence with that voice) and **Use it for reading**. When you create it, it's chosen for reading in its
-      language: the listen button on each answer reads with it and the agent can create audio with your voice. They're
-      saved in the data folder (voces/) and used with the models that clone or with an API server that supports it.
+      **Remove this voice**. When you record or choose the file, Jayth checks the recording (how much usable speech it
+      has, whether it sounds quiet, clipped or has background noise) and gives specific tips before you save it; when
+      you save it, it prepares a clean copy for the models that clone (without long silences or hum, at a normal
+      volume), and when reading it brings it to the volume of the other voices. With a voice selected in the list:
+      **Listen to the recording**, **Test how it reads** (a sentence with that voice) and **Use it for reading**. When
+      you create it, it's chosen for reading in its language: the listen button on each answer reads with it and the
+      agent can create audio with your voice. They're saved in the data folder (voces/) and used with the models that
+      clone or with an API server that supports it.
     - **Voice server via API**: “Voice server address” (e.g. http://192.168.1.20:8080/v1: OpenAI, or a llama-server with a
       voice model on another computer on the network, which can also clone My voices), “Voice server key”, “Model on the
       server” and “Voice on the server”.

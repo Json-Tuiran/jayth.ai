@@ -1156,7 +1156,7 @@ def voice_for(cfg, lang, gender):
     if sel.startswith("mia:"):
         v = VS.user_voice(sel[4:])
         if v is not None and VS.VOICE_MODELS.get(mid, {}).get("clone"):
-            return {"voice": "", "ref": v["path"], "name": v["name"]}
+            return {"voice": "", "ref": VS.clone_ref(v), "name": v["name"]}
     pre = VS.model_voices(mid, lang)
     pick = next((v for v in pre if v["id"] == sel), None) or next((v for v in pre if v["gender"] == gender), None) or \
         (pre[0] if pre else None)
@@ -1165,7 +1165,7 @@ def voice_for(cfg, lang, gender):
     mine = VS.user_voices() if VS.VOICE_MODELS.get(mid, {}).get("clone") else []
     mine = [v for v in mine if not v.get("lang") or v.get("lang") == lang] or mine    # mejor una del mismo idioma
     if mine:                                           # sin voz del modelo en ese idioma: una propia, si la hay
-        return {"voice": "", "ref": mine[0]["path"], "name": mine[0]["name"]}
+        return {"voice": "", "ref": VS.clone_ref(mine[0]), "name": mine[0]["name"]}
     return None
 
 
@@ -1216,7 +1216,7 @@ def plan(cfg, lang):
         else:
             sel = str((cfg.get("tts_voices") or {}).get(lang) or "")
             v = VS.user_voice(sel[4:]) if sel.startswith("mia:") else None
-            return {"kind": "api", "voice": cfg.get("tts_api_voice") or "", "ref": v["path"] if v else "",
+            return {"kind": "api", "voice": cfg.get("tts_api_voice") or "", "ref": VS.clone_ref(v) if v else "",
                     "name": v["name"] if v else (cfg.get("tts_api_voice") or ""), "code": lang, "lang": lang, "gender": g,
                     "note": note}
     if eng == "kokoro" and not kokoro_ready():

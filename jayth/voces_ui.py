@@ -282,8 +282,12 @@ class VoicesPanel:
             return
         cfg = core.SET.snapshot()
         langs = [V.lang_name(k) for k, val in (cfg.get("tts_voices") or {}).items() if val == "mia:" + x["id"]]
-        self.mine_state.setText(tr("«%s» lee las respuestas en: %s.") % (x["name"], ", ".join(langs)) if langs else
-                                tr("«%s» aún no se usa para leer: pulsa «Usarla para leer».") % x["name"])
+        text = (tr("«%s» lee las respuestas en: %s.") % (x["name"], ", ".join(langs)) if langs else
+                tr("«%s» aún no se usa para leer: pulsa «Usarla para leer».") % x["name"])
+        q = x.get("quality") or {}
+        if x.get("source") != "diseño" and q and not q.get("good", True):
+            text += "\n" + tr("Consejo para una voz más fiel: %s") % q["notes"][0]
+        self.mine_state.setText(text)
         self.b_use.setEnabled(not langs or V.lang_name(x.get("lang") or self._lang()) not in langs)
 
     def _listen(self):
@@ -507,7 +511,7 @@ class CreateVoiceDialog(QDialog):
             if got:
                 self.audio = got
                 self.b_hear.setEnabled(True)
-                self.state.setText(tr("Grabado: %.0f s. Pulsa «Escuchar» para comprobar que se oye bien.") % VS.audio_seconds(got))
+                self._check(got, tr("Grabado: %.0f s.") % VS.audio_seconds(got))
             else:
                 self.state.setText(tr("No se grabó nada: revisa el micrófono."))
 
@@ -523,7 +527,27 @@ class CreateVoiceDialog(QDialog):
         if p:
             self.audio = p
             self.b_hear.setEnabled(True)
-            self.state.setText(tr("Archivo: %s. Pulsa «Escuchar» para comprobarlo.") % os.path.basename(p))
+            self._check(p, tr("Archivo: %s.") % os.path.basename(p))
+
+    def _check(self, path, head):
+        """Revisa la grabación antes de guardarla (voz útil, volumen, saturación, ruido) y da consejos concretos."""
+        self.state.setText(head + " " + tr("Comprobando la grabación…"))
+
+        def go():
+            import tempfile
+            try:
+                tmp = os.path.join(tempfile.mkdtemp(prefix="jayth_voz_"), "voz.wav")
+                VS._to_wav(path, tmp)
+                q = VS.analyze_voice(tmp)
+                text = head + "\n" + "\n".join(("" if q["good"] else "• ") + n for n in q["notes"])
+                if q["good"]:
+                    text += "\n" + tr("Pulsa «Escuchar» para oírla y «Guardar la voz» para crearla.")
+                else:
+                    text += "\n" + tr("Puedes guardarla igual, o grabar de nuevo para que tu voz salga mejor.")
+                self.state.setText(text)
+            except Exception as e:
+                self.state.setText(head + " " + str(e))
+        QTimer.singleShot(30, go)
 
     def _save(self):
         if not self.audio:

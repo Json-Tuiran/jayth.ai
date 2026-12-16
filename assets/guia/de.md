@@ -423,12 +423,15 @@ Du öffnest sie über das Profilmenü (**Einstellungen**). Änderungen werden au
     - **Meine Stimmen**: **Meine Stimme erstellen…** (sie aufnehmen, indem du einen Text von 20 bis 30 s vorliest, oder
       eine Audio- oder Videodatei wählen; mit Name, Sprache, Typ, **Anhören** zum Prüfen der Aufnahme und der
       Bestätigung, dass es deine Stimme ist oder du die Erlaubnis hast), **Stimme entwerfen…** (mit VoxCPM2, indem du
-      sie beschreibst, z. B. „A young woman, warm and calm“) und **Diese Stimme entfernen**. Mit einer in der Liste
-      gewählten Stimme: **Aufnahme anhören**, **Vorlesen testen** (ein Satz mit dieser Stimme) und
-      **Zum Vorlesen verwenden**. Beim Erstellen wird sie zum Vorlesen in ihrer Sprache gewählt: Die
-      Anhören-Schaltfläche jeder Antwort liest mit ihr vor, und der Agent kann Audios mit deiner Stimme erstellen. Sie
-      werden im Datenordner (voces/) gespeichert und mit den Modellen genutzt, die klonen, oder mit einem API-Server,
-      der das unterstützt.
+      sie beschreibst, z. B. „A young woman, warm and calm“) und **Diese Stimme entfernen**. Beim Aufnehmen oder
+      Auswählen der Datei prüft Jayth die Aufnahme (wie viel brauchbare Sprache sie enthält, ob sie leise, übersteuert
+      oder verrauscht ist) und gibt vor dem Speichern konkrete Tipps; beim Speichern bereitet es eine saubere Kopie für
+      die Modelle vor, die klonen (ohne lange Pausen oder Brummen und mit normaler Lautstärke), und beim Vorlesen
+      gleicht es sie an die Lautstärke der anderen Stimmen an. Mit einer in der Liste gewählten Stimme:
+      **Aufnahme anhören**, **Vorlesen testen** (ein Satz mit dieser Stimme) und **Zum Vorlesen verwenden**. Beim
+      Erstellen wird sie zum Vorlesen in ihrer Sprache gewählt: Die Anhören-Schaltfläche jeder Antwort liest mit ihr
+      vor, und der Agent kann Audios mit deiner Stimme erstellen. Sie werden im Datenordner (voces/) gespeichert und
+      mit den Modellen genutzt, die klonen, oder mit einem API-Server, der das unterstützt.
     - **Stimmserver per API**: „Adresse des Stimmservers“ (z. B. http://192.168.1.20:8080/v1: OpenAI oder ein
       llama-server mit einem Stimmmodell auf einem anderen Computer im Netzwerk, der auch Meine Stimmen klont),
       „Schlüssel des Stimmservers“, „Modell auf dem Server“ und „Stimme auf dem Server“.

@@ -126,6 +126,121 @@ def user_voices():
     return sorted(out, key=lambda v: v.get("created", 0), reverse=True)
 
 
+def _read_mono(path):
+    """WAV de 16 bits → (muestras mono, frecuencia)."""
+    import array as _array
+    with wave.open(path, "rb") as w:
+        ch, rate, sw, n = w.getnchannels(), w.getframerate(), w.getsampwidth(), w.getnframes()
+        if sw != 2:
+            raise RuntimeError(tr("formato de audio no admitido"))
+        a = _array.array("h", w.readframes(n))
+    if ch > 1:
+        a = _array.array("h", (sum(a[i:i + ch]) // ch for i in range(0, len(a), ch)))
+    return a, rate
+
+
+def _frames_db(a, rate, ms=20):
+    import math
+    win = max(1, int(rate * ms / 1000))
+    out = []
+    for i in range(0, len(a) - win + 1, win):
+        seg = a[i:i + win]
+        e = sum(x * x for x in seg[::2]) / max(1, len(seg[::2]))
+        out.append(10 * math.log10(e / 32767.0 ** 2 + 1e-12))
+    return out, win
+
+
+def analyze_voice(path):
+    """¿Sirve esta grabación para crear una voz? Mide la voz útil (sin silencios), su volumen, si se satura y el ruido
+    de fondo, y da consejos concretos. Devuelve {seconds, voiced, level_db, snr_db, clipped, good, notes}."""
+    a, rate = _read_mono(path)
+    secs = len(a) / float(rate or 1)
+    fr, win = _frames_db(a, rate)
+    if not fr:
+        return {"seconds": secs, "voiced": 0.0, "level_db": -90.0, "snr_db": 0.0, "clipped": 0.0, "good": False,
+                "notes": [tr("No se oye nada en la grabación: revisa el micrófono.")]}
+    srt = sorted(fr)
+    noise, speech = srt[len(srt) // 10], srt[int(len(srt) * 0.9)]
+    snr = speech - noise
+    gap = max(3.0, min(10.0, snr / 2))                 # con mucho ruido, la voz apenas destaca: umbral más bajo
+    voiced = sum(1 for x in fr if x > noise + gap and x > -60) * win / float(rate)
+    clipped = sum(1 for x in a[::2] if abs(x) >= 32000) / max(1, len(a[::2]))
+    notes = []
+    if voiced < 8 and snr >= 12:
+        notes.append(tr("Hay poca voz (%d s): para que se parezca más a ti, graba de 15 a 30 segundos hablando.") % round(voiced))
+    if speech < -33:
+        notes.append(tr("Se oye baja: acércate al micrófono o habla un poco más fuerte (Jayth la sube, pero con ella "
+                        "sube también el ruido)."))
+    if clipped > 0.002:
+        notes.append(tr("Está saturada (se oye rota en los momentos fuertes): aléjate un poco del micrófono."))
+    if snr < 18:
+        notes.append(tr("Hay ruido de fondo: graba en un sitio más silencioso para que tu voz salga limpia."))
+    good = not notes
+    if good:
+        notes.append(tr("Buena grabación: %d s de voz, volumen correcto y poco ruido.") % round(voiced))
+    return {"seconds": round(secs, 1), "voiced": round(voiced, 1), "level_db": round(speech, 1),
+            "snr_db": round(speech - noise, 1), "clipped": round(clipped, 4), "good": good, "notes": notes}
+
+
+def prepare_ref(src, dest, max_s=25.0):
+    """Copia limpia de la grabación para los modelos que clonan: sin zumbido grave (paso alto ~70 Hz), sin silencios
+    largos (cada pausa, como mucho 0,15 s), con la voz a un volumen normal (unos -20 dBFS, sin pasar de -1 dBFS) y
+    como mucho `max_s` segundos de voz."""
+    import array as _array, math
+    a, rate = _read_mono(src)
+    k = math.exp(-2 * math.pi * 70.0 / rate)
+    y, px, py = [0.0] * len(a), 0.0, 0.0
+    for i, x in enumerate(a):
+        py = k * (py + x - px)
+        px = x
+        y[i] = py
+    fr, win = _frames_db(_array.array("h", (int(max(-32767, min(32767, v))) for v in y)), rate)
+    if not fr:
+        raise RuntimeError(tr("No se oye nada en la grabación: revisa el micrófono."))
+    srt = sorted(fr)
+    noise = srt[len(srt) // 10]
+    thr = max(noise + 8, -60)
+    keep, quiet = [], 0
+    for j, e in enumerate(fr):
+        if e >= thr:
+            quiet = 0
+            keep.append(j)
+        else:
+            quiet += 1
+            if quiet <= int(0.15 * rate / win):
+                keep.append(j)
+    out = []
+    for j in keep:
+        out.extend(y[j * win:(j + 1) * win])
+        if len(out) >= max_s * rate:
+            break
+    voiced = [v for v in out[::3] if abs(v) > 300] or out[::3] or [1.0]
+    rms = (sum(v * v for v in voiced) / len(voiced)) ** 0.5
+    peak = max(abs(v) for v in out) if out else 1.0
+    g = min(3277.0 / max(rms, 1.0), 29000.0 / max(peak, 1.0), 10.0)
+    pcm = _array.array("h", (int(max(-32767, min(32767, v * g))) for v in out))
+    with wave.open(dest, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm.tobytes())
+    return dest
+
+
+def clone_ref(v):
+    """El audio que se manda al modelo para clonar una voz propia: su copia limpia (se prepara la primera vez, también
+    para las voces creadas antes de existir) o, si no se puede, la grabación tal cual."""
+    if not v:
+        return ""
+    ref = os.path.join(os.path.dirname(v["path"]), "voz_ref.wav")
+    if not os.path.isfile(ref) or os.path.getmtime(ref) < os.path.getmtime(v["path"]):
+        try:
+            prepare_ref(v["path"], ref)
+        except Exception:
+            return v["path"]
+    return ref
+
+
 def user_voice(vid):
     return next((v for v in user_voices() if v["id"] == vid), None)
 
@@ -145,17 +260,31 @@ def add_user_voice(name, audio, source="audio", lang="", gender="", description=
     d = os.path.join(VOICE_DIR, vid)
     os.makedirs(d, exist_ok=True)
     dest = os.path.join(d, "voz.wav")
-    if audio.lower().endswith(".wav"):
-        shutil.copyfile(audio, dest)
+    if source == "diseño" and audio.lower().endswith(".wav"):
+        shutil.copyfile(audio, dest)             # la muestra del modelo, tal cual (48 kHz)
     else:
-        _to_wav(audio, dest)
+        try:
+            _to_wav(audio, dest)                 # a WAV de 16 bits mono (también un WAV de 24 bits o estéreo)
+        except Exception:
+            if not audio.lower().endswith(".wav"):
+                raise
+            shutil.copyfile(audio, dest)
     secs = audio_seconds(dest)
-    if secs < 3:
+    try:
+        q = analyze_voice(dest)
+    except Exception:
+        q = {"voiced": secs, "good": True, "notes": []}
+    if secs < 3 or (q.get("voiced", secs) < 3 and q.get("snr_db", 99) >= 12):
         shutil.rmtree(d, ignore_errors=True)
-        raise RuntimeError(tr("El audio es demasiado corto (%.0f s): hacen falta al menos 10 segundos de voz clara.") % secs)
+        raise RuntimeError(tr("El audio tiene muy poca voz (%.0f s): hacen falta al menos 10 segundos hablando.") % q.get("voiced", secs))
+    try:
+        prepare_ref(dest, os.path.join(d, "voz_ref.wav"))
+    except Exception:
+        pass                                     # se usará la grabación tal cual
     with open(os.path.join(d, "voz.json"), "w", encoding="utf-8") as f:
         json.dump({"name": name.strip() or tr("Mi voz"), "lang": lang, "gender": gender, "source": source,
-                   "description": description, "seconds": round(secs, 1), "created": time.time()}, f, ensure_ascii=False)
+                   "description": description, "seconds": round(secs, 1), "created": time.time(), "quality": q},
+                  f, ensure_ascii=False)
     return vid
 
 

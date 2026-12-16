@@ -431,11 +431,14 @@ options (avec leur nom exact) :
     - **Mes voix** : **Créer ma voix…** (l'enregistrer en lisant un texte de 20 à 30 s, ou choisir un fichier audio ou
       vidéo ; avec un nom, une langue, un type, **Écouter** pour vérifier l'enregistrement et la confirmation que c'est
       votre voix ou que vous avez l'autorisation), **Concevoir une voix…** (avec VoxCPM2, en la décrivant, p. ex.
-      « A young woman, warm and calm ») et **Supprimer cette voix**. Avec une voix sélectionnée dans la liste :
-      **Écouter l'enregistrement**, **Tester la lecture** (une phrase avec cette voix) et **L'utiliser pour lire**. Une
-      fois créée, elle est choisie pour lire dans sa langue : le bouton d'écoute de chaque réponse lit avec elle et
-      l'agent peut créer des audios avec votre voix. Elles sont stockées dans le dossier de données (voces/) et
-      utilisées avec les modèles qui clonent ou avec un serveur par API qui le permet.
+      « A young woman, warm and calm ») et **Supprimer cette voix**. Lors de l'enregistrement ou du choix du fichier,
+      Jayth vérifie l'enregistrement (quantité de voix utile, son faible, saturé ou bruit de fond) et donne des conseils
+      concrets avant de la sauvegarder ; à la sauvegarde, il prépare une copie propre pour les modèles qui clonent (sans
+      longs silences ni bourdonnement, à un volume normal), et à la lecture il l'ajuste au volume des autres voix. Avec
+      une voix sélectionnée dans la liste : **Écouter l'enregistrement**, **Tester la lecture** (une phrase avec cette
+      voix) et **L'utiliser pour lire**. Une fois créée, elle est choisie pour lire dans sa langue : le bouton d'écoute
+      de chaque réponse lit avec elle et l'agent peut créer des audios avec votre voix. Elles sont stockées dans le
+      dossier de données (voces/) et utilisées avec les modèles qui clonent ou avec un serveur par API qui le permet.
     - **Serveur vocal par API** : « Adresse du serveur vocal » (p. ex. http://192.168.1.20:8080/v1 : OpenAI, ou un
       llama-server avec un modèle vocal sur un autre ordinateur du réseau, qui clone aussi Mes voix), « Clé du serveur
       vocal », « Modèle sur le serveur » et « Voix sur le serveur ».

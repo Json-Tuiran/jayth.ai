@@ -98,6 +98,42 @@ class VozPropia(unittest.TestCase):
         self.assertLessEqual(max(a), 30000)
         self.assertFalse(VS.level_wav(p))                   # ya nivelada: no se vuelve a tocar
 
+    def _habla(self, amp, secs=14, ruido=40, rate=24000):
+        """Algo parecido a hablar: ráfagas de 0,4 s con pausas de 0,25 s y un ruido de fondo bajo."""
+        import random
+        random.seed(3)
+        a = array.array("h")
+        for i in range(int(secs * rate)):
+            on = (i % int(0.65 * rate)) < int(0.4 * rate)
+            v = (amp if (i // 20) % 2 else -amp) if on else 0
+            a.append(int(max(-32767, min(32767, v + random.gauss(0, ruido)))))
+        p = os.path.join(tempfile.mkdtemp(), "voz.wav")
+        with wave.open(p, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(a.tobytes())
+        return p
+
+    def test_revisar_grabacion(self):
+        q = VS.analyze_voice(self._habla(5000))
+        self.assertTrue(q["good"], q)
+        self.assertGreater(q["voiced"], 7)
+        q = VS.analyze_voice(self._habla(32767))
+        self.assertFalse(q["good"])
+        self.assertTrue(any("satur" in n.lower() for n in q["notes"]), q)
+        q = VS.analyze_voice(self._habla(5000, secs=5))
+        self.assertTrue(any("poca voz" in n.lower() for n in q["notes"]), q)
+
+    def test_copia_limpia_para_clonar(self):
+        src = self._habla(1200)                             # baja y con pausas
+        ref = VS.prepare_ref(src, os.path.join(tempfile.mkdtemp(), "ref.wav"))
+        self.assertLess(VS.audio_seconds(ref), VS.audio_seconds(src))      # pausas recortadas
+        with wave.open(ref) as w:
+            a = array.array("h", w.readframes(w.getnframes()))
+        self.assertGreater(max(a), 3000)                    # a un volumen normal
+        self.assertLessEqual(max(a), 29500)
+
     def test_trozos_grandes_con_voz_clonada(self):
         units = [("Frase número %d con algo de texto para leer." % i, False) for i in range(60)]
         c = V.Chunker(units, 220, 700, fixed=True)

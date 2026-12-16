@@ -377,8 +377,11 @@ Se abren desde el menú del perfil (**Ajustes**). Los cambios se guardan solos. 
     - **Mis voces**: **Crear mi voz…** (grabarla leyendo un texto de 20 a 30 s, o elegir un archivo de audio o de vídeo; con nombre,
       idioma, tipo, **Escuchar** para comprobar la grabación y la confirmación de que es tu voz o tienes permiso),
       **Diseñar una voz…** (con VoxCPM2, describiéndola, p. ej. «A young woman, warm and calm») y **Quitar esta voz**.
-      Con una voz elegida en la lista: **Escuchar la grabación**, **Probar cómo lee** (una frase con esa voz) y **Usarla
-      para leer**. Al crearla queda elegida para leer en su idioma: el botón de escuchar de cada respuesta lee con ella y
+      Al grabar o elegir el archivo, Jayth revisa la grabación (cuánta voz útil tiene, si suena baja, saturada o con
+      ruido de fondo) y da consejos concretos antes de guardarla; al guardarla prepara una copia limpia para los modelos
+      que clonan (sin silencios largos ni zumbido y a un volumen normal), y al leer la lleva al volumen de las demás
+      voces. Con una voz elegida en la lista: **Escuchar la grabación**, **Probar cómo lee** (una frase con esa voz) y
+      **Usarla para leer**. Al crearla queda elegida para leer en su idioma: el botón de escuchar de cada respuesta lee con ella y
       el agente puede crear audios con tu voz. Se guardan en la carpeta de datos (voces/) y se usan con los modelos que
       clonan o con un servidor por API que lo admita.
     - **Servidor de voz por API**: «Dirección del servidor de voz» (p. ej. http://192.168.1.20:8080/v1: OpenAI, o un

@@ -399,10 +399,14 @@ esatto):
     - **Le mie voci**: **Crea la mia voce…** (registrarla leggendo un testo di 20-30 s, o scegliere un file audio o
       video; con nome, lingua, tipo, **Ascolta** per controllare la registrazione e la conferma che è la tua voce o che
       hai il permesso), **Progetta una voce…** (con VoxCPM2, descrivendola, ad es. «A young woman, warm and calm») e
-      **Rimuovi questa voce**. Con una voce scelta nell'elenco: **Ascolta la registrazione**, **Prova come legge** (una
-      frase con quella voce) e **Usala per leggere**. Quando la crei viene scelta per leggere nella sua lingua: il
-      pulsante di ascolto di ogni risposta legge con essa e l'agente può creare audio con la tua voce. Si salvano nella
-      cartella dei dati (voces/) e si usano con i modelli che clonano o con un server via API che lo supporti.
+      **Rimuovi questa voce**. Quando registri o scegli il file, Jayth controlla la registrazione (quanta voce utile
+      contiene, se è bassa, saturata o con rumore di fondo) e dà consigli concreti prima di salvarla; al salvataggio
+      prepara una copia pulita per i modelli che clonano (senza lunghi silenzi né ronzio e a volume normale), e in
+      lettura la porta al volume delle altre voci. Con una voce scelta nell'elenco: **Ascolta la registrazione**,
+      **Prova come legge** (una frase con quella voce) e **Usala per leggere**. Quando la crei viene scelta per leggere
+      nella sua lingua: il pulsante di ascolto di ogni risposta legge con essa e l'agente può creare audio con la tua
+      voce. Si salvano nella cartella dei dati (voces/) e si usano con i modelli che clonano o con un server via API che
+      lo supporti.
     - **Server vocale via API**: «Indirizzo del server vocale» (ad es. http://192.168.1.20:8080/v1: OpenAI, o un
       llama-server con un modello vocale su un altro computer della rete, che clona anche le Mie voci), «Chiave del
       server vocale», «Modello sul server» e «Voce sul server».

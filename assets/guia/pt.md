@@ -387,10 +387,13 @@ exato):
     - **Minhas vozes**: **Criar minha voz…** (gravá-la lendo um texto de 20 a 30 s, ou escolher um arquivo de áudio ou
       de vídeo; com nome, idioma, tipo, **Ouvir** para conferir a gravação e a confirmação de que é a sua voz ou de que
       você tem permissão), **Criar voz por descrição…** (com o VoxCPM2, descrevendo-a, por ex. “A young woman, warm and
-      calm”) e **Remover esta voz**. Com uma voz escolhida na lista: **Ouvir a gravação**, **Testar como lê** (uma
-      frase com essa voz) e **Usar para ler**. Ao criá-la, ela fica escolhida para ler no idioma dela: o botão de ouvir
-      de cada resposta lê com ela e o agente pode criar áudios com a sua voz. Ficam guardadas na pasta de dados (voces/)
-      e são usadas com os modelos que clonam ou com um servidor por API que permita isso.
+      calm”) e **Remover esta voz**. Ao gravar ou escolher o arquivo, o Jayth verifica a gravação (quanta voz útil tem,
+      se está baixa, saturada ou com ruído de fundo) e dá dicas concretas antes de salvá-la; ao salvá-la, prepara uma
+      cópia limpa para os modelos que clonam (sem silêncios longos nem zumbido e com volume normal), e ao ler a ajusta
+      ao volume das outras vozes. Com uma voz escolhida na lista: **Ouvir a gravação**, **Testar como lê** (uma frase
+      com essa voz) e **Usar para ler**. Ao criá-la, ela fica escolhida para ler no idioma dela: o botão de ouvir de
+      cada resposta lê com ela e o agente pode criar áudios com a sua voz. Ficam guardadas na pasta de dados (voces/) e
+      são usadas com os modelos que clonam ou com um servidor por API que permita isso.
     - **Servidor de voz por API**: “Endereço do servidor de voz” (por ex. http://192.168.1.20:8080/v1: a OpenAI, ou um
       llama-server com um modelo de voz em outro computador da rede, que também clona Minhas vozes), “Chave do servidor
       de voz”, “Modelo no servidor” e “Voz no servidor”.
