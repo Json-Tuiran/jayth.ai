@@ -278,6 +278,8 @@ def _inline_code(code):
     c = code.strip()
     if not c:
         return ""
+    if re.fullmatch(r"[A-Za-z]:[\\/]?", c):                                    # una unidad: «E:» → «E»
+        return c[0].upper()
     if _PATH.fullmatch(c) or (re.search(r"[\\/]", c) and " " not in c) or \
             re.match(r"^(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{1,2}[\\/])", c):          # una ruta (también con espacios)
         return re.sub(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])", " ", _base(c))
@@ -374,7 +376,8 @@ def speakable(md):
     t = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", t)                                  # imágenes
     t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)                               # enlaces: su texto
     t = re.sub(r"`([^`\n]+)`", lambda m: _mark("c", _inline_code(m.group(1))), t)
-    t = _URL.sub(lambda m: re.sub(r"^www\.", "", m.group(1)), t)                 # direcciones: solo el sitio
+    t = _URL.sub(lambda m: re.sub(r"^www\.", "", m.group(1)).rstrip(".,:;!?") + (m.group(0)[-1] if m.group(0)[-1] in ".,:;!?" else ""),
+               t)                                                                # direcciones: solo el sitio
     t = _PATH.sub(lambda m: _base(m.group(0)), t)
     t = _EMOJI.sub("", t)
     t = re.sub(r"<[^>\n]{1,40}>", " ", t)                                        # etiquetas HTML sueltas
@@ -464,7 +467,7 @@ _UNITS = {
            "km": "chilometri", "kg": "chili", "min": "minuti", "h": "ore", "s": "secondi"},
 }
 # cómo suenan en español nombres y siglas que una voz española leería letra a letra o a la española
-_SAY_ES = {"Jayth": "Yait", "GitHub": "Guit jab", "YouTube": "Yutub", "WhatsApp": "Guasap", "Google": "Gúgol",
+_SAY_ES = {"Jayth": "Yait", "jayth": "Yait", "JAYTH": "Yait", "GitHub": "Guit jab", "YouTube": "Yutub", "WhatsApp": "Guasap", "Google": "Gúgol",
            "Microsoft": "Máicrosoft", "Windows": "Uíndous", "Python": "Páiton", "JSON": "yéison", "PDF": "pe de efe",
            "USB": "u ese be", "CPU": "ce pe u", "GPU": "ge pe u", "API": "a pe i", "URL": "u erre ele", "PC": "pe ce",
            "IA": "i a", "llama.cpp": "llama ce pe pe", "Hugging Face": "Jáguin Feis", "software": "sóftuer",
