@@ -11,8 +11,50 @@ from . import paths, osys
 from .i18n import tr
 
 HOME = os.path.join(paths.RUNTIME_DIR, "voice")
-MODELS = {"tiny": tr("Muy rápido, menos preciso (75 MB)"), "base": tr("Equilibrado (145 MB)"),
-          "small": tr("El más preciso, recomendado (480 MB)")}
+# modelos del dictado (Whisper con faster-whisper): de menos a más preciso. «auto» elige según el equipo (auto_model).
+# El catálogo de componentes puede sumar modelos nuevos (y decir a cuál sustituyen) sin publicar otra versión de Jayth.
+DICT_MODELS = {
+    "tiny": {"name": "Tiny", "repo": "Systran/faster-whisper-tiny", "mb": 75, "desc": tr("Muy rápido, menos preciso")},
+    "base": {"name": "Base", "repo": "Systran/faster-whisper-base", "mb": 145, "desc": tr("Equilibrado")},
+    "small": {"name": "Small", "repo": "Systran/faster-whisper-small", "mb": 480, "desc": tr("Preciso")},
+    "medium": {"name": "Medium", "repo": "Systran/faster-whisper-medium", "mb": 1530, "desc": tr("Más preciso; algo más lento")},
+    "large-v3-turbo": {"name": "Turbo", "repo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo", "mb": 1620,
+                       "desc": tr("Casi la máxima precisión; para equipos potentes")},
+    "large-v3": {"name": "Large-v3", "repo": "Systran/faster-whisper-large-v3", "mb": 3090,
+                 "desc": tr("La máxima precisión; lento sin un procesador potente")},
+}
+def _models_text():
+    from . import i18n
+    return {k: "%s (%s)" % (m["desc"], i18n.size(m["mb"] * 1000 * 1000)) for k, m in DICT_MODELS.items()}
+
+
+MODELS = _models_text()
+
+
+def auto_model(hw=None):
+    """El modelo del dictado que mejor va en este equipo (el dictado usa el procesador): más núcleos y memoria, más
+    precisión sin que la espera tras hablar se alargue."""
+    if hw is None:
+        try:
+            from . import core
+            hw = core._hardware()
+        except Exception:
+            hw = {}
+    cores, ram = int(hw.get("cores") or 2), (hw.get("ram") or 8 << 30) / float(1 << 30)
+    if ram < 6 or cores < 2:
+        return "base"
+    if cores < 4:
+        return "small"
+    if cores < 8 or ram < 16:
+        return "medium"
+    return "large-v3-turbo"
+
+
+def resolve_model(model):
+    """«auto» → el que toque en este equipo; uno desconocido → base."""
+    if model == "auto" or not model:
+        return auto_model()
+    return model if model in DICT_MODELS else "base"
 # frase de contexto para Whisper en cada idioma: le dice el idioma, que escriba con tildes y puntuación, y el nombre Jayth
 PROMPTS = {"es": "Hola, Jayth. Transcripción en español, con tildes y signos de puntuación.",
            "en": "Hi, Jayth. A transcription in English, with punctuation.",
@@ -57,6 +99,40 @@ text = " ".join(s.text.strip() for s in segments).strip()
 print("JAYTH_JSON " + json.dumps({"text": text, "language": info.language}, ensure_ascii=False))
 '''
 
+# el dictado encendido: recibe por la entrada una línea JSON por grabación y responde con el texto. El modelo se carga
+# una vez (o cuando se elige otro) y se queda en memoria mientras se use.
+DICTATE_SERVER = r'''
+import sys, json, wave
+import numpy as np
+from faster_whisper import WhisperModel
+from faster_whisper.utils import download_model
+root = sys.argv[1]
+loaded, model = None, None
+print("JAYTH_READY", flush=True)
+for line in sys.stdin:
+    try:
+        q = json.loads(line)
+        if q["repo"] != loaded:
+            model = WhisperModel(download_model(q["repo"], cache_dir=root, local_files_only=True), device="cpu", compute_type="int8")
+            loaded = q["repo"]
+        if q.get("wav"):
+            with wave.open(q["wav"], "rb") as w:
+                ch, rate, n = w.getnchannels(), w.getframerate(), w.getnframes()
+                audio = np.frombuffer(w.readframes(n), dtype=np.int16).astype(np.float32) / 32768.0
+            if ch > 1:
+                audio = audio.reshape(-1, ch).mean(axis=1)
+            if rate != 16000 and len(audio):
+                audio = np.interp(np.linspace(0, len(audio) - 1, int(len(audio) * 16000 / rate)), np.arange(len(audio)), audio).astype(np.float32)
+            segments, info = model.transcribe(audio, language=q.get("lang") or None, vad_filter=True, beam_size=5,
+                                              initial_prompt=q.get("prompt") or "Jayth.", condition_on_previous_text=False)
+            text = " ".join(x.text.strip() for x in segments).strip()
+            print("JAYTH_JSON " + json.dumps({"text": text, "language": info.language}, ensure_ascii=False), flush=True)
+        else:
+            print("JAYTH_JSON " + json.dumps({"text": ""}), flush=True)      # solo cargar el modelo (calentar)
+    except Exception as e:
+        print("JAYTH_ERR " + str(e).replace("\n", " ")[:400], flush=True)
+'''
+
 DOWNLOAD = r'''
 import sys
 from faster_whisper.utils import download_model
@@ -95,14 +171,20 @@ def _explain(stderr, what):
     return "%s: %s" % (what, key[:240] or tr("error desconocido"))
 
 
+def model_dir(model):
+    repo = DICT_MODELS.get(model, {}).get("repo") or "Systran/faster-whisper-%s" % model
+    return os.path.join(HOME, "models", "models--" + repo.replace("/", "--"))
+
+
 def model_ready(model="base"):
-    root = os.path.join(HOME, "models", "models--Systran--faster-whisper-%s" % model)
+    root = model_dir(resolve_model(model))
     return os.path.isdir(os.path.join(root, "snapshots")) and any(
         os.path.isfile(os.path.join(root, "snapshots", d, "model.bin")) for d in os.listdir(os.path.join(root, "snapshots")))
 
 
 def ensure_model(model="base", tries=3):
     """Descarga (una vez) el modelo de voz elegido, con reintentos."""
+    model = resolve_model(model)
     if model_ready(model):
         return
     script = os.path.join(HOME, "descargar_modelo.py")
@@ -110,7 +192,7 @@ def ensure_model(model="base", tries=3):
         f.write(DOWNLOAD)
     err = b""
     for _ in range(tries):
-        r = subprocess.run([env_python(), script, model, os.path.join(HOME, "models")], capture_output=True, timeout=1800,
+        r = subprocess.run([env_python(), script, DICT_MODELS[model]["repo"], os.path.join(HOME, "models")], capture_output=True, timeout=3600,
                            env=_env(), **osys.popen_kwargs())
         if r.returncode == 0 and model_ready(model):
             return
@@ -138,18 +220,116 @@ def ensure_stt(progress=None, stop=None, model="base"):
     return env_python()
 
 
+class DictationWorker:
+    """El dictado encendido con el modelo cargado: el primer dictado lo arranca (unos segundos) y los siguientes van
+    directos. Se apaga solo tras IDLE segundos sin usarse, para devolver la memoria (Medium ocupa ~1 GB)."""
+    IDLE = 300
+
+    def __init__(self):
+        import threading
+        self.proc, self.last = None, 0.0
+        self.lock = threading.Lock()
+
+    def _start(self):
+        import threading
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        script = os.path.join(HOME, "dictar.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(DICTATE_SERVER)
+        self.errlog = os.path.join(HOME, "ultimo_error.txt")
+        err = open(self.errlog, "w", encoding="utf-8")
+        try:
+            self.proc = subprocess.Popen([env_python(), script, os.path.join(HOME, "models")], stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=err, env=_env(), cwd=HOME, text=True, encoding="utf-8",
+                                         bufsize=1, **osys.popen_kwargs(interactive=True))
+        finally:
+            err.close()
+        guard = threading.Timer(120, self.close)          # si se queda colgado al arrancar, se cierra (readline termina)
+        guard.daemon = True
+        guard.start()
+        try:
+            line = self.proc.stdout.readline() if self.proc is not None else ""
+        finally:
+            guard.cancel()
+        if not line.startswith("JAYTH_READY"):
+            self.close()
+            raise RuntimeError(_explain(open(self.errlog, encoding="utf-8", errors="replace").read(), tr("No se pudo preparar el dictado")))
+        threading.Thread(target=self._idle, daemon=True).start()
+
+    def _idle(self):
+        while self.proc is not None and self.proc.poll() is None:
+            time.sleep(15)
+            if time.time() - self.last > self.IDLE and not self.lock.locked():
+                self.close()
+
+    def ask(self, q, timeout=600):
+        """Manda una petición y espera su respuesta: {'text', 'language'}."""
+        import threading
+        with self.lock:
+            self._start()
+            self.last = time.time()
+            self.proc.stdin.write(json.dumps(q, ensure_ascii=False) + "\n")
+            self.proc.stdin.flush()
+            guard = threading.Timer(timeout, self.close)
+            guard.daemon = True
+            guard.start()
+            try:
+                line = self.proc.stdout.readline() if self.proc is not None else ""
+            finally:
+                guard.cancel()
+            self.last = time.time()
+        if line.startswith("JAYTH_JSON "):
+            return json.loads(line[11:])
+        self.close()
+        raise RuntimeError(_explain(line[10:] if line.startswith("JAYTH_ERR") else "", tr("No se pudo transcribir")))
+
+    def close(self):
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                osys.kill_tree(self.proc.pid)
+            except Exception:
+                pass
+        self.proc = None
+
+
+DICTATION = DictationWorker()
+
+
+def warm_dictation(model="auto"):
+    """Enciende el dictado y carga el modelo (al empezar a grabar), para que al terminar de hablar responda antes."""
+    import threading
+    if not stt_ready():
+        return
+    model = resolve_model(model)
+    if not model_ready(model):
+        return
+
+    def go():
+        try:
+            DICTATION.ask({"repo": DICT_MODELS[model]["repo"]})
+        except Exception:
+            pass
+    threading.Thread(target=go, daemon=True).start()
+
+
 def transcribe(wav_path, model="base", lang="", timeout=600):
     """Texto de una grabación (si falta el modelo elegido, lo descarga antes). `lang`: el ajuste «Idioma del dictado»
     ('' = el de la interfaz, 'auto' = detectarlo, o un código)."""
     if not stt_ready():
         raise RuntimeError(tr("El dictado aún no está preparado."))
-    model = model if model in MODELS else "base"
+    model = resolve_model(model)
     ensure_model(model)
+    lang = dictation_lang(lang)
+    try:
+        return DICTATION.ask({"repo": DICT_MODELS[model]["repo"], "wav": os.path.abspath(wav_path), "lang": lang,
+                              "prompt": PROMPTS.get(lang, "Jayth.")}, timeout)["text"]
+    except RuntimeError:
+        pass                                            # si el dictado encendido falla, como antes: un proceso para esta grabación
     script = os.path.join(HOME, "transcribir.py")
     with open(script, "w", encoding="utf-8") as f:
         f.write(TRANSCRIBE)
-    lang = dictation_lang(lang)
-    r = subprocess.run([env_python(), script, wav_path, model, os.path.join(HOME, "models"), lang, PROMPTS.get(lang, "Jayth.")],
+    r = subprocess.run([env_python(), script, wav_path, DICT_MODELS[model]["repo"], os.path.join(HOME, "models"), lang, PROMPTS.get(lang, "Jayth.")],
                        capture_output=True, timeout=timeout, env=_env(), **osys.popen_kwargs())
     out = r.stdout.decode("utf-8", "replace")
     for line in out.splitlines():

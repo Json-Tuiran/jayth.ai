@@ -686,8 +686,13 @@ class SettingsDialog(QDialog):
                             (tr("Español"), "es"), (tr("Inglés"), "en"), (tr("Portugués"), "pt"), (tr("Francés"), "fr"),
                             (tr("Alemán"), "de"), (tr("Italiano"), "it"), (tr("Japonés"), "ja"), (tr("Chino"), "zh")],
                    help=tr("Con el idioma fijado, el dictado no confunde tu voz con otro idioma, sobre todo en frases cortas."))
-        self.field(v, "voice_model", tr("Precisión del dictado"), "choice", choices=[("%s: %s" % (k.capitalize(), d), k) for k, d in _voice.MODELS.items()],
-                   help=tr("El dictado funciona en tu equipo. El modelo elegido se descarga la primera vez que lo uses."))
+        auto = _voice.DICT_MODELS[_voice.auto_model()]["name"]
+        self.field(v, "voice_model", tr("Precisión del dictado"), "choice",
+                   choices=[(tr("Automática: la mejor para tu equipo (ahora, %s)") % auto, "auto")] +
+                           [("%s: %s" % (_voice.DICT_MODELS[k]["name"], d), k) for k, d in _voice.MODELS.items()],
+                   help=tr("El dictado funciona en tu equipo, con Whisper. Cuanto más grande el modelo, más preciso y más "
+                           "lento; «Automática» elige según tu procesador y tu memoria. El modelo elegido se descarga la "
+                           "primera vez que lo uses."))
         self._section(v, tr("Memoria"))
         v.addWidget(lbl(tr("Lo que %s recuerda de ti entre conversaciones (lo guarda cuando le dices algo duradero, como «uso pnpm»). "
                         "Puedes editarlo o borrarlo.") % APP_NAME, "faint"))

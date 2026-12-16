@@ -413,11 +413,15 @@ options (avec leur nom exact) :
       **Télécharger le modèle vocal**, **Installer le moteur** s'il manque, **Supprimer le modèle vocal** et « Voix en
       <langue> » (pour la langue du test : une voix du modèle ou l'une de Mes voix ; Automatique choisit selon le type
       de voix). Tout fonctionne sans internet ; sans carte graphique, ZONOS3 est un peu plus lent que le temps réel.
-    - **Mes voix** : **Créer ma voix…** (l'enregistrer en lisant un texte de 20 à 30 s, ou choisir un fichier audio ;
-      avec un nom, une langue, un type et la confirmation que c'est votre voix ou que vous avez l'autorisation),
-      **Concevoir une voix…** (avec VoxCPM2, en la décrivant, p. ex. « A young woman, warm and calm ») et **Supprimer
-      cette voix**. Elles sont stockées dans le dossier de données (voces/) et utilisées avec les modèles qui clonent ou
-      avec un serveur par API qui le permet.
+    - **Mes voix** : **Créer ma voix…** (l'enregistrer en lisant un texte de 20 à 30 s, ou choisir un fichier audio ou
+      vidéo, comme celui que vous enregistrez avec votre téléphone ; avec un nom, une langue, un type, **Écouter** pour
+      vérifier l'enregistrement et la confirmation que c'est votre voix ou que vous avez l'autorisation),
+      **Concevoir une voix…** (avec VoxCPM2, en la décrivant, p. ex. « A young woman, warm and calm ») et
+      **Supprimer cette voix**. Avec une voix sélectionnée dans la liste : **Écouter l'enregistrement**,
+      **Tester la lecture** (une phrase avec cette voix) et **L'utiliser pour lire**. Une fois créée, elle est choisie
+      pour lire dans sa langue : le bouton d'écoute de chaque réponse lit avec elle et l'agent peut créer des audios
+      avec votre voix. Elles sont stockées dans le dossier de données (voces/) et utilisées avec les modèles qui
+      clonent ou avec un serveur par API qui le permet.
     - **Serveur vocal par API** : « Adresse du serveur vocal » (p. ex. http://192.168.1.20:8080/v1 : OpenAI, ou un
       llama-server avec un modèle vocal sur un autre ordinateur du réseau, qui clone aussi Mes voix), « Clé du serveur
       vocal », « Modèle sur le serveur » et « Voix sur le serveur ».
@@ -426,7 +430,10 @@ options (avec leur nom exact) :
       Azure Speech » et « Région Azure Speech ». Si la voix choisie ne démarre pas, la voix du système lit et la raison
       est indiquée.
     - **Dictée** : « Langue de la dictée » (par défaut celle de l'interface, ou détection automatique) et « Précision
-      de la dictée » (Small, la plus précise, par défaut).
+      de la dictée » : les modèles Whisper, du moins au plus précis et lent (Tiny, Base, Small, Medium, Turbo et
+      Large-v3) ; par défaut « Automatique », qui choisit selon le processeur et la mémoire de l'ordinateur (p. ex.
+      Medium sur un portable à 4 cœurs). Le modèle choisi est téléchargé la première fois qu'il est utilisé, et les
+      modèles de dictée se mettent aussi à jour depuis Paramètres › Mises à jour.
     - **L'agent crée aussi de l'audio** : si vous le lui demandez, il convertit un texte en fichier audio avec une voix
       (narrations, voix off, voix pour des vidéos), vous indique les voix disponibles et crée de nouvelles voix (conçues
       ou clonées à partir d'un audio ; vous confirmez chaque clonage).
@@ -479,9 +486,10 @@ options (avec leur nom exact) :
     et **Installer**, **Annuler** ou **Retirer**.
   - **Images créées :** « Taille des images » (Automatique, 512, 768 ou 1024 px) et « Dossier où elles sont enregistrées ».
 - **Musique :** l'agent crée des chansons (voix et accompagnement) ou de la musique sans paroles pour des vidéos, des
-  présentations ou des publicités quand vous le lui demandez, sur votre ordinateur et sans internet ; cela prend
-  quelques minutes (plus sans carte graphique). « Modèle musical » : YuE2 3B (5 Go, usage non commercial uniquement)
-  ou MiniMax Music 3 (15 Go, meilleure qualité, usage commercial permis en affichant son nom ; mieux avec une carte
+  présentations ou des publicités quand vous le lui demandez, sur votre ordinateur et sans internet. Avec une carte
+  graphique, cela prend quelques minutes ; sans, il utilise un mode rapide (qualité un peu moindre) et met environ
+  6 minutes pour 20 secondes de musique. « Modèle musical » : YuE2 3B (5 Go, usage non commercial uniquement) ou
+  MiniMax Music 3 (15 Go, meilleure qualité, usage commercial permis en affichant son nom ; mieux avec une carte
   graphique de 16 Go), avec **Télécharger le modèle musical**, **Installer le moteur** s'il manque et
   **Supprimer le modèle musical** ; il prévient si l'ordinateur a peu de mémoire. Il n'imite pas d'artistes réels et
   ne copie pas de chansons : le style se décrit avec des genres, un tempo, des instruments et une voix, et les paroles

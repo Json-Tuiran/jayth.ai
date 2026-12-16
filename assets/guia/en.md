@@ -370,18 +370,25 @@ names):
       it's missing, **Remove the voice model** and “Voice in <language>” (for the test language: one of the model's
       voices or one of My voices; Automatic picks by voice type). Everything works offline; without a graphics card
       ZONOS3 runs a bit slower than real time.
-    - **My voices**: **Create my voice…** (record it by reading a 20–30 s text, or choose an audio file; with a name,
-      language, type and confirmation that it's your voice or you have permission), **Design a voice…** (with VoxCPM2, by
-      describing it, e.g. “A young woman, warm and calm”) and **Remove this voice**. They're saved in the data folder
-      (voces/) and used with the models that clone or with an API server that supports it.
+    - **My voices**: **Create my voice…** (record it by reading a 20–30 s text, or choose an audio or video file, like
+      one you record with your phone; with a name, language, type, **Listen** to check the recording and confirmation
+      that it's your voice or you have permission), **Design a voice…** (with VoxCPM2, by describing it, e.g. “A young
+      woman, warm and calm”) and **Remove this voice**. With a voice selected in the list: **Listen to the recording**,
+      **Test how it reads** (a sentence with that voice) and **Use it for reading**. When you create it, it's chosen for
+      reading in its language: the listen button on each answer reads with it and the agent can create audio with your
+      voice. They're saved in the data folder (voces/) and used with the models that clone or with an API server that
+      supports it.
     - **Voice server via API**: “Voice server address” (e.g. http://192.168.1.20:8080/v1: OpenAI, or a llama-server with a
       voice model on another computer on the network, which can also clone My voices), “Voice server key”, “Model on the
       server” and “Voice on the server”.
     - **Natural voices** (Kokoro): **Prepare the natural voices** (about 400 MB; Spanish, English, Portuguese, French and
       Italian), **Reinstall the natural voices** and **Remove the natural voices**. Azure: “Azure Speech key” and “Azure
       Speech region”. If the chosen voice doesn't start, the system voice reads and the reason is shown.
-    - **Dictation**: “Dictation language” (the interface language by default, or auto-detect) and “Dictation accuracy”
-      (Small, the most accurate, by default).
+    - **Dictation**: “Dictation language” (the interface language by default, or auto-detect) and “Dictation accuracy”:
+      the Whisper models, from least to most accurate and slow (Tiny, Base, Small, Medium, Turbo and Large-v3); by
+      default “Automatic”, which picks one based on the computer's processor and memory (e.g. Medium on a 4-core
+      laptop). The chosen model is downloaded the first time it's used, and the dictation models are also updated from
+      Settings › Updates.
     - **The agent also creates audio**: if you ask, it turns a text into an audio file with a voice (narrations,
       voice-overs, voices for videos), tells you which voices are available and creates new voices (designed or cloned
       from an audio file; you confirm each cloning).
@@ -429,11 +436,12 @@ names):
     **Remove**.
   - **Created images:** “Image size” (Automatic, 512, 768 or 1024 px) and “Folder where they're saved”.
 - **Music:** the agent creates songs (vocals and accompaniment) or music without lyrics for videos, presentations or
-  ads when you ask, on your computer and offline; it takes a few minutes (longer without a graphics card). “Music
-  model”: YuE2 3B (5 GB, non-commercial use only) or MiniMax Music 3 (15 GB, higher quality, commercial use allowed if
-  you display its name; best with a 16 GB graphics card), with **Download the music model**, **Install the engine** if
-  it's missing and **Remove the music model**; it warns you if the computer is low on memory. It doesn't imitate real
-  artists or copy songs: the style is described with genres, tempo, instruments and voice, and the lyrics are original.
+  ads when you ask, on your computer and offline. With a graphics card it takes a few minutes; without one it uses a
+  fast mode (slightly lower quality) and takes about 6 minutes for every 20 seconds of music. “Music model”: YuE2 3B
+  (5 GB, non-commercial use only) or MiniMax Music 3 (15 GB, higher quality, commercial use allowed if you display its
+  name; best with a 16 GB graphics card), with **Download the music model**, **Install the engine** if it's missing
+  and **Remove the music model**; it warns you if the computer is low on memory. It doesn't imitate real artists or
+  copy songs: the style is described with genres, tempo, instruments and voice, and the lyrics are original.
 - **Data and privacy:** the data folder (**Open folder**).
   - **Conversations:** **Export conversations (Markdown)…**, free up space from unused images and delete all
     conversations.

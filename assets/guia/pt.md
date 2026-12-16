@@ -369,18 +369,25 @@ exato):
       **Instalar o motor** se faltar, **Remover o modelo de voz** e “Voz em <idioma>” (para o idioma do teste: uma do
       modelo ou uma de Minhas vozes; Automática escolhe pelo tipo de voz). Tudo funciona sem internet; sem placa de
       vídeo o ZONOS3 fica um pouco mais lento que o tempo real.
-    - **Minhas vozes**: **Criar minha voz…** (gravá-la lendo um texto de 20 a 30 s, ou escolher um arquivo de áudio; com
-      nome, idioma, tipo e a confirmação de que é a sua voz ou de que você tem permissão), **Criar voz por descrição…**
-      (com o VoxCPM2, descrevendo-a, por ex. “A young woman, warm and calm”) e **Remover esta voz**. Ficam guardadas na
-      pasta de dados (voces/) e são usadas com os modelos que clonam ou com um servidor por API que permita isso.
+    - **Minhas vozes**: **Criar minha voz…** (gravá-la lendo um texto de 20 a 30 s, ou escolher um arquivo de áudio ou
+      de vídeo, como o que você grava com o celular; com nome, idioma, tipo, **Ouvir** para conferir a gravação e a
+      confirmação de que é a sua voz ou de que você tem permissão), **Criar voz por descrição…** (com o VoxCPM2,
+      descrevendo-a, por ex. “A young woman, warm and calm”) e **Remover esta voz**. Com uma voz escolhida na lista:
+      **Ouvir a gravação**, **Testar como lê** (uma frase com essa voz) e **Usar para ler**. Ao criá-la, ela fica
+      escolhida para ler no idioma dela: o botão de ouvir de cada resposta lê com ela e o agente pode criar áudios com a
+      sua voz. Ficam guardadas na pasta de dados (voces/) e são usadas com os modelos que clonam ou com um servidor por
+      API que permita isso.
     - **Servidor de voz por API**: “Endereço do servidor de voz” (por ex. http://192.168.1.20:8080/v1: a OpenAI, ou um
       llama-server com um modelo de voz em outro computador da rede, que também clona Minhas vozes), “Chave do servidor
       de voz”, “Modelo no servidor” e “Voz no servidor”.
     - **Vozes naturais** (Kokoro): **Preparar as vozes naturais** (cerca de 400 MB; espanhol, inglês, português, francês
       e italiano), **Reinstalar as vozes naturais** e **Remover as vozes naturais**. Azure: “Chave do Azure Speech” e
       “Região do Azure Speech”. Se a voz escolhida não iniciar, a voz do sistema faz a leitura e o motivo é mostrado.
-    - **Ditado**: “Idioma do ditado” (por padrão o da interface, ou detectar) e “Precisão do ditado” (Small, a mais
-      precisa, por padrão).
+    - **Ditado**: “Idioma do ditado” (por padrão o da interface, ou detectar) e “Precisão do ditado”: os modelos
+      Whisper, do menos ao mais preciso e lento (Tiny, Base, Small, Medium, Turbo e Large-v3); por padrão “Automática”,
+      que escolhe conforme o processador e a memória do computador (por ex. Medium num notebook de 4 núcleos). O modelo
+      escolhido é baixado na primeira vez que é usado, e os modelos do ditado também são atualizados em
+      Configurações › Atualizações.
     - **O agente também cria áudio**: se você pedir, ele converte um texto em um arquivo de áudio com uma voz (narrações,
       locuções, vozes para vídeos), diz quais vozes existem e cria vozes novas (por descrição ou clonadas de um áudio;
       você confirma cada clonagem).
@@ -428,11 +435,12 @@ exato):
     **Cancelar** ou **Remover**.
   - **Imagens criadas:** “Tamanho das imagens” (Automático, 512, 768 ou 1024 px) e “Pasta onde são salvas”.
 - **Música:** o agente cria músicas (voz e acompanhamento) ou trilhas sem letra para vídeos, apresentações ou anúncios
-  quando você pede, no seu computador e sem internet; leva alguns minutos (mais sem placa de vídeo). “Modelo de
-  música”: YuE2 3B (5 GB, só uso não comercial) ou MiniMax Music 3 (15 GB, mais qualidade, uso comercial permitido
-  exibindo o nome dele; melhor com uma placa de vídeo de 16 GB), com **Baixar o modelo de música**,
-  **Instalar o motor** se faltar e **Remover o modelo de música**; avisa se o computador tiver pouca memória. Não imita
-  artistas reais nem copia músicas: o estilo é descrito com gêneros, andamento, instrumentos e voz, e a letra é original.
+  quando você pede, no seu computador e sem internet. Com placa de vídeo leva alguns minutos; sem ela, usa um modo
+  rápido (um pouco menos de qualidade) e leva cerca de 6 minutos para cada 20 segundos de música. “Modelo de música”:
+  YuE2 3B (5 GB, só uso não comercial) ou MiniMax Music 3 (15 GB, mais qualidade, uso comercial permitido exibindo o
+  nome dele; melhor com uma placa de vídeo de 16 GB), com **Baixar o modelo de música**, **Instalar o motor** se
+  faltar e **Remover o modelo de música**; avisa se o computador tiver pouca memória. Não imita artistas reais nem
+  copia músicas: o estilo é descrito com gêneros, andamento, instrumentos e voz, e a letra é original.
 - **Dados e privacidade:** a pasta de dados (**Abrir pasta**).
   - **Conversas:** **Exportar conversas (Markdown)…**, liberar espaço de imagens não usadas e apagar todas as
     conversas.

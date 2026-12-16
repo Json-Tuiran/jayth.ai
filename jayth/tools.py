@@ -2938,7 +2938,8 @@ def generate_speech(a, ctx):
       "soft female lead. Arrangement: guitar and soft piano. Mood: warm'). lyrics: la letra con etiquetas de estructura "
       "([verse], [chorus], [bridge]) en el idioma que se cantará; sin lyrics (o instrumental=true), música sin voz. "
       "Nunca pidas el estilo de un artista real ni la letra de una canción existente: describe el estilo con géneros e "
-      "instrumentos y escribe letras originales. Tarda varios minutos (más sin tarjeta gráfica).",
+      "instrumentos y escribe letras originales. Tarda: sin tarjeta gráfica, unos 6 minutos por cada 20 s de música (avisa "
+      "al usuario antes y pide duraciones cortas); con gráfica, mucho menos.",
       {"style": S("Descripción musical: género, BPM, tonalidad, instrumentos, voz, ambiente"),
        "lyrics": S("Letra original con [verse], [chorus]… (opcional: sin ella, instrumental)"),
        "instrumental": B("Sin voz, solo música"),
@@ -2959,7 +2960,7 @@ def generate_music(a, ctx):
         raise ToolError("Para crear música hace falta el modelo %s (%s, una sola vez). El usuario puede descargarlo en Ajustes "
                         "› Música. Díselo y sigue con el resto de la tarea." % (m["name"], _human(M.model_size(mid))))
     secs = int(a.get("seconds") or 0)
-    secs = max(10, min(360, secs)) if secs else 0
+    secs = max(10, min(360, secs)) if secs else (30 if M.fast_mode(cfg) else 0)   # sin gráfica, por defecto 30 s
     out = ctx.path(a["path"]) if a.get("path") else os.path.join(ctx.workspace, "musica", re.sub(r"[^\w-]+", "_", style[:40]).strip("_") + ".wav")
     if os.path.splitext(out)[1].lower() != ".wav":
         out = os.path.splitext(out)[0] + ".wav"

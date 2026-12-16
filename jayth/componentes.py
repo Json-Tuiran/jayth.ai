@@ -44,7 +44,7 @@ CHECK_DAYS = 7                   # cada cuánto se busca solo (a mano, cuando qu
 ROLLBACK_DAYS = 3                # un motor recién actualizado con el que el modelo no arranca: se vuelve al anterior
 MODES = ("avisar", "auto", "manual")
 KEEPS = ("anterior", "ultima", "todas")
-AREAS = ("imagen", "voz", "memoria", "musica")
+AREAS = ("imagen", "voz", "memoria", "musica", "dictado")
 CAT = {"motores": {}, "paquetes": {}}            # lo leído del catálogo publicado que no son modelos
 LOCK = threading.Lock()                          # una actualización a la vez
 LAST = {}                                        # última comprobación: id → resultado de latest()
@@ -228,6 +228,14 @@ def _music_entry(e):
     return m
 
 
+def _dictation_entry(e):
+    m = _common(e)
+    if not _REPO.match(str(e.get("repo", ""))) or not 10 <= int(e.get("mb") or 0) <= 20000:
+        raise ValueError("repo")
+    m.update(repo=e["repo"], mb=int(e["mb"]), desc=_text(e.get("desc"), 120))
+    return m
+
+
 def _memory_entry(e):
     m = _common(e)
     f = _files([{k: e.get(k) for k in ("repo", "file", "size", "sha256")}])[0]
@@ -242,8 +250,10 @@ def validate(cat):
     si el archivo entero no tiene el formato esperado."""
     if not isinstance(cat, dict) or cat.get("formato") != FORMAT:
         raise ValueError(tr("El catálogo de componentes no tiene el formato que esta versión de Jayth entiende."))
-    out = {"imagen": [], "voz": [], "memoria": [], "musica": [], "motores": {}, "paquetes": {}, "fecha": str(cat.get("fecha") or "")[:10]}
-    for area, conv in (("imagen", _image_entry), ("voz", _voice_entry), ("memoria", _memory_entry), ("musica", _music_entry)):
+    out = {"imagen": [], "voz": [], "memoria": [], "musica": [], "dictado": [], "motores": {}, "paquetes": {},
+           "fecha": str(cat.get("fecha") or "")[:10]}
+    for area, conv in (("imagen", _image_entry), ("voz", _voice_entry), ("memoria", _memory_entry), ("musica", _music_entry),
+                       ("dictado", _dictation_entry)):
         for e in cat.get(area) or []:
             try:
                 out[area].append(conv(e))
@@ -260,7 +270,11 @@ def validate(cat):
 
 def apply(cat):
     """Suma al catálogo de esta versión los modelos publicados (sin cambiar los que ya trae)."""
-    from . import imagegen, voces, conocimiento, musica
+    from . import imagegen, voces, conocimiento, musica, voice
+    for m in cat.get("dictado", []):
+        if m["id"] not in voice.DICT_MODELS:
+            voice.DICT_MODELS[m["id"]] = m
+            voice.MODELS.update(voice._models_text())
     for m in cat.get("musica", []):
         if m["id"] not in musica.MUSIC_MODELS:
             musica.MUSIC_MODELS[m["id"]] = m
@@ -315,6 +329,9 @@ def entries(area):
         return [dict(v, id=k) for k, v in voces.VOICE_MODELS.items()]
     if area == "musica":
         return [dict(v, id=k) for k, v in musica.MUSIC_MODELS.items()]
+    if area == "dictado":
+        from . import voice
+        return [dict(v, id=k) for k, v in voice.DICT_MODELS.items()]
     return list(conocimiento.EMBS)
 
 
@@ -357,6 +374,9 @@ def is_installed(area, mid, cfg=None):
     if area == "musica":
         from . import musica
         return musica.model_ready(mid, cfg)
+    if area == "dictado":
+        from . import voice
+        return voice.model_ready(mid)
     return conocimiento.entry_installed(e, cfg)
 
 
@@ -378,6 +398,8 @@ def _size(area, e):
     if area == "musica":
         from . import musica
         return musica.model_size(e["id"])
+    if area == "dictado":
+        return int(e.get("mb", 0)) * 1000 * 1000
     return e["size"]
 
 
@@ -398,6 +420,9 @@ def active(area, cfg=None):
     if area == "musica":
         from . import musica
         return musica.choice(cfg)
+    if area == "dictado":
+        from . import voice
+        return voice.resolve_model(cfg.get("voice_model") or "auto")
     return conocimiento.emb(cfg)["id"]
 
 
@@ -416,6 +441,10 @@ def _use(area, mid, old):
         from . import musica
         if musica.choice(cfg) == old:
             _save({"music_model": mid})
+    elif area == "dictado":
+        from . import voice
+        if voice.resolve_model(cfg.get("voice_model") or "auto") == old and (cfg.get("voice_model") or "auto") != "auto":
+            _save({"voice_model": mid})                  # (con «auto», el más nuevo de la familia lo elige auto_model)
     else:
         if conocimiento.emb(cfg)["id"] == old:
             _save({"knowledge_model": mid})
@@ -441,6 +470,9 @@ def _download(area, e, progress, stop):
     elif area == "musica":
         from . import musica
         musica.download_model(e["id"], progress, stop, cfg)
+    elif area == "dictado":
+        from . import voice
+        voice.ensure_model(e["id"])
     else:
         P.download(P.hf_url(e["repo"], e["file"]), conocimiento.entry_path(e, cfg), e["size"], e["sha256"], progress, stop)
 
@@ -460,6 +492,9 @@ def _remove_model(area, mid):
     if area == "musica":
         from . import musica
         return musica.remove_model(mid, cfg)
+    if area == "dictado":
+        from . import voice
+        return remove_path(voice.model_dir(mid))
     return remove_path(conocimiento.entry_path(e, cfg))
 
 
@@ -711,6 +746,18 @@ def components(cfg=None):
                         "version": e["name"], "size": _size(area, e), "current_id": cur, "family": fam,
                         "prev": [{"version": byid[x]["name"], "path": x, "current": False, "id": x} for x in reversed(inst) if x != cur],
                         "note": e.get("license", "")})
+    # dictado: una sola fila con el modelo en uso; los otros descargados cuentan como anteriores (se pueden borrar)
+    from . import voice
+    inst = [k for k in voice.DICT_MODELS if voice.model_ready(k)]
+    if inst:
+        cur = active("dictado", cfg)
+        cur = cur if cur in inst else inst[-1]
+        e = voice.DICT_MODELS[cur]
+        out.append({"id": "dictado", "area": "dictado", "kind": "model", "name": "%s · %s" % (tr("Modelo del dictado"), e["name"]),
+                    "version": e["name"], "size": _size("dictado", dict(e, id=cur)), "current_id": cur,
+                    "family": lineage("dictado", cur),
+                    "prev": [{"version": voice.DICT_MODELS[x]["name"], "path": x, "current": False, "id": x} for x in inst if x != cur],
+                    "note": "Whisper"})
     for key, home, pkgs, pkg, module, label in envs():
         v = env_version(home, pkg)
         if v:
@@ -920,6 +967,8 @@ def _use_explicit(area, mid):
         voces.LLAMA.close()
     elif area == "musica":
         _save({"music_model": mid})
+    elif area == "dictado":
+        _save({"voice_model": mid})
     else:
         _save({"knowledge_model": mid})
         conocimiento.ENGINE.stop()

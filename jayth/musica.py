@@ -204,8 +204,13 @@ class MusicServer:
         with self.lock:
             port = self.start(mid, cfg)
             body = {"input": text, "response_format": "wav", "seed": int(seed)}
+            fast = fast_mode(cfg)
+            if fast:                                     # sin gráfica: menos pasos de difusión y sin partitura previa
+                body["flow_steps"] = 8                   # (medido: 20 s de música en ~6 min en lugar de más de 20)
+                if mid == "yue2":
+                    body["voice"] = "off"
             if seconds:
-                body["n_predict"] = int(seconds * FRAMES_PER_S) + MUSIC_MODELS[mid]["score"]
+                body["n_predict"] = int(seconds * FRAMES_PER_S) + (0 if fast else MUSIC_MODELS[mid]["score"])
             req = urllib.request.Request("http://127.0.0.1:%d/tts" % port, data=json.dumps(body).encode("utf-8"),
                                          headers={"Content-Type": "application/json", "User-Agent": "Jayth"})
             result = {}
@@ -243,6 +248,18 @@ class MusicServer:
 
 
 SERVER = MusicServer()
+
+
+def fast_mode(cfg=None):
+    """¿Equipo sin tarjeta gráfica para el motor? Entonces la música se crea en modo rápido (algo menos de calidad)."""
+    from . import core
+    cfg = cfg or core.SET.snapshot()
+    return (cfg.get("backend") or "cpu") == "cpu"
+
+
+def estimate_minutes(seconds, cfg=None):
+    """Minutos aproximados que tardará (medido en un i5 de 4 núcleos sin gráfica: ~17 s por segundo de música)."""
+    return max(1, round(seconds * (17 if fast_mode(cfg) else 3) / 60.0))
 
 
 def duration(path):

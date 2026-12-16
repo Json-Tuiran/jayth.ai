@@ -406,10 +406,14 @@ Du öffnest sie über das Profilmenü (**Einstellungen**). Änderungen werden au
       auf <Sprache>“ (für die Testsprache: eine des Modells oder eine aus Meine Stimmen; Automatisch wählt nach
       Stimmtyp). Alles funktioniert ohne Internet; ohne Grafikkarte ist ZONOS3 etwas langsamer als Echtzeit.
     - **Meine Stimmen**: **Meine Stimme erstellen…** (sie aufnehmen, indem du einen Text von 20 bis 30 s vorliest, oder
-      eine Audiodatei wählen; mit Name, Sprache, Typ und der Bestätigung, dass es deine Stimme ist oder du die
-      Erlaubnis hast), **Stimme entwerfen…** (mit VoxCPM2, indem du sie beschreibst, z. B. „A young woman, warm and
-      calm“) und **Diese Stimme entfernen**. Sie werden im Datenordner (voces/) gespeichert und mit den Modellen
-      genutzt, die klonen, oder mit einem API-Server, der das unterstützt.
+      eine Audio- oder Videodatei wählen, etwa eine, die du mit dem Handy aufnimmst; mit Name, Sprache, Typ,
+      **Anhören** zum Prüfen der Aufnahme und der Bestätigung, dass es deine Stimme ist oder du die Erlaubnis hast),
+      **Stimme entwerfen…** (mit VoxCPM2, indem du sie beschreibst, z. B. „A young woman, warm and calm“) und
+      **Diese Stimme entfernen**. Mit einer in der Liste gewählten Stimme: **Aufnahme anhören**, **Vorlesen testen**
+      (ein Satz mit dieser Stimme) und **Zum Vorlesen verwenden**. Beim Erstellen wird sie zum Vorlesen in ihrer
+      Sprache gewählt: Die Anhören-Schaltfläche jeder Antwort liest mit ihr vor, und der Agent kann Audios mit deiner
+      Stimme erstellen. Sie werden im Datenordner (voces/) gespeichert und mit den Modellen genutzt, die klonen, oder
+      mit einem API-Server, der das unterstützt.
     - **Stimmserver per API**: „Adresse des Stimmservers“ (z. B. http://192.168.1.20:8080/v1: OpenAI oder ein
       llama-server mit einem Stimmmodell auf einem anderen Computer im Netzwerk, der auch Meine Stimmen klont),
       „Schlüssel des Stimmservers“, „Modell auf dem Server“ und „Stimme auf dem Server“.
@@ -418,7 +422,10 @@ Du öffnest sie über das Profilmenü (**Einstellungen**). Änderungen werden au
       entfernen**. Azure: „Azure-Speech-Schlüssel“ und „Azure-Speech-Region“. Startet die gewählte Stimme nicht, liest
       die Systemstimme und der Grund wird angezeigt.
     - **Diktat**: „Sprache des Diktats“ (standardmäßig die der Oberfläche, oder automatisch erkennen) und „Genauigkeit
-      des Diktats“ (Small, am genauesten, standardmäßig).
+      des Diktats“: die Whisper-Modelle, von weniger zu mehr Genauigkeit und Rechenzeit (Tiny, Base, Small, Medium,
+      Turbo und Large-v3); standardmäßig „Automatisch“, das nach Prozessor und Arbeitsspeicher des Computers wählt
+      (z. B. Medium auf einem Laptop mit 4 Kernen). Das gewählte Modell wird bei der ersten Nutzung heruntergeladen,
+      und die Diktatmodelle werden auch über Einstellungen › Updates aktualisiert.
     - **Der Agent erstellt auch Audio**: Wenn du ihn darum bittest, wandelt er einen Text mit einer Stimme in eine
       Audiodatei um (Erzählungen, Voiceovers, Stimmen für Videos), sagt dir, welche Stimmen es gibt, und erstellt neue
       Stimmen (entworfen oder aus einem Audio geklont; das Klonen bestätigst du jedes Mal).
@@ -467,12 +474,13 @@ Du öffnest sie über das Profilmenü (**Einstellungen**). Änderungen werden au
     **Entfernen**.
   - **Erstellte Bilder:** „Bildgröße“ (Automatisch, 512, 768 oder 1024 px) und „Ordner, in dem sie gespeichert werden“.
 - **Musik:** Der Agent erstellt auf Wunsch Songs (Gesang und Begleitung) oder Musik ohne Text für Videos,
-  Präsentationen oder Werbung, auf deinem Computer und ohne Internet; das dauert ein paar Minuten (ohne Grafikkarte
-  länger). „Musikmodell“: YuE2 3B (5 GB, nur nicht-kommerzielle Nutzung) oder MiniMax Music 3 (15 GB, höhere
-  Qualität, kommerzielle Nutzung erlaubt, wenn sein Name angezeigt wird; am besten mit einer Grafikkarte mit 16 GB),
-  mit **Musikmodell herunterladen**, **Engine installieren**, falls sie fehlt, und **Musikmodell entfernen**; es
-  warnt, wenn der Computer wenig Arbeitsspeicher hat. Es ahmt keine echten Künstler nach und kopiert keine Songs: Der
-  Stil wird mit Genres, Tempo, Instrumenten und Stimme beschrieben, und der Songtext ist original.
+  Präsentationen oder Werbung, auf deinem Computer und ohne Internet. Mit Grafikkarte dauert es ein paar Minuten; ohne
+  nutzt er einen Schnellmodus (etwas geringere Qualität) und braucht etwa 6 Minuten pro 20 Sekunden Musik.
+  „Musikmodell“: YuE2 3B (5 GB, nur nicht-kommerzielle Nutzung) oder MiniMax Music 3 (15 GB, höhere Qualität,
+  kommerzielle Nutzung erlaubt, wenn sein Name angezeigt wird; am besten mit einer Grafikkarte mit 16 GB), mit
+  **Musikmodell herunterladen**, **Engine installieren**, falls sie fehlt, und **Musikmodell entfernen**; es warnt,
+  wenn der Computer wenig Arbeitsspeicher hat. Es ahmt keine echten Künstler nach und kopiert keine Songs: Der Stil
+  wird mit Genres, Tempo, Instrumenten und Stimme beschrieben, und der Songtext ist original.
 - **Daten und Datenschutz:** der Datenordner (**Ordner öffnen**).
   - **Unterhaltungen:** **Unterhaltungen exportieren (Markdown)…**, Platz von ungenutzten Bildern freigeben und alle
     Unterhaltungen löschen.

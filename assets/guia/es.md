@@ -361,17 +361,23 @@ Se abren desde el menú del perfil (**Ajustes**). Los cambios se guardan solos. 
       o una de Mis voces; Automática elige por el tipo de voz). Todo funciona sin internet; sin tarjeta gráfica ZONOS3 va
       algo más lento que el tiempo real.
     - **Mis voces**: **Crear mi voz…** (grabarla leyendo un texto de 20 a 30 s, o elegir un archivo de audio o de vídeo, como el que grabas con el teléfono; con nombre,
-      idioma, tipo y la confirmación de que es tu voz o tienes permiso), **Diseñar una voz…** (con VoxCPM2, describiéndola,
-      p. ej. «A young woman, warm and calm») y **Quitar esta voz**. Se guardan en la carpeta de datos (voces/) y se usan
-      con los modelos que clonan o con un servidor por API que lo admita.
+      idioma, tipo, **Escuchar** para comprobar la grabación y la confirmación de que es tu voz o tienes permiso),
+      **Diseñar una voz…** (con VoxCPM2, describiéndola, p. ej. «A young woman, warm and calm») y **Quitar esta voz**.
+      Con una voz elegida en la lista: **Escuchar la grabación**, **Probar cómo lee** (una frase con esa voz) y **Usarla
+      para leer**. Al crearla queda elegida para leer en su idioma: el botón de escuchar de cada respuesta lee con ella y
+      el agente puede crear audios con tu voz. Se guardan en la carpeta de datos (voces/) y se usan con los modelos que
+      clonan o con un servidor por API que lo admita.
     - **Servidor de voz por API**: «Dirección del servidor de voz» (p. ej. http://192.168.1.20:8080/v1: OpenAI, o un
       llama-server con un modelo de voz en otro equipo de la red, que también clona Mis voces), «Clave del servidor de
       voz», «Modelo en el servidor» y «Voz en el servidor».
     - **Voces naturales** (Kokoro): **Preparar las voces naturales** (unos 400 MB; español, inglés, portugués, francés e
       italiano), **Reinstalar las voces naturales** y **Quitar las voces naturales**. Azure: «Clave de Azure Speech» y
       «Región de Azure Speech». Si la voz elegida no arranca, se lee con la del sistema y se dice el motivo.
-    - **Dictado**: «Idioma del dictado» (por defecto el de la interfaz, o detectarlo) y «Precisión del dictado» (Small,
-      la más precisa, por defecto).
+    - **Dictado**: «Idioma del dictado» (por defecto el de la interfaz, o detectarlo) y «Precisión del dictado»: los
+      modelos Whisper, de menos a más precisos y lentos (Tiny, Base, Small, Medium, Turbo y Large-v3); por defecto
+      «Automática», que elige según el procesador y la memoria del equipo (p. ej. Medium en un portátil de 4 núcleos).
+      El modelo elegido se descarga la primera vez que se usa, y los modelos del dictado también se actualizan desde
+      Ajustes › Actualizaciones.
     - **El agente también crea audio**: si se lo pides, convierte un texto en un archivo de audio con una voz (narraciones,
       locuciones, voces para vídeos), te dice qué voces hay y crea voces nuevas (diseñadas o clonadas de un audio; clonar
       lo confirmas tú cada vez).
@@ -419,7 +425,8 @@ Se abren desde el menú del perfil (**Ajustes**). Los cambios se guardan solos. 
     **Quitar**.
   - **Imágenes creadas:** «Tamaño de las imágenes» (Automático, 512, 768 o 1024 px) y «Carpeta donde se guardan».
 - **Música:** el agente crea canciones (voz y acompañamiento) o música sin letra para vídeos, presentaciones o anuncios
-  cuando se lo pides, en tu equipo y sin internet; tarda unos minutos (más sin tarjeta gráfica). «Modelo de música»: YuE2
+  cuando se lo pides, en tu equipo y sin internet. Con tarjeta gráfica tarda unos minutos; sin ella usa un modo rápido
+  (algo menos de calidad) y tarda unos 6 minutos por cada 20 segundos de música. «Modelo de música»: YuE2
   3B (5 GB, solo uso no comercial) o MiniMax Music 3 (15 GB, más calidad, uso comercial permitido mostrando su nombre;
   mejor con una gráfica de 16 GB), con **Descargar el modelo de música**, **Instalar el motor** si falta y **Quitar el
   modelo de música**; avisa si el equipo tiene poca memoria. No imita a artistas reales ni copia canciones: el estilo se

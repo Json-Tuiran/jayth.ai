@@ -42,6 +42,33 @@ READ_TEXT = {
 }
 
 
+class _Preview:
+    """Reproduce un archivo de audio (o el sonido de un vídeo) con Qt: la grabación de una voz, antes o después de
+    guardarla. Uno a la vez; volver a pulsar lo detiene."""
+    player = out = None
+    current = ""
+
+    @classmethod
+    def toggle(cls, path):
+        from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
+        from PySide6.QtCore import QUrl
+        if cls.player is None:
+            cls.player, cls.out = QMediaPlayer(), QAudioOutput()
+            cls.player.setAudioOutput(cls.out)
+        if cls.current == path and cls.player.playbackState() == QMediaPlayer.PlayingState:
+            cls.player.stop()
+            return False
+        cls.current = path
+        cls.player.setSource(QUrl.fromLocalFile(path))
+        cls.player.play()
+        return True
+
+    @classmethod
+    def stop(cls):
+        if cls.player is not None:
+            cls.player.stop()
+
+
 def _row(v, label, help_text, control):
     """Una fila con el aspecto de las de Ajustes (nombre y explicación a la izquierda, control a la derecha)."""
     from .settings_ui import _Row
@@ -119,6 +146,16 @@ class VoicesPanel:
         self.list = QListWidget()
         self.list.setMaximumHeight(110)
         ml.addWidget(self.list)
+        self.list.currentRowChanged.connect(lambda _r: self._sync_mine())
+        ml.addWidget(self.list)
+        pr = QHBoxLayout()                       # con la voz elegida en la lista: oírla, probarla y usarla
+        self.b_listen = btn(tr("Escuchar la grabación"), None, self._listen, "voz_altavoz")
+        self.b_try = btn(tr("Probar cómo lee"), None, self._try, "voz_altavoz")
+        self.b_use = btn(tr("Usarla para leer"), "primary", self._use_selected, "ui_check")
+        for b in (self.b_listen, self.b_try, self.b_use):
+            pr.addWidget(b)
+        pr.addStretch(1)
+        ml.addLayout(pr)
         mr = QHBoxLayout()
         mr.addWidget(btn(tr("Crear mi voz…"), None, self._create, "voz_microfono"))
         self.b_design = btn(tr("Diseñar una voz…"), None, self._design, "vfx_magia")
@@ -127,10 +164,14 @@ class VoicesPanel:
         mr.addWidget(self.b_del_voice)
         mr.addStretch(1)
         ml.addLayout(mr)
-        ml.addWidget(lbl(tr("Una voz propia se crea con 10 a 60 segundos de audio claro: grábala aquí leyendo un texto o "
-                            "elige un archivo. Solo tu voz o la de alguien que te dé permiso. Se guarda en este equipo y "
-                            "se usa con los modelos que clonan voces (ZONOS3, VoxCPM2) o con un servidor de voz por API "
-                            "que lo admita."), "faint"))
+        self.mine_state = lbl("", "muted")
+        self.mine_state.setWordWrap(True)
+        ml.addWidget(self.mine_state)
+        ml.addWidget(lbl(tr("Cómo funciona: crea tu voz con 10 a 60 segundos de audio claro (grábala aquí leyendo el texto "
+                            "que te propone, o elige un audio o un vídeo del teléfono). Al guardarla queda elegida para leer "
+                            "en su idioma: Jayth leerá las respuestas con ella, y el agente puede crear audios con tu voz "
+                            "(«convierte este texto en un audio con mi voz»). Hace falta el modelo de voz (ZONOS3 o VoxCPM2) "
+                            "descargado. Solo tu voz o la de alguien que te dé permiso; se guarda en este equipo."), "faint"))
         v.addWidget(mine)
         self.r_mine = mine
         self.timer = QTimer(dlg, interval=500, timeout=self.refresh)
@@ -217,6 +258,55 @@ class VoicesPanel:
                 self.list.addItem(it)
         self.b_del_voice.setEnabled(bool(vs))
         self.b_design.setToolTip(tr("Necesita el modelo VoxCPM2 descargado") if not VS.model_ready("voxcpm2") else "")
+        if self.list.count() and self.list.currentRow() < 0:
+            self.list.setCurrentRow(0)
+        self._sync_mine()
+
+    def _selected(self):
+        it = self.list.currentItem()
+        return VS.user_voice(it.data(Qt.UserRole)) if it is not None else None
+
+    def _sync_mine(self):
+        """Los botones de la voz elegida en la lista, y si ya es la que lee (y en qué idioma)."""
+        x = self._selected()
+        for b in (self.b_listen, self.b_try, self.b_use):
+            b.setEnabled(x is not None)
+        if x is None:
+            self.mine_state.setText("")
+            return
+        cfg = core.SET.snapshot()
+        langs = [V.lang_name(k) for k, val in (cfg.get("tts_voices") or {}).items() if val == "mia:" + x["id"]]
+        self.mine_state.setText(tr("«%s» lee las respuestas en: %s.") % (x["name"], ", ".join(langs)) if langs else
+                                tr("«%s» aún no se usa para leer: pulsa «Usarla para leer».") % x["name"])
+        self.b_use.setEnabled(not langs or V.lang_name(x.get("lang") or self._lang()) not in langs)
+
+    def _listen(self):
+        x = self._selected()
+        if x is not None:
+            _Preview.toggle(x["path"])
+
+    def _try(self):
+        """Lee una frase de prueba con esta voz (en su idioma), como sonará en las respuestas."""
+        x = self._selected()
+        if x is None:
+            return
+        lang = x.get("lang") or self._lang()
+        cfg = core.SET.snapshot()
+        if not VS.model_ready(cfg.get("tts_llama_model") or "zonos3", cfg):
+            return QMessageBox.information(self.dlg, tr("Probar cómo lee"), tr("Para leer con tu voz hace falta el modelo de voz: "
+                                                                             "descárgalo arriba («Descargar el modelo de voz»)."))
+        _Preview.stop()
+        from .desktop import speaker
+        test = dict(cfg, tts_voice="llama", tts_voices=dict(cfg.get("tts_voices") or {}, **{lang: "mia:" + x["id"]}))
+        if not VS.VOICE_MODELS.get(test.get("tts_llama_model") or "zonos3", {}).get("clone"):
+            test["tts_llama_model"] = "zonos3"
+        speaker().speak(V.SAMPLES.get(lang, V.SAMPLES["en"]), cfg.get("voice_rate", 0.0), cfg=test, lang=lang)
+        self.mine_state.setText(tr("Preparando la voz… La primera vez tarda unos segundos."))
+
+    def _use_selected(self):
+        x = self._selected()
+        if x is not None:
+            self._use(x["id"], x.get("lang") or self._lang(), announce=True)
 
     def _pick_voice(self, _i):
         cfg = core.SET.snapshot()
@@ -297,16 +387,28 @@ class VoicesPanel:
         if d.exec() == QDialog.Accepted and d.voice_id:
             self._use(d.voice_id, d.lang)
 
-    def _use(self, vid, lang):
-        """La voz recién creada pasa a ser la de ese idioma (con un modelo que clona)."""
+    def _use(self, vid, lang, announce=True):
+        """La voz pasa a ser la que lee en ese idioma (con un modelo que clona, y una voz de lectura que la usa)."""
         cfg = core.SET.snapshot()
         d = dict(cfg.get("tts_voices") or {})
         d[lang] = "mia:" + vid
         self.dlg._save("tts_voices", d)
         if not VS.VOICE_MODELS.get(cfg.get("tts_llama_model") or "zonos3", {}).get("clone"):
             self.dlg._save("tts_llama_model", "zonos3")
+        if (cfg.get("tts_voice") or "auto") not in ("auto", "llama", "api"):
+            self.dlg._save("tts_voice", "auto")          # Automática usa la voz elegida para cada idioma
         self.refresh()
         self.dlg._tts_show()
+        if announce:
+            x = VS.user_voice(vid) or {"name": vid}
+            ready = VS.model_ready(core.SET.snapshot().get("tts_llama_model") or "zonos3")
+            QMessageBox.information(self.dlg, tr("Mis voces"),
+                                    tr("Listo: «%s» es ahora la voz que lee las respuestas en %s.\n\n"
+                                       "• Pulsa «Probar cómo lee» para oírla.\n"
+                                       "• En el chat, el botón de escuchar de cada respuesta leerá con ella.\n"
+                                       "• También puedes pedirle al agente un audio con tu voz: «convierte este texto en un "
+                                       "audio con mi voz».") % (x["name"], V.lang_name(lang)) +
+                                    ("" if ready else "\n\n" + tr("Falta descargar el modelo de voz (arriba, «Descargar el modelo de voz»).")))
 
     def _remove_voice(self):
         it = self.list.currentItem() or (self.list.item(0) if self.list.count() == 1 else None)
@@ -360,6 +462,9 @@ class CreateVoiceDialog(QDialog):
         self.b_rec = btn(tr("Grabar"), "primary", self._toggle, "voz_microfono")
         br.addWidget(self.b_rec)
         br.addWidget(btn(tr("Elegir un archivo de audio o vídeo…"), None, self._file, "act_carpeta_abierta"))
+        self.b_hear = btn(tr("Escuchar"), None, lambda: self.audio and _Preview.toggle(self.audio), "voz_altavoz")
+        self.b_hear.setEnabled(False)
+        br.addWidget(self.b_hear)
         br.addStretch(1)
         v.addLayout(br)
         self.state = lbl("", "muted")
@@ -394,7 +499,8 @@ class CreateVoiceDialog(QDialog):
             self.b_rec.setText(tr("Grabar de nuevo"))
             if got:
                 self.audio = got
-                self.state.setText(tr("Grabado: %.0f s.") % VS.audio_seconds(got))
+                self.b_hear.setEnabled(True)
+                self.state.setText(tr("Grabado: %.0f s. Pulsa «Escuchar» para comprobar que se oye bien.") % VS.audio_seconds(got))
             else:
                 self.state.setText(tr("No se grabó nada: revisa el micrófono."))
 
@@ -409,7 +515,8 @@ class CreateVoiceDialog(QDialog):
                                            tr("Audio o vídeo con tu voz") + " (%s);;" % " ".join("*." + x for x in VS.AUDIO_EXT) + tr("Todos (*.*)"))
         if p:
             self.audio = p
-            self.state.setText(tr("Archivo: %s") % os.path.basename(p))
+            self.b_hear.setEnabled(True)
+            self.state.setText(tr("Archivo: %s. Pulsa «Escuchar» para comprobarlo.") % os.path.basename(p))
 
     def _save(self):
         if not self.audio:
@@ -422,7 +529,15 @@ class CreateVoiceDialog(QDialog):
                                               lang=self.lang, gender=self.gender.currentData())
         except Exception as e:
             return self.state.setText(str(e))
+        _Preview.stop()
         self.accept()
+
+    def reject(self):
+        _Preview.stop()
+        if self.rec is not None:
+            self.rec.cancel()
+            self.rec = None
+        super().reject()
 
 
 class DesignVoiceDialog(QDialog):

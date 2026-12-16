@@ -207,5 +207,26 @@ class Musica(unittest.TestCase):
         self.assertIn("artista", str(e.exception))
 
 
+class Dictado(unittest.TestCase):
+    def test_eleccion_automatica_por_equipo(self):
+        from jayth import voice
+        self.assertEqual(voice.auto_model({"cores": 2, "ram": 4 << 30}), "base")
+        self.assertEqual(voice.auto_model({"cores": 4, "ram": 20 << 30}), "medium")
+        self.assertEqual(voice.auto_model({"cores": 8, "ram": 32 << 30}), "large-v3-turbo")
+        self.assertEqual(voice.resolve_model("loquesea"), "base")
+        self.assertIn("mobiuslabsgmbh--faster-whisper-large-v3-turbo", voice.model_dir("large-v3-turbo"))
+
+    def test_catalogo_suma_modelos_de_dictado(self):
+        from jayth import voice
+        cat = CP.validate({"formato": 1, "dictado": [
+            {"id": "large-v4-turbo", "name": "Turbo 4", "repo": "org/whisper-v4-turbo-ct2", "mb": 1700, "reemplaza": ["large-v3-turbo"],
+             "desc": {"es": "Más preciso"}},
+            {"id": "malo", "name": "X", "repo": "no es un repo", "mb": 10}]})
+        self.assertEqual([e["id"] for e in cat["dictado"]], ["large-v4-turbo"])
+        CP.apply(cat)
+        self.assertIn("large-v4-turbo", voice.DICT_MODELS)
+        self.assertEqual(CP.lineage("dictado", "large-v3-turbo"), ["large-v3-turbo", "large-v4-turbo"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

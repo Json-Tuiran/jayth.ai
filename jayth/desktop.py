@@ -4529,6 +4529,7 @@ class ChatPanel(QWidget):
             self._rec = None
             return self.main.toast(tr("No se pudo usar el micrófono: %s") % e, icon_name="est_aviso", color=C["warn"])
         self._rec_t0 = time.time()
+        voice.warm_dictation(core.SET.snapshot().get("voice_model") or "auto")   # el modelo se carga mientras hablas
         self._rec_ph = self.input.placeholderText()
         self.input.setPlaceholderText(tr("Escuchando… habla con normalidad y pulsa ■ para terminar"))
         self.mic_btn.setIcon(icon("trans_detener", C["bad"], 14))
@@ -4597,7 +4598,7 @@ class ChatPanel(QWidget):
             self.input.setPlainText((cur + (" " if cur and not cur.endswith((" ", "\n")) else "")) + str(r).strip())
             self.input.moveCursor(QTextCursor.End)
             self.input.setFocus()
-        run_bg(lambda: voice.transcribe(path, cfg.get("voice_model") or "base", cfg.get("voice_lang") or ""), done)
+        run_bg(lambda: voice.transcribe(path, cfg.get("voice_model") or "auto", cfg.get("voice_lang") or ""), done)
 
     def _prepare_dictation(self):
         from . import voice
@@ -4615,7 +4616,7 @@ class ChatPanel(QWidget):
             if isinstance(r, Exception):
                 return self.main.toast(tr("No se pudo preparar el dictado: %s") % str(r)[:200], icon_name="est_aviso", color=C["warn"])
             self.main.toast(tr("Dictado listo: pulsa el micrófono y habla."), icon_name="ui_check", color=C["ok"], ms=9000)
-        model = core.SET.snapshot().get("voice_model") or "base"
+        model = core.SET.snapshot().get("voice_model") or "auto"
         run_bg(lambda: voice.ensure_stt(model=model), done)
 
     def _sync_send(self):

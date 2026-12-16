@@ -103,7 +103,7 @@ DEFAULTS = {
     # personalizacion
     "assistants": [],            # asistentes propios: {id, name, instructions, files}
     "skills_disabled": [],       # habilidades apagadas (por su id de carpeta)
-    "voice_model": "small",      # modelo de dictado: tiny, base o small (el más preciso)
+    "voice_model": "auto",       # modelo de dictado: auto (según el equipo), tiny, base, small, medium, large-v3-turbo o large-v3
     "voice_lang": "",            # idioma del dictado ("" = el de la interfaz, "auto" = detectarlo, o un código)
     "voice_rate": 0.0,           # velocidad de lectura en voz alta (-1 a 1)
     "tts_voice": "auto",         # voz para leer: auto (natural si está preparada) | kokoro | azure | system

@@ -382,10 +382,14 @@ esatto):
       **Installa il motore** se manca, **Rimuovi il modello vocale** e «Voce in <lingua>» (per la lingua della prova:
       una del modello o una delle Mie voci; Automatica sceglie in base al tipo di voce). Tutto funziona senza internet;
       senza scheda grafica ZONOS3 è un po' più lento del tempo reale.
-    - **Le mie voci**: **Crea la mia voce…** (registrarla leggendo un testo di 20-30 s, o scegliere un file audio; con
-      nome, lingua, tipo e la conferma che è la tua voce o che hai il permesso), **Progetta una voce…** (con VoxCPM2,
-      descrivendola, ad es. «A young woman, warm and calm») e **Rimuovi questa voce**. Si salvano nella cartella dei
-      dati (voces/) e si usano con i modelli che clonano o con un server via API che lo supporti.
+    - **Le mie voci**: **Crea la mia voce…** (registrarla leggendo un testo di 20-30 s, o scegliere un file audio o
+      video, come quello che registri con il telefono; con nome, lingua, tipo, **Ascolta** per controllare la
+      registrazione e la conferma che è la tua voce o che hai il permesso), **Progetta una voce…** (con VoxCPM2,
+      descrivendola, ad es. «A young woman, warm and calm») e **Rimuovi questa voce**. Con una voce scelta nell'elenco:
+      **Ascolta la registrazione**, **Prova come legge** (una frase con quella voce) e **Usala per leggere**. Quando la
+      crei viene scelta per leggere nella sua lingua: il pulsante di ascolto di ogni risposta legge con essa e l'agente
+      può creare audio con la tua voce. Si salvano nella cartella dei dati (voces/) e si usano con i modelli che clonano
+      o con un server via API che lo supporti.
     - **Server vocale via API**: «Indirizzo del server vocale» (ad es. http://192.168.1.20:8080/v1: OpenAI, o un
       llama-server con un modello vocale su un altro computer della rete, che clona anche le Mie voci), «Chiave del
       server vocale», «Modello sul server» e «Voce sul server».
@@ -393,7 +397,10 @@ esatto):
       italiano), **Reinstalla le voci naturali** e **Rimuovi le voci naturali**. Azure: «Chiave di Azure Speech» e
       «Regione di Azure Speech». Se la voce scelta non si avvia, legge la voce di sistema e viene mostrato il motivo.
     - **Dettatura**: «Lingua della dettatura» (di default quella dell'interfaccia, o rilevamento automatico) e
-      «Precisione della dettatura» (Small, la più precisa, di default).
+      «Precisione della dettatura»: i modelli Whisper, dal meno al più preciso e lento (Tiny, Base, Small, Medium, Turbo
+      e Large-v3); di default «Automatica», che sceglie in base al processore e alla memoria del computer (ad es. Medium
+      su un portatile a 4 core). Il modello scelto si scarica la prima volta che si usa, e i modelli della dettatura si
+      aggiornano anche da Impostazioni › Aggiornamenti.
     - **Anche l'agente crea audio**: se glielo chiedi, converte un testo in un file audio con una voce (narrazioni,
       voci fuori campo, voci per video), ti dice quali voci ci sono e crea voci nuove (progettate o clonate da un audio;
       confermi tu ogni clonazione).
@@ -442,12 +449,12 @@ esatto):
   - **Immagini create:** «Dimensione delle immagini» (Automatico, 512, 768 o 1024 px) e «Cartella in cui vengono
     salvate».
 - **Musica:** l'agente crea canzoni (voce e accompagnamento) o musica senza testo per video, presentazioni o
-  pubblicità quando glielo chiedi, sul tuo computer e senza internet; ci vogliono alcuni minuti (di più senza scheda
-  grafica). «Modello musicale»: YuE2 3B (5 GB, solo uso non commerciale) o MiniMax Music 3 (15 GB, più qualità, uso
-  commerciale consentito mostrandone il nome; meglio con una scheda grafica da 16 GB), con
-  **Scarica il modello musicale**, **Installa il motore** se manca e **Rimuovi il modello musicale**; avvisa se il
-  computer ha poca memoria. Non imita artisti reali né copia canzoni: lo stile si descrive con generi, tempo, strumenti
-  e voce, e il testo è originale.
+  pubblicità quando glielo chiedi, sul tuo computer e senza internet. Con una scheda grafica ci vogliono alcuni minuti;
+  senza, usa una modalità rapida (qualità un po' inferiore) e ci vogliono circa 6 minuti ogni 20 secondi di musica.
+  «Modello musicale»: YuE2 3B (5 GB, solo uso non commerciale) o MiniMax Music 3 (15 GB, più qualità, uso commerciale
+  consentito mostrandone il nome; meglio con una scheda grafica da 16 GB), con **Scarica il modello musicale**,
+  **Installa il motore** se manca e **Rimuovi il modello musicale**; avvisa se il computer ha poca memoria. Non imita
+  artisti reali né copia canzoni: lo stile si descrive con generi, tempo, strumenti e voce, e il testo è originale.
 - **Dati e privacy:** la cartella dei dati (**Apri cartella**).
   - **Conversazioni:** **Esporta conversazioni (Markdown)…**, liberare lo spazio delle immagini non usate ed eliminare
     tutte le conversazioni.

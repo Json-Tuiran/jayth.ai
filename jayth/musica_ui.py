@@ -17,7 +17,8 @@ class MusicPanel:
         self.dlg = dlg
         intro = lbl(tr("Pídele al agente una canción o una música de fondo («crea una música tranquila de 30 segundos para "
                        "mi vídeo», «haz una canción pop sobre mi tienda con esta letra») y la crea en tu equipo, sin "
-                       "internet, con voz y acompañamiento. Tarda unos minutos (más sin tarjeta gráfica). No imita a "
+                       "internet, con voz y acompañamiento. Con tarjeta gráfica tarda unos minutos; sin ella, unos 6 "
+                       "minutos por cada 20 segundos de música (en modo rápido, algo menos de calidad). No imita a "
                        "artistas reales ni copia canciones."), "muted")
         intro.setWordWrap(True)
         v.addWidget(intro)
