@@ -280,6 +280,9 @@ def _inline_code(code):
         return ""
     if re.fullmatch(r"[A-Za-z]:[\\/]?", c):                                    # una unidad: «E:» → «E»
         return c[0].upper()
+    tag = re.match(r"</?([A-Za-z][\w-]*)[^>]*>", c)                           # «</script>», «<b>x</b>» → «script», «b»
+    if tag:
+        return tag.group(1)
     if _PATH.fullmatch(c) or (re.search(r"[\\/]", c) and " " not in c) or \
             re.match(r"^(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{1,2}[\\/])", c):          # una ruta (también con espacios)
         return re.sub(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])", " ", _base(c))
@@ -315,7 +318,7 @@ def _mark(kind, text):
 
 def plain(txt):
     """El texto sin las marcas de idioma (para la voz del sistema, Azure, un servidor por API o para mostrarlo)."""
-    return _MARK.sub(lambda m: m.group(2), txt or "")
+    return re.sub("\x04(\\w+)\x05", r"\1.", _MARK.sub(lambda m: m.group(2), txt or ""))
 
 
 def runs(txt, lang):
@@ -381,6 +384,8 @@ def speakable(md):
     t = _PATH.sub(lambda m: _base(m.group(0)), t)
     t = _EMOJI.sub("", t)
     t = re.sub(r"<[^>\n]{1,40}>", " ", t)                                        # etiquetas HTML sueltas
+    t = re.sub(r"[\[\]]", "", t)                                                  # corchetes que no eran un enlace
+    t = re.sub(r"\\+", " ", t)                                                     # barras invertidas de rutas a medias
     t = re.sub(r"\s*(?:→|⟶|=>|->|⇒|➜|➔|›)\s*", ", ", t)
     t = re.sub(r"\s+[—–]\s+", ", ", t)
     t = re.sub(r"«([^«»\n]{1,200})»|“([^“”\n]{1,200})”|„([^„“\n]{1,200})“|\"([^\"\n]{1,200})\"|「([^「」\n]{1,200})」",
@@ -396,11 +401,11 @@ def speakable(md):
                 cur = []
             continue
         head = re.match(r"^#{1,6}\s+", s)
-        lab = re.match(r"^(\d{1,3}|[A-Za-z])[.)]\s+(?=\S)", s)                  # 1. / 2) / a) / B.: una opción o un paso
-        item = re.match(r"^[-*+•]\s+", s) or lab
+        s = re.sub(r"^((?:#{1,6}|[-*+•])\s+)?(\*\*|__)(?=\S)", r"\1", s)        # «**B) …**»: la negrita no tapa la opción
+        lab = re.match(r"^(?:[-*+•]\s+)?(\d{1,3}|[A-Za-z])[.)](?:\*\*|__)?\s+(?=\S)", s)                  # 1. / 2) / a) / B.: una opción o un paso
+        if lab:                                  # su letra o número, con pausa: «Opción B. …», «2. …» (ver _label)
+            s = "\x04%s\x05 %s" % (lab.group(1).upper(), s[lab.end():])
         s = re.sub(r"^(?:#{1,6}|>+|[-*+•])\s+", "", s)
-        if lab:                                                                  # se dice su letra o número: «B: …»
-            s = "%s: %s" % (lab.group(1).upper(), s[lab.end():])
         s = re.sub(r"(?<!\w)[*_~]{1,3}(?=\S)|(?<=\S)[*_~]{1,3}(?!\w)", "", s)      # negritas y cursivas
         s = re.sub(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])", " ", s)
         s = re.sub(r"[ \t]+", " ", s).strip()
@@ -467,7 +472,7 @@ _UNITS = {
            "km": "chilometri", "kg": "chili", "min": "minuti", "h": "ore", "s": "secondi"},
 }
 # cómo suenan en español nombres y siglas que una voz española leería letra a letra o a la española
-_SAY_ES = {"Jayth": "Yait", "jayth": "Yait", "JAYTH": "Yait", "GitHub": "Guit jab", "YouTube": "Yutub", "WhatsApp": "Guasap", "Google": "Gúgol",
+_SAY_ES = {"Jayth": "Yait", "jayth": "Yait", "JAYTH": "Yait", "README": "Ridmi", "ChatGPT": "Chat ye pe te", "GitHub": "Guit jab", "YouTube": "Yutub", "WhatsApp": "Guasap", "Google": "Gúgol",
            "Microsoft": "Máicrosoft", "Windows": "Uíndous", "Python": "Páiton", "JSON": "yéison", "PDF": "pe de efe",
            "USB": "u ese be", "CPU": "ce pe u", "GPU": "ge pe u", "API": "a pe i", "URL": "u erre ele", "PC": "pe ce",
            "IA": "i a", "llama.cpp": "llama ce pe pe", "Hugging Face": "Jáguin Feis", "software": "sóftuer",
@@ -510,7 +515,8 @@ _EXT = {"es": {"py": "pai", "js": "jota ese", "ts": "te ese", "md": "eme de", "j
                "gif": "gif", "mp3": "eme pe tres", "mp4": "eme pe cuatro", "wav": "uav", "zip": "zip", "exe": "exe",
                "gguf": "ge ge u efe", "yml": "yámel", "yaml": "yámel", "sh": "ese hache", "ps1": "pe ese uno", "bat": "bat",
                "sql": "ese cu ele", "pptx": "pauer point", "svg": "ese uve ge", "xml": "equis eme ele", "log": "log",
-               "cpp": "ce pe pe", "java": "yava", "rs": "erre ese", "kt": "ca te", "ini": "ini", "toml": "toml"},
+               "cpp": "ce pe pe", "java": "yava", "rs": "erre ese", "kt": "ca te", "ini": "ini", "toml": "toml",
+               "vue": "viu", "jsx": "jota ese equis", "tsx": "te ese equis", "php": "pe hache pe", "env": "env"},
         "en": {"py": "pie", "js": "J S", "ts": "T S", "md": "M D", "json": "jason", "txt": "text", "pdf": "P D F",
                "docx": "doc X", "xlsx": "X L S X", "csv": "C S V", "html": "H T M L", "css": "C S S", "png": "P N G",
                "jpg": "jay peg", "jpeg": "jay peg", "mp3": "M P 3", "mp4": "M P 4", "wav": "wave", "gguf": "G G U F",
@@ -544,6 +550,13 @@ def _span_lang(span, lang, code=False):
     return best if best != lang and score[best] >= 1 and score[best] > score.get(lang, 0) else lang
 
 
+def _tidy_punct(t):
+    """Signos dobles que quedan al quitar código o rutas («,,», «. .»)."""
+    t = re.sub(r"([,;:])(\s*[,;:])+", r"\1", t)
+    t = re.sub(r"\.(\s*[.,;:])+(?!\.)", ".", t)
+    return re.sub(r"\(\s*\)", "", t)
+
+
 def spoken(txt, lang):
     """El texto ya en prosa (speakable) ajustado al idioma de la voz: abreviaturas, símbolos, unidades, fechas, nombres
     de archivo y la pronunciación de algunos nombres y siglas. Los tramos en otro idioma (un comando, una frase en
@@ -556,13 +569,29 @@ def spoken(txt, lang):
         out.append(_spoken(span, lang) if l == lang else "\x02%s\x1f%s\x03" % (l, _spoken(span, l, say=False)))
         pos = m.end()
     out.append(_spoken((txt or "")[pos:], lang))
-    t = "".join(out)
+    t = _tidy_punct("".join(out))
     t = re.sub(r"[ \t]+", " ", t)
     return re.sub(r" ([,.;:!?])", r"\1", t).strip()
 
 
+_CODE_WORD = {"es": "un código", "en": "a code", "pt": "um código", "fr": "un code", "de": "ein Code", "it": "un codice"}
+_OPTION = {"es": "Opción", "en": "Option", "pt": "Opção", "fr": "Option", "de": "Option", "it": "Opzione"}
+
+
+def _label(m, lang):
+    """La etiqueta de una opción o un paso, separada de lo que sigue: «Opción B.» o «2.» (antes, «B:» sonaba pegado a
+    la palabra siguiente)."""
+    x = m.group(1)
+    if x.isdigit():
+        return "%s." % x
+    return "%s %s." % (_OPTION[lang], x) if lang in _OPTION else "%s." % x
+
+
 def _spoken(txt, lang, say=True):
-    t = txt or ""
+    t = re.sub("\x04(\\w+)\x05", lambda m: _label(m, lang), txt or "")
+    code = _CODE_WORD.get(lang, "")
+    t = re.sub(r"\b0x[0-9A-Fa-f]{2,}\b", code, t)                                 # 0x8001010d: leerlo no dice nada
+    t = re.sub(r"\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\b", code, t)            # huellas y commits (b4eeddd017c9)
     for a, b in sorted(_ABBR.get(lang, {}).items(), key=lambda kv: -len(kv[0])):
         t = re.sub(r"(?<!\w)%s(?!\w)" % re.escape(a), b, t)
     w = _WORDSYM.get(lang)
@@ -581,6 +610,12 @@ def _spoken(txt, lang, say=True):
     for a, b in sorted(_SAY.get(lang, {}).items(), key=lambda kv: -len(kv[0])) if say else ():
         t = re.sub(r"(?<![\w.])%s(?![\w])" % re.escape(a), b, t)
     t = _FILE_RE.sub(lambda m: _filename(m, lang), t)
+    t = re.sub(r"\b[A-ZÁÉÍÓÚÑ]{2,}(?:\s+[A-ZÁÉÍÓÚÑ]{2,})+\b",                # «CARRERA DE AUTOS»: una frase en mayúsculas
+               lambda m: m.group(0).lower().capitalize() if re.search(r"[A-ZÁÉÍÓÚÑ]{4,}", m.group(0)) else m.group(0), t)
+    t = re.sub(r"\b[A-ZÁÉÍÓÚÑ]{5,}\b", lambda m: m.group(0).capitalize(), t)   # «CARRERA» se dice, no se deletrea
+    t = re.sub(r"(?<=\s)\.([a-z][a-z0-9]{1,15})\b", lambda m: "%s %s" % (_DOT.get(lang, "."), m.group(1)), t)   # .env
+    t = re.sub(r"\b[A-Za-z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b",                     # ErrorNoEncontrado → Error No Encontrado
+               lambda m: re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", m.group(0)), t)
     if lang in _MONTHS:
         t = re.sub(r"\b(?:(\d{1,2})/(\d{1,2})/(\d{2,4})|(\d{4})-(\d{2})-(\d{2}))\b", lambda m: _date(m, lang), t)
     return re.sub(r"(?<=\w)/(?=\w)", " ", t)                                    # y/o, sí/no
