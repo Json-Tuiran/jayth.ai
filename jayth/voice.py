@@ -6,7 +6,7 @@
 - Dictar: se graba con el micrófono (Qt Multimedia) y se transcribe con Whisper (faster-whisper) en un Python aislado
   que Jayth prepara una sola vez con uv, igual que el entorno de análisis. El modelo de voz se descarga la primera vez.
 """
-import os, re, sys, json, wave, struct, subprocess, tempfile
+import os, re, sys, json, time, wave, struct, subprocess, tempfile
 from . import paths, osys
 from .i18n import tr
 
@@ -278,8 +278,12 @@ def _inline_code(code):
     c = code.strip()
     if not c:
         return ""
-    if _PATH.fullmatch(c) or (re.search(r"[\\/]", c) and " " not in c):
-        return _base(c)
+    if _PATH.fullmatch(c) or (re.search(r"[\\/]", c) and " " not in c) or \
+            re.match(r"^(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{1,2}[\\/])", c):          # una ruta (también con espacios)
+        return re.sub(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])", " ", _base(c))
+    call = re.match(r"^([A-Za-z_][\w.]*)\(.*\)$", c)                         # media(numeros) → «media»
+    if call:
+        return re.sub(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])", " ", call.group(1).split(".")[-1])
     if " " in c:
         words = []
         for w in c.split():                              # el programa y sus órdenes; las opciones y rutas, no
@@ -389,24 +393,24 @@ def speakable(md):
                 cur = []
             continue
         head = re.match(r"^#{1,6}\s+", s)
-        item = re.match(r"^(?:[-*+•]|\d{1,3}[.)])\s+", s)
-        s = re.sub(r"^(?:#{1,6}|>+|[-*+•]|\d{1,3}[.)])\s+", "", s)
+        lab = re.match(r"^(\d{1,3}|[A-Za-z])[.)]\s+(?=\S)", s)                  # 1. / 2) / a) / B.: una opción o un paso
+        item = re.match(r"^[-*+•]\s+", s) or lab
+        s = re.sub(r"^(?:#{1,6}|>+|[-*+•])\s+", "", s)
+        if lab:                                                                  # se dice su letra o número: «B: …»
+            s = "%s: %s" % (lab.group(1).upper(), s[lab.end():])
         s = re.sub(r"(?<!\w)[*_~]{1,3}(?=\S)|(?<=\S)[*_~]{1,3}(?!\w)", "", s)      # negritas y cursivas
         s = re.sub(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])", " ", s)
         s = re.sub(r"[ \t]+", " ", s).strip()
         if not s:
             continue
-        if head or item or len(cur) == 0 and s[-1] not in _ENDS:
-            if s[-1] not in _ENDS:
-                s += "."                                                         # cada título o punto, una frase
+        if s[-1] not in _ENDS:
+            s += "."                     # cada línea es una frase (títulos, opciones, líneas sin punto final)
         if head:                                                                 # un título abre su propio párrafo
             if cur:
                 paras.append(" ".join(cur))
             paras.append(s)
             cur = []
             continue
-        if cur and cur[-1][-1] not in _ENDS and (item or s[:1].isupper()):
-            cur[-1] += "."
         cur.append(s)
     if cur:
         paras.append(" ".join(cur))
@@ -645,6 +649,11 @@ def chunks(txt, first=160, rest=420):
     return out
 
 
+def _limit(out, first, rest):
+    """Largo máximo del siguiente trozo: el primero corto y cada uno, como mucho, el doble del anterior."""
+    return first if not out else min(rest, max(first, 2 * len(out[-1][0])))
+
+
 def speech_parts(txt, first=160, rest=420):
     """Trozos para leer de corrido y la pausa (ms) que va tras cada uno. Cada trozo son frases completas; un párrafo
     largo no se mezcla con el siguiente (tras él, una pausa algo mayor) y los cortos (puntos de una lista) se juntan
@@ -659,7 +668,8 @@ def speech_parts(txt, first=160, rest=420):
             elif x.strip():
                 sents.append(x.strip())
         for x in sents:
-            limit = first if not out else rest
+            limit = _limit(out, first, rest)             # trozos que crecen poco a poco: cada uno se genera mientras
+                                                          # suena el anterior (uno mucho más largo dejaría un silencio)
             while len(x) > rest:                          # una frase larguísima: se corta por comas o espacios
                 cut = max(x.rfind(", ", 0, rest), x.rfind("; ", 0, rest), x.rfind(": ", 0, rest))
                 cut = cut + 1 if cut > 60 else max(x.rfind(" ", 0, rest), 40)
@@ -674,7 +684,7 @@ def speech_parts(txt, first=160, rest=420):
             else:
                 cur = (cur + " " + x).strip()
         last = pi == len(paras) - 1
-        if cur and (last or len(cur) >= (first if not out else rest) // 2):
+        if cur and (last or len(cur) >= _limit(out, first, rest) // 2):
             out.append((cur, 0 if last else PAUSE_PARA))
             cur = ""
     if cur:
@@ -682,8 +692,82 @@ def speech_parts(txt, first=160, rest=420):
     return out
 
 
-PAUSE_SENT, PAUSE_PARA = 180, 420
+def speech_units(txt, maxlen=420):
+    """Las frases del texto, en orden, con si cierran un párrafo: [(frase, fin_de_párrafo)]. Una frase larguísima se
+    parte por comas o espacios; un tramo en otro idioma no se parte."""
+    units = []
+    paras = [x.strip() for x in re.split(r"\n\s*\n", txt or "") if x.strip()]
+    for pi, para in enumerate(paras):
+        sents = []
+        for x in re.split(r"(?<=[.!?…])\s+(?=[^\sa-zà-ÿ])", para):
+            if sents and sents[-1].count("\x02") > sents[-1].count("\x03"):
+                sents[-1] += " " + x
+            elif x.strip():
+                sents.append(x.strip())
+        pieces = []
+        for x in sents:
+            while len(x) > maxlen and x.count("\x02") == x.count("\x03"):
+                cut = max(x.rfind(", ", 0, maxlen), x.rfind("; ", 0, maxlen), x.rfind(": ", 0, maxlen))
+                cut = cut + 1 if cut > 60 else max(x.rfind(" ", 0, maxlen), 40)
+                head = x[:cut].strip()
+                if head.count("\x02") != head.count("\x03"):
+                    break
+                pieces.append(head)
+                x = x[cut:].strip(" ,")
+            pieces.append(x)
+        for j, x in enumerate(pieces):
+            units.append((x, j == len(pieces) - 1 and pi < len(paras) - 1))
+    return units
+
+
+class Chunker:
+    """Da los trozos de una lectura uno a uno según la velocidad medida de la voz (r: segundos que tarda en generar
+    cada segundo de audio). Cada trozo debe estar listo antes de que acabe de sonar el anterior: con r 0,5 puede ser el
+    doble de largo; con r 1 o más, del mismo largo o menor (y el colchón inicial cubre la diferencia)."""
+
+    def __init__(self, units, first=160, cap=420):
+        self.units, self.i, self.first, self.cap, self.prev, self.r = units, 0, first, cap, 0, None
+
+    def done(self):
+        return self.i >= len(self.units)
+
+    def next(self):
+        if not self.prev:
+            budget = self.first
+        else:
+            budget = int(self.prev * 0.85 / max(self.r or 0.5, 0.25))
+            budget = max(int(self.first * 0.8), min(self.cap, budget))
+        cur, para_end = "", False
+        while self.i < len(self.units):
+            x, end = self.units[self.i]
+            if cur and len(cur) + len(x) + 1 > budget:
+                break
+            cur = (cur + " " + x).strip()
+            self.i += 1
+            para_end = end
+            if end and len(cur) >= budget // 2:           # un párrafo cerrado: aquí, la pausa algo mayor
+                break
+        self.prev = len(plain(cur))
+        pause = 0 if self.done() else (PAUSE_PARA if para_end else PAUSE_SENT)
+        return cur, pause
+
+    def measured(self, gen, dur):
+        x = gen / max(dur, 0.1)
+        self.r = x if self.r is None else max(x, 0.6 * self.r + 0.4 * x)    # prudente: mejor creerla algo lenta
+
+
+PAUSE_SENT, PAUSE_PARA = 80, 320                          # (el reproductor añade ~0,3 s al pasar de un trozo a otro)
 PAUSE_RUN = 70                                            # entre tramos de distinto idioma dentro de una frase
+
+
+def wav_seconds(path):
+    """Duración de un WAV en segundos (0 si no es un WAV legible)."""
+    import wave
+    try:
+        with wave.open(path, "rb") as w:
+            return w.getnframes() / float(w.getframerate() or 1)
+    except Exception:
+        return 0.0
 
 
 def join_wavs(files, out):
@@ -912,6 +996,33 @@ def plan(cfg, lang):
     return {"kind": "system", "voice": "", "name": "", "code": lang, "lang": lang, "gender": g, "note": note}
 
 
+_WARM = {"done": False}
+
+
+def warm(cfg):
+    """Enciende en segundo plano (una vez) la voz con la que se leería, para que la primera lectura no espere a que
+    arranque: Kokoro tarda unos segundos; el modelo de voz, un par. La del sistema y las de internet no lo necesitan."""
+    import threading
+    if _WARM["done"]:
+        return
+    _WARM["done"] = True
+    try:
+        p = plan(cfg, prior_lang(cfg))
+    except Exception:
+        return
+
+    def go():
+        try:
+            if p["kind"] == "kokoro":
+                KOKORO.ensure()
+            elif p["kind"] == "llama" and not p.get("url"):
+                from . import voces as VS
+                VS.LLAMA.start(p.get("model") or "zonos3", cfg)
+        except Exception:
+            pass                                          # si falla, se verá (y se explicará) al leer
+    threading.Thread(target=go, daemon=True).start()
+
+
 def describe(p):
     if p.get("native"):
         return "%s · %s · %s" % (p.get("name") or "?", tr("tu modelo de texto"), lang_name(p.get("lang", "")))
@@ -1014,7 +1125,7 @@ class KokoroWorker:
         try:
             self.proc = subprocess.Popen([tts_python(), script, os.path.join(m, KOKORO_FILES[0][1]), os.path.join(m, KOKORO_FILES[1][1])],
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=_env(), cwd=TTS_HOME,
-                                         text=True, encoding="utf-8", bufsize=1, **osys.popen_kwargs())
+                                         text=True, encoding="utf-8", bufsize=1, **osys.popen_kwargs(interactive=True))
         except OSError as e:
             err.close()
             self.proc = None
@@ -1035,6 +1146,11 @@ class KokoroWorker:
         if not line.startswith("JAYTH_READY"):
             self.close()
             raise RuntimeError(explain_tts(self.errlog, other))
+
+    def ensure(self):
+        """Enciende el proceso de la voz natural si no lo está (la primera lectura tarda unos segundos en ello)."""
+        with self.lock:
+            self._start()
 
     def synth_runs(self, runs, voice, speed, out):
         """Tramos [(texto, código de Kokoro)] con la misma voz, en un solo audio."""
@@ -1152,6 +1268,7 @@ class NeuralSpeaker:
     def __init__(self):
         self.player = self.audio = self.timer = None
         self.queue, self.gen, self.busy, self.error = [], 0, False, ""
+        self.durs, self.gate, self.started, self.timeline = {}, 0.0, False, []
         self.on_fail = None              # si la voz natural no arranca: on_fail(texto, motivo) lee con otra voz
         self._fail = None
 
@@ -1183,12 +1300,30 @@ class NeuralSpeaker:
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp, exist_ok=True)
         self.busy, self.error, self._fail = True, "", None
+        self.durs, self.gate, self.started, self.timeline = {}, 0.0, False, [("inicio", time.time(), 0.0)]
         key, region = cfg.get("azure_speech_key") or "", cfg.get("azure_speech_region") or ""
+        units = speech_units(txt, 260 if kind in ("llama", "api") else 420)
+        slow_kind = kind in ("llama", "api")             # modelos de voz: cuanto más larga la frase, más tardan por segundo
+        chunker = Chunker(units, 110 if slow_kind else 160, 260 if slow_kind else 420)
+        total_chars = sum(len(plain(x)) for x, _ in units) or 1
+        self._about = "%s · %s · %d frases · %d caracteres" % (kind, describe(p), len(units), total_chars)
 
         def work():
             done = 0
             try:
-                for i, (part, pause) in enumerate(speech_parts(txt, 110 if kind == "llama" else 160)):
+                # primero se enciende el motor de voz (la primera vez tarda unos segundos): así lo que se mide después
+                # es solo lo que tarda en generar, para decidir si hace falta juntar audio antes de empezar
+                if kind == "kokoro":
+                    KOKORO.ensure()
+                elif kind == "llama" and not p.get("url"):
+                    from . import voces as VS
+                    VS.LLAMA.start(p.get("model") or "zonos3", cfg)
+                self.timeline.append(("motor", time.time(), 0.0))
+                done_chars, i = 0, -1
+                while not chunker.done():
+                    part, pause = chunker.next()
+                    i += 1
+                    t_part = time.time()
                     if gen != self.gen:
                         return
                     out = os.path.join(tmp, "%03d.%s" % (i, "mp3" if kind == "azure" else "wav"))
@@ -1201,9 +1336,23 @@ class NeuralSpeaker:
                                        speed=speed, key=cfg.get("tts_api_key") or "", model=cfg.get("tts_api_model") or "", openai=True)
                     else:
                         azure_synth(plain(part), voice, code, rate, key, region, out)
+                    gen_s = time.time() - t_part
                     if out.endswith(".wav"):
                         _tidy_wav(out, pause)
+                    dur = wav_seconds(out)
+                    if dur > 0:
+                        chunker.measured(gen_s, dur)
+                    done_chars += len(plain(part))
                     if gen == self.gen:
+                        self.durs[out] = dur
+                        self.timeline.append(("listo", time.time(), dur))
+                        self.timeline.append(("ritmo", time.time(), round(chunker.r or 0, 2)))
+                        if not self.started and dur > 0 and not chunker.done() and (chunker.r or 0) > 0.95:
+                            # genera más lento de lo que se oye (un modelo de voz sin gráfica, o el equipo ocupado):
+                            # antes de empezar se junta el audio que falte para leer de corrido hasta el final
+                            rest = dur * (total_chars - done_chars) / max(1, len(plain(part)))
+                            margin = 1.15 if slow_kind else 1.1      # los modelos de voz se frenan algo al avanzar
+                            self.gate = min(30.0, max(0.0, (chunker.r * margin - 1.0) * rest))
                         self.queue.append(out)
                         done += 1
             except Exception as e:
@@ -1223,16 +1372,47 @@ class NeuralSpeaker:
         from PySide6.QtCore import QUrl
         if self.player.playbackState() == QMediaPlayer.PlayingState:
             return
+        if self.queue and not self.started and self.busy and sum(self.durs.get(q, 0) for q in self.queue) < self.gate:
+            return                                        # juntando audio antes de empezar (ver work)
         if self.queue:
-            self.player.setSource(QUrl.fromLocalFile(self.queue.pop(0)))
+            f = self.queue.pop(0)
+            self.started = True
+            self.timeline.append(("suena", time.time(), self.durs.get(f, 0.0)))
+            self.player.setSource(QUrl.fromLocalFile(f))
             self.player.play()
         elif self._fail is not None and not self.busy:
             fail, self._fail = self._fail, None
             self.timer.stop()
+            self._write_log()
             if self.on_fail:
                 self.on_fail(*fail)
         elif not self.busy:
             self.timer.stop()
+            self._write_log()
+
+    def _write_log(self):
+        """runtime/voz_lectura.log: la última lectura, paso a paso (cuándo arrancó la voz, cuándo se generó y cuándo
+        sonó cada trozo, y los silencios de más). Sirve para ver dónde se estanca en un equipo concreto."""
+        tl = self.timeline
+        if not tl:
+            return
+        t0 = tl[0][1]
+        lines = [time.strftime("%Y-%m-%d %H:%M:%S") + " · " + getattr(self, "_about", ""), "error: " + (self.error or "ninguno")]
+        end = None
+        for k, t, d in tl:
+            extra = ""
+            if k == "suena":
+                if end is not None and t - end > 0.25:
+                    extra = "  ← silencio de más: %.1f s" % (t - end)
+                end = t + d
+            desc = ("tarda %.2f s por cada segundo de audio" % d) if k == "ritmo" else (("%.1f s de audio" % d) if d else "")
+            lines.append("%7.2f s  %-6s %s%s" % (t - t0, k, desc, extra))
+        try:
+            from . import paths
+            with open(os.path.join(paths.RUNTIME_DIR, "voz_lectura.log"), "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+        except OSError:
+            pass
 
     def stop(self):
         self.gen += 1

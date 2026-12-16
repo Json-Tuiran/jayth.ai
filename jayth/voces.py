@@ -224,7 +224,7 @@ class LlamaVoice:
             log = open(LOG, "w", encoding="utf-8", errors="replace")
             try:
                 self.proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                             cwd=os.path.dirname(exe), **osys.popen_kwargs())
+                                             cwd=os.path.dirname(exe), **osys.popen_kwargs(interactive=True))
             finally:
                 log.close()
             self.mid = mid

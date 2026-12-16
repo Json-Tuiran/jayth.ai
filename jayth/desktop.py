@@ -3121,6 +3121,9 @@ class ChatPanel(QWidget):
                     self._load_t.timeout.connect(lambda: self._loading is not None and self._load_step(self._loading, self.LOAD_SLICE))
                 return self._load_t.start()
             self._loading = None
+            if s is not None and s.events and speaker_available():    # un chat con respuestas: la voz, ya encendida
+                from . import voice
+                voice.warm(core.SET.snapshot())
             if self._plan_late is not None:
                 self.plan_panel.set_items(self._plan_late, live=s is not None and s.run is not None)
                 self._plan_late = None
@@ -3649,6 +3652,9 @@ class ChatPanel(QWidget):
             if tb:
                 tb[-1].final = anchor is not None or not (tb[-1].text or "").strip()
             self._seg_finish(tb)
+            if tb and speaker_available():               # la voz, ya encendida para cuando se pulse escuchar
+                from . import voice
+                voice.warm(core.SET.snapshot())
             self._turn_summary(ev, anchor)
             # cómo quedó: las últimas capturas, bajo la respuesta (no dentro de un grupo de acciones plegado)
             home = anchor if anchor is not None else (tb[-1] if tb and self.cl.indexOf(tb[-1]) >= 0 else None)

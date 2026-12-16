@@ -453,7 +453,7 @@ def discover(folders, models, ignored=(), depth=3):
         parent = os.path.basename(os.path.dirname(e.path)).lower()
         if parent.endswith("__original"):
             return
-        if _internal_path(e.path) or "embedding" in n:   # modelos internos (búsqueda en tus archivos, imágenes)
+        if _internal_path(e.path) or "embedding" in n or _audio_model(e.path):   # internos (búsqueda, imágenes, voz, música)
             return
         try:
             size = e.stat().st_size
@@ -488,6 +488,16 @@ def discover(folders, models, ignored=(), depth=3):
     return out
 
 
+# modelos de voz y de música (llama.cpp los ejecuta, pero no son para conversar): se usan desde Ajustes › Voz y Música
+_AUDIO_MODEL = re.compile(r"(?i)(zonos|voxcpm|kokoro|yue2|music3|chatterbox|pocket.?tts|soprano|phonon|hibiki|reverb.?tts|"
+                          r"tiny.?voca|qwen3.?tts|fish.?s2|drama.?3|[-_]tts\b)")
+
+
+def _audio_model(path):
+    p = (path or "").replace("\\", "/").split("/")
+    return bool(_AUDIO_MODEL.search(" ".join(p[-2:])))
+
+
 def _internal_path(path):
     """¿Está dentro de una de las carpetas de modelos internos? El generador de imágenes guarda cada modelo en su propia
     subcarpeta (imagen\\flux2-klein-4b\\…, imagen\\comun\\…), así que no basta con mirar la carpeta inmediata."""
@@ -498,7 +508,7 @@ def _internal_path(path):
 def internal_model(m):
     """¿Es un modelo interno de Jayth (búsqueda en tus archivos, imágenes) y no uno para conversar?"""
     path = m.get("path") or ""
-    return _internal_path(path) or (bool(m.get("found")) and "embedding" in os.path.basename(path).lower())
+    return _internal_path(path) or _audio_model(path) or (bool(m.get("found")) and "embedding" in os.path.basename(path).lower())
 
 
 def drop_internal():
