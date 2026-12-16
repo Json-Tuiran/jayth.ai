@@ -603,6 +603,12 @@ def _spoken(txt, lang, say=True):
         t = re.sub(r"(?<=\d)\s?[×x]\s?(?=\d)", " %s " % w[4], t)
         t = re.sub(r"[~≈]\s?(?=\d)", w[5] + " ", t)
         t = re.sub(r"(?<!\w)#\s?(?=\d)", w[6] + " ", t)
+    money = {"es": ("dólares", "euros"), "en": ("dollars", "euros"), "pt": ("dólares", "euros"), "fr": ("dollars", "euros"),
+             "de": ("Dollar", "Euro"), "it": ("dollari", "euro")}.get(lang)
+    if money:                                                                     # 35,53 USD / $35 / 20 € → «… dólares»
+        t = re.sub(r"(?<!\w)(?:US)?\$\s?(\d[\d.,]*)", r"\1 " + money[0], t)
+        t = re.sub(r"(\d[\d.,]*)\s?(?:USD|US\$|dólares)\b", r"\1 " + money[0], t)
+        t = re.sub(r"(?<!\w)€\s?(\d[\d.,]*)|(\d[\d.,]*)\s?(?:€|EUR\b)", lambda m: (m.group(1) or m.group(2)) + " " + money[1], t)
     units = _UNITS.get(lang)
     if units:
         alt = "|".join(re.escape(u) for u in sorted(units, key=len, reverse=True))
@@ -1072,6 +1078,19 @@ def warm(cfg):
     threading.Thread(target=go, daemon=True).start()
 
 
+def _rate_key(p):
+    return p["kind"] if p["kind"] != "llama" else "llama:" + (p.get("model") or "zonos3")
+
+
+def slow_note(cfg, p):
+    """Si esa voz ya se midió en este equipo y genera casi al ritmo de la lectura (o más lento), el aviso para Ajustes."""
+    r = (cfg.get("tts_rates") or {}).get(_rate_key(p))
+    if r and r > 0.9 and p["kind"] in ("llama", "api"):
+        return tr("En este equipo esta voz se genera casi al ritmo de la lectura (×%.1f): en respuestas largas tarda unos "
+                  "segundos en empezar y puede hacer alguna pausa. Las voces naturales (Kokoro) leen de corrido.") % r
+    return ""
+
+
 def describe(p):
     if p.get("native"):
         return "%s · %s · %s" % (p.get("name") or "?", tr("tu modelo de texto"), lang_name(p.get("lang", "")))
@@ -1197,9 +1216,20 @@ class KokoroWorker:
             raise RuntimeError(explain_tts(self.errlog, other))
 
     def ensure(self):
-        """Enciende el proceso de la voz natural si no lo está (la primera lectura tarda unos segundos en ello)."""
+        """Enciende el proceso de la voz natural si no lo está (la primera lectura tarda unos segundos en ello) y lo
+        calienta con una frase que no suena: la primera síntesis de un proceso nuevo es más lenta, y si fuera la de
+        la lectura, Jayth creería que esta voz va justa y esperaría de más antes de empezar."""
         with self.lock:
+            fresh = self.proc is None or self.proc.poll() is not None
             self._start()
+        if fresh or not getattr(self, "_warm", False):
+            try:
+                tmp = os.path.join(TTS_HOME, "cache", "calentar.wav")
+                os.makedirs(os.path.dirname(tmp), exist_ok=True)
+                self.synth("Hola.", KOKORO_V["es"][1][0], "es", 1.0, tmp)
+                self._warm = True
+            except Exception:
+                pass
 
     def synth_runs(self, runs, voice, speed, out):
         """Tramos [(texto, código de Kokoro)] con la misma voz, en un solo audio."""
@@ -1318,6 +1348,7 @@ class NeuralSpeaker:
         self.player = self.audio = self.timer = None
         self.queue, self.gen, self.busy, self.error = [], 0, False, ""
         self.durs, self.gate, self.started, self.timeline = {}, 0.0, False, []
+        self._play_t, self._play_dur = 0.0, 0.0        # cuándo se mandó a sonar el trozo actual y cuánto dura
         self.on_fail = None              # si la voz natural no arranca: on_fail(texto, motivo) lee con otra voz
         self._fail = None
 
@@ -1334,8 +1365,23 @@ class NeuralSpeaker:
     def speaking(self):
         if self.player is None:
             return False
+        return self.busy or bool(self.queue) or self._fail is not None or self._playing()
+
+    def _playing(self):
+        """¿Está sonando un trozo? Justo después de play() el reproductor aún carga el archivo y no dice «sonando»: si
+        en ese momento se mirara solo su estado, se mandaría el siguiente encima y se cortaría o saltaría una frase
+        (pasaba con frases cortas). Durante el primer segundo, o mientras no haya llegado a su duración, cuenta como
+        sonando aunque el reproductor aún no lo diga."""
         from PySide6.QtMultimedia import QMediaPlayer
-        return self.busy or bool(self.queue) or self._fail is not None or self.player.playbackState() == QMediaPlayer.PlayingState
+        if self.player.playbackState() == QMediaPlayer.PlayingState:
+            return True
+        if not self._play_t:
+            return False
+        since = time.time() - self._play_t
+        st = self.player.mediaStatus()
+        if st in (QMediaPlayer.MediaStatus.EndOfMedia, QMediaPlayer.MediaStatus.InvalidMedia):
+            return since < 0.3 and self._play_dur > 1.0       # (fin inmediato: lo da por terminado enseguida)
+        return since < max(1.0, min(self._play_dur + 1.5, 4.0)) and since < self._play_dur + 1.5
 
     def speak(self, txt, p, rate, cfg):
         """Lee `txt` con la voz natural de `p` (el resultado de plan(): kokoro o azure, voz y código de idioma)."""
@@ -1353,7 +1399,7 @@ class NeuralSpeaker:
         key, region = cfg.get("azure_speech_key") or "", cfg.get("azure_speech_region") or ""
         units = speech_units(txt, 260 if kind in ("llama", "api") else 420)
         slow_kind = kind in ("llama", "api")             # modelos de voz: cuanto más larga la frase, más tardan por segundo
-        chunker = Chunker(units, 110 if slow_kind else 160, 260 if slow_kind else 420)
+        chunker = Chunker(units, 110, 260 if slow_kind else 420)        # primer trozo corto: suena antes
         total_chars = sum(len(plain(x)) for x, _ in units) or 1
         self._about = "%s · %s · %d frases · %d caracteres" % (kind, describe(p), len(units), total_chars)
 
@@ -1401,9 +1447,19 @@ class NeuralSpeaker:
                             # antes de empezar se junta el audio que falte para leer de corrido hasta el final
                             rest = dur * (total_chars - done_chars) / max(1, len(plain(part)))
                             margin = 1.15 if slow_kind else 1.1      # los modelos de voz se frenan algo al avanzar
-                            self.gate = min(30.0, max(0.0, (chunker.r * margin - 1.0) * rest))
+                            # como mucho 15 s de espera: en una respuesta muy larga, mejor alguna pausa breve al
+                            # final que un minuto en silencio al principio
+                            self.gate = min(15.0, max(0.0, (chunker.r * margin - 1.0) * rest))
                         self.queue.append(out)
                         done += 1
+                if gen == self.gen and chunker.r and done >= 3:   # la velocidad de esta voz en este equipo (Ajustes)
+                    try:
+                        from . import core
+                        rates = dict(core.SET.snapshot().get("tts_rates") or {})
+                        rates[_rate_key(p)] = round(chunker.r, 2)
+                        core.SET.update({"tts_rates": rates})
+                    except Exception:
+                        pass
             except Exception as e:
                 if gen == self.gen:
                     self.error = str(e)
@@ -1419,7 +1475,7 @@ class NeuralSpeaker:
     def _tick(self):
         from PySide6.QtMultimedia import QMediaPlayer
         from PySide6.QtCore import QUrl
-        if self.player.playbackState() == QMediaPlayer.PlayingState:
+        if self._playing():
             return
         if self.queue and not self.started and self.busy and sum(self.durs.get(q, 0) for q in self.queue) < self.gate:
             return                                        # juntando audio antes de empezar (ver work)
@@ -1429,6 +1485,7 @@ class NeuralSpeaker:
             self.timeline.append(("suena", time.time(), self.durs.get(f, 0.0)))
             self.player.setSource(QUrl.fromLocalFile(f))
             self.player.play()
+            self._play_t, self._play_dur = time.time(), self.durs.get(f, 0.0)
         elif self._fail is not None and not self.busy:
             fail, self._fail = self._fail, None
             self.timer.stop()
@@ -1466,6 +1523,7 @@ class NeuralSpeaker:
     def stop(self):
         self.gen += 1
         self.queue, self.busy, self._fail = [], False, None
+        self._play_t = 0.0
         if self.player is not None:
             from PySide6.QtCore import QUrl
             self.timer.stop()

@@ -360,7 +360,7 @@ Se abren desde el menú del perfil (**Ajustes**). Los cambios se guardan solos. 
       el motor** si falta, **Quitar el modelo de voz** y «Voz en <idioma>» (para el idioma de la prueba: una del modelo
       o una de Mis voces; Automática elige por el tipo de voz). Todo funciona sin internet; sin tarjeta gráfica ZONOS3 va
       algo más lento que el tiempo real.
-    - **Mis voces**: **Crear mi voz…** (grabarla leyendo un texto de 20 a 30 s, o elegir un archivo de audio; con nombre,
+    - **Mis voces**: **Crear mi voz…** (grabarla leyendo un texto de 20 a 30 s, o elegir un archivo de audio o de vídeo, como el que grabas con el teléfono; con nombre,
       idioma, tipo y la confirmación de que es tu voz o tienes permiso), **Diseñar una voz…** (con VoxCPM2, describiéndola,
       p. ej. «A young woman, warm and calm») y **Quitar esta voz**. Se guardan en la carpeta de datos (voces/) y se usan
       con los modelos que clonan o con un servidor por API que lo admita.

@@ -359,7 +359,7 @@ class CreateVoiceDialog(QDialog):
         br = QHBoxLayout()
         self.b_rec = btn(tr("Grabar"), "primary", self._toggle, "voz_microfono")
         br.addWidget(self.b_rec)
-        br.addWidget(btn(tr("Elegir un archivo de audio…"), None, self._file, "act_carpeta_abierta"))
+        br.addWidget(btn(tr("Elegir un archivo de audio o vídeo…"), None, self._file, "act_carpeta_abierta"))
         br.addStretch(1)
         v.addLayout(br)
         self.state = lbl("", "muted")
@@ -405,8 +405,8 @@ class CreateVoiceDialog(QDialog):
             self._toggle()
 
     def _file(self):
-        p, _ = QFileDialog.getOpenFileName(self, tr("Elegir un archivo de audio"), os.path.expanduser("~"),
-                                           tr("Audio (*.wav *.mp3 *.ogg *.m4a *.flac);;Todos (*.*)"))
+        p, _ = QFileDialog.getOpenFileName(self, tr("Elegir un archivo de audio o vídeo"), os.path.expanduser("~"),
+                                           tr("Audio o vídeo con tu voz") + " (%s);;" % " ".join("*." + x for x in VS.AUDIO_EXT) + tr("Todos (*.*)"))
         if p:
             self.audio = p
             self.state.setText(tr("Archivo: %s") % os.path.basename(p))

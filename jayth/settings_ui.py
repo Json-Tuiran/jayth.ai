@@ -1007,6 +1007,8 @@ class SettingsDialog(QDialog):
                 lines = [tr("Sonará: %s") % V.describe(p)]
                 if p["note"]:
                     lines.append(p["note"])
+                if V.slow_note(cfg, p):
+                    lines.append(V.slow_note(cfg, p))
                 elif eng == "auto" and not ready and p["kind"] == "system":
                     lines.append(tr("«Preparar las voces naturales» las descarga una vez (unos 400 MB) y ya funcionan sin internet."))
                 err = sp.error() if sp is not None else ""

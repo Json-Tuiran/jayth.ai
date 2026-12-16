@@ -102,7 +102,9 @@ def engine_exe(cfg=None):
 
 # ---------------------------------------------------------------- mis voces
 def _slug(name):
-    s = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")[:40] or "voz"
+    import unicodedata
+    plano = "".join(c for c in unicodedata.normalize("NFKD", (name or "").lower()) if not unicodedata.combining(c))
+    s = re.sub(r"[^a-z0-9]+", "-", plano).strip("-")[:40] or "voz"
     return s + "-" + time.strftime("%Y%m%d%H%M%S")
 
 
@@ -161,11 +163,68 @@ def remove_user_voice(vid):
     shutil.rmtree(os.path.join(VOICE_DIR, os.path.basename(vid)), ignore_errors=True)
 
 
+AUDIO_EXT = ("wav", "mp3", "m4a", "aac", "ogg", "opus", "flac", "wma", "amr", "mp4", "mov", "m4v", "3gp", "webm", "mkv", "avi")
+
+
+def _decode_qt(src, dest, rate=24000, max_s=60.0):
+    """Cualquier audio o vídeo (MP4 del teléfono, M4A, OGG…) → WAV mono de 24 kHz con el decodificador de Qt, que ya
+    va dentro de Jayth: no hace falta instalar nada. Se queda con el primer minuto."""
+    import wave
+    from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer, QUrl
+    from PySide6.QtMultimedia import QAudioDecoder, QAudioFormat
+    if QCoreApplication.instance() is None:
+        QCoreApplication([])
+    dec = QAudioDecoder()
+    fmt = QAudioFormat()
+    fmt.setSampleRate(rate)
+    fmt.setChannelCount(1)
+    fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+    dec.setAudioFormat(fmt)
+    dec.setSource(QUrl.fromLocalFile(src))
+    loop, out, info, err = QEventLoop(), [], {}, []
+    limit = int(max_s * rate * 2)
+
+    def ready():
+        while dec.bufferAvailable():
+            b = dec.read()
+            f = b.format()
+            info.update(rate=f.sampleRate(), ch=f.channelCount(), sf=f.sampleFormat())
+            out.append(bytes(b.constData()))
+            if sum(len(x) for x in out) >= limit * max(1, info["ch"]):
+                dec.stop()
+                loop.quit()
+    dec.bufferReady.connect(ready)
+    dec.finished.connect(loop.quit)
+    dec.error.connect(lambda e: (err.append(dec.errorString()), loop.quit()))
+    if not os.path.isfile(src):
+        raise RuntimeError(tr("no existe el archivo"))
+    watch = QTimer(interval=15000)                       # 15 s sin recibir audio: el archivo no tiene (o no se lee)
+    watch.timeout.connect(lambda: loop.quit() if not out else None)
+    watch.start()
+    QTimer.singleShot(120000, loop.quit)
+    dec.start()
+    loop.exec()
+    watch.stop()
+    dec.stop()
+    if not out or info.get("sf") != QAudioFormat.SampleFormat.Int16:
+        raise RuntimeError(err[0] if err else tr("no se encontró audio en el archivo"))
+    with wave.open(dest, "wb") as w:
+        w.setnchannels(info["ch"])
+        w.setsampwidth(2)
+        w.setframerate(info["rate"])
+        w.writeframes(b"".join(out)[:limit * info["ch"]])
+
+
 def _to_wav(src, dest):
-    """MP3, OGG, M4A… → WAV mono de 24 kHz con el FFmpeg que trae Jayth (el de Qt) o el del sistema."""
+    """MP3, M4A, el vídeo MP4 de un teléfono… → WAV mono de 24 kHz: con el decodificador de Qt (va dentro de Jayth) o,
+    si ese no puede, con el FFmpeg del sistema."""
+    try:
+        return _decode_qt(src, dest)
+    except Exception as e:
+        why = str(e)
     ff = shutil.which("ffmpeg")
     if not ff:
-        raise RuntimeError(tr("Para usar ese formato hace falta FFmpeg: elige un archivo WAV."))
+        raise RuntimeError(tr("No se pudo sacar el audio de ese archivo (%s). Prueba con otro formato, por ejemplo WAV o MP3.") % why)
     r = subprocess.run([ff, "-y", "-loglevel", "error", "-i", src, "-ac", "1", "-ar", "24000", "-t", "60", dest],
                        capture_output=True, timeout=120, **osys.popen_kwargs())
     if r.returncode != 0 or not os.path.isfile(dest):
@@ -183,7 +242,8 @@ def _free_port():
 
 def _explain_log(text):
     t = text or ""
-    if re.search(r"(?i)unknown (model )?architecture|unsupported (model|arch)|unknown projector|failed to load (model|mmproj)", t):
+    if re.search(r"(?i)unknown (model )?architecture|unsupported (model|arch)|unknown projector|failed to load (model|mmproj)|"
+                 r"missing from the mmproj|failed to load the layers", t):
         return tr("El motor de Jayth es anterior a este modelo de voz: actualízalo (Ajustes › Modelos › Asistente de "
                   "configuración… › Motor, «Actualizar a la última versión»).")
     if re.search(r"(?i)out of memory|failed to allocate|bad.?alloc|not enough memory", t):
@@ -235,6 +295,7 @@ class LlamaVoice:
                 try:
                     with urllib.request.urlopen("http://127.0.0.1:%d/health" % self.port, timeout=3) as r:
                         if r.status == 200:
+                            self._warmup(mid)
                             return self.port
                 except Exception:
                     pass
@@ -246,6 +307,16 @@ class LlamaVoice:
             except OSError:
                 text = ""
             raise RuntimeError(_explain_log(text) if text else tr("El servidor de voz no respondió a tiempo."))
+
+    def _warmup(self, mid):
+        """Una frase que no suena nada más arrancar: la primera es más lenta (el modelo aún se está leyendo del disco) y
+        no debe ser la que mide la velocidad de la lectura."""
+        vs = VOICE_MODELS.get(mid, {}).get("voices") or ()
+        try:
+            tts_request("http://127.0.0.1:%d/tts" % self.port, "Hola.", parse_voice(vs[0])["lang"] if vs else "en",
+                        os.path.join(paths.RUNTIME_DIR, "voz_calentar.wav"), voice=vs[0] if vs else "", timeout=120)
+        except Exception:
+            pass
 
     def voices(self):
         """Voces predefinidas que anuncia el servidor (GET /props)."""
