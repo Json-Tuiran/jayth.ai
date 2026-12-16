@@ -263,7 +263,7 @@ _PATH = re.compile(r"(?<![\w/\\])(?!\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b)(?:[A-Za-z
                    r"|(?<![\w/\\])(?!\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b)(?:[\w.-]+[\\/]){2,}[\w.-]+")
 _URL = re.compile(r"\b(?:https?://|www\.)([^\s/)>\]]+)[^\s)>\]]*")
 _CODE_LANGS_SHELL = {"bash", "sh", "shell", "zsh", "powershell", "ps1", "pwsh", "cmd", "bat", "console", "terminal"}
-_ENDS = ".!?…:;,"
+_ENDS = ".!?…:;,。！？，；：、"
 
 
 def _base(path):
@@ -333,8 +333,8 @@ def runs(txt, lang):
         out.append((txt[pos:], lang))
     merged = []
     for t, l in out:
-        if not t.strip():
-            if merged:
+        if not re.search(r"\w", t):                       # solo espacios o puntuación («.», «。»): con el tramo anterior
+            if merged:                                     # (un modelo de voz que recibe solo «.» se inventa sonidos)
                 merged[-1] = (merged[-1][0] + t, merged[-1][1])
             continue
         if merged and merged[-1][1] == l:
@@ -844,6 +844,17 @@ def synth_runs(p, part, out, speed, cfg):
         codes = [(t, (KOKORO_V.get(l) or KOKORO_V[p["lang"]])[0]) for t, l in rs]
         return KOKORO.synth_runs(codes, p["voice"], speed, out)
     from . import voces as VS
+    if p["lang"] != "en" and len(rs) > 1:
+        # los modelos de voz ya dicen bien el inglés dentro de otro idioma (medido con Whisper: 83-100 %), y partir la
+        # frase en tramos le añade pausas: el inglés se queda en la frase; se parte solo si hay otros idiomas
+        rs2 = []
+        for t, l in rs:
+            l = p["lang"] if l == "en" else l
+            if rs2 and rs2[-1][1] == l:
+                rs2[-1] = (rs2[-1][0] + " " + t, l)
+            else:
+                rs2.append((t, l))
+        rs = rs2
     files = []
     for i, (t, l) in enumerate(rs):
         f = out if len(rs) == 1 else "%s.%d.wav" % (out[:-4], i)

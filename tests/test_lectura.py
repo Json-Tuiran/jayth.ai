@@ -62,7 +62,8 @@ class Lectura(unittest.TestCase):
         t = V.spoken(V.speakable("Ejecuta `git push origin main` y pulsa «Download the voice model»."), "es")
         rs = V.runs(t, "es")
         self.assertIn(("git push origin main", "en"), rs)
-        self.assertIn(("Download the voice model", "en"), rs)
+        self.assertIn(("Download the voice model.", "en"), rs)          # la puntuación va con su tramo, nunca sola
+        self.assertTrue(all(any(ch.isalnum() for ch in t) for t, _ in rs))
 
     def test_sin_signos_dobles_ni_simbolos_sueltos(self):
         t = leer("Lo dejé así: `x = 1`, y luego [nota interna] en Carrera\\imagenes\\.")
