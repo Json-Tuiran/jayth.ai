@@ -14,7 +14,7 @@ aparte, en su propio puerto, cuando hace falta leer, y lo deja cargado mientras 
 - Servidor por API: cualquier servicio compatible con la API de voz de OpenAI (/v1/audio/speech), por ejemplo un
   llama-server en otro equipo de la oficina. Si admite clonación (llama-server la admite), también lee con Mis voces.
 """
-import os, re, json, time, base64, socket, shutil, threading, subprocess, urllib.request, urllib.error
+import os, re, json, time, wave, base64, socket, shutil, threading, subprocess, urllib.request, urllib.error
 from . import paths, osys
 from .i18n import tr
 
@@ -399,6 +399,37 @@ CLONE_LOUDNESS = -16.0     # LUFS con una voz clonada: sin él, ZONOS3 la deja m
                            # una voz predefinida; con -16, algo más alta que ellas)
 
 
+VOICE_LEVEL = 5200         # volumen medio al hablar de las voces del modelo (ZONOS3: ~4500-5000 de 32767, medido así)
+
+
+def level_wav(path, target=VOICE_LEVEL, max_gain=8.0):
+    """Lleva una voz al volumen de las del modelo: mide lo que suena al hablar (sin los silencios) y lo sube o baja
+    hasta `target`, sin pasar del 92 % de pico. Con una voz clonada, el motor no siempre acierta el volumen: según la
+    grabación salía de 2 a 7 veces más baja que las predefinidas."""
+    import array as _array
+    try:
+        with wave.open(path, "rb") as w:
+            params = w.getparams()
+            if params.sampwidth != 2:
+                return False
+            a = _array.array("h", w.readframes(params.nframes))
+    except (OSError, wave.Error, EOFError):
+        return False
+    voiced = [x for x in a[::3] if abs(x) > 300]
+    if len(voiced) < 200:
+        return False
+    rms = (sum(x * x for x in voiced) / len(voiced)) ** 0.5
+    peak = max(abs(min(a)), max(a)) or 1
+    g = min(target / max(rms, 1.0), 30000 / peak, max_gain)
+    if 0.85 < g < 1.18:                               # ya está bien: no se toca
+        return False
+    b = _array.array("h", (int(x * g) for x in a))
+    with wave.open(path, "wb") as w:
+        w.setparams(params)
+        w.writeframes(b.tobytes())
+    return True
+
+
 def tts_request(url, text, lang, out, voice="", ref="", speed=1.0, key="", model="", openai=False, timeout=600, loudness=0.0):
     """Pide un audio a un servidor de voz: el /tts de llama-server o, con openai=True, /v1/audio/speech (OpenAI y
     compatibles). Con `ref` se clona esa voz (speaker_ref_b64, si el servidor lo admite)."""
@@ -434,6 +465,8 @@ def tts_request(url, text, lang, out, voice="", ref="", speed=1.0, key="", model
         raise RuntimeError(tr("El servidor de voz no devolvió audio."))
     with open(out, "wb") as f:
         f.write(data)
+    if ref:                                   # una voz clonada: al volumen de las demás
+        level_wav(out)
     return out
 
 

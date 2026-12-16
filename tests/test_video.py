@@ -84,6 +84,20 @@ class VozPropia(unittest.TestCase):
         self.assertIn("speaker_ref_b64", sent[0])
         self.assertNotIn("loudness", sent[1])               # las voces del modelo, como siempre
 
+    def test_voz_clonada_al_volumen_de_las_demas(self):
+        p = os.path.join(tempfile.mkdtemp(), "baja.wav")
+        with wave.open(p, "wb") as w:                       # una voz muy baja (como salía la clonada)
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(24000)
+            w.writeframes(array.array("h", (int(900 * ((i // 30) % 2 * 2 - 1)) for i in range(48000))).tobytes())
+        self.assertTrue(VS.level_wav(p))
+        with wave.open(p) as w:
+            a = array.array("h", w.readframes(w.getnframes()))
+        self.assertGreater(max(a), 4000)
+        self.assertLessEqual(max(a), 30000)
+        self.assertFalse(VS.level_wav(p))                   # ya nivelada: no se vuelve a tocar
+
     def test_trozos_grandes_con_voz_clonada(self):
         units = [("Frase número %d con algo de texto para leer." % i, False) for i in range(60)]
         c = V.Chunker(units, 220, 700, fixed=True)
