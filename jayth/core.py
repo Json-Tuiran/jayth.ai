@@ -99,6 +99,7 @@ DEFAULTS = {
     "comp_pending": [],           # carpetas por borrar que estaban en uso
     "knowledge_model": "",        # modelo de la memoria (vacío: el primero)
     "tts_rates": {},              # velocidad medida de cada voz en este equipo (segundos por segundo de audio)
+    "clone_cost": {},             # lo que tarda cada modelo de voz en analizar 1 s de una voz propia en este equipo
     "music_model": "",            # modelo de música (vacío: el descargado, o YuE2)
     # personalizacion
     "assistants": [],            # asistentes propios: {id, name, instructions, files}

@@ -146,6 +146,22 @@ class VozPropia(unittest.TestCase):
         self.assertGreater(max(a), 3000)                    # a un volumen normal
         self.assertLessEqual(max(a), 29500)
 
+    def test_segundos_de_voz_segun_el_equipo(self):
+        cpu, gpu = {"backend": "cpu"}, {"backend": "cuda"}
+        self.assertEqual(VS.clone_seconds(cpu), 8)                     # sin medir: prudente sin gráfica…
+        self.assertEqual(VS.clone_seconds(gpu), 20)                    # …y generoso con ella
+        lento = dict(cpu, clone_cost={"zonos3|cpu": 0.9})
+        rapido = dict(gpu, clone_cost={"zonos3|cuda": 0.03})
+        self.assertEqual(VS.clone_seconds(lento), 7)
+        self.assertEqual(VS.clone_seconds(rapido), VS.CLONE_MAX)       # con gráfica, toda la grabación útil
+        self.assertEqual(VS.clone_seconds(dict(cpu, clone_cost={"zonos3|cpu": 3.0})), VS.CLONE_MIN)
+        self.assertGreater(VS.clone_overhead(lento), 3)                # trozos grandes solo si analizar cuesta
+        self.assertLess(VS.clone_overhead(rapido), 3)
+        v = {"path": self._habla(5000, secs=20)}
+        ref = VS.clone_ref(v, 8)
+        self.assertTrue(ref.endswith("voz_clon_08.wav"))
+        self.assertLessEqual(VS.audio_seconds(ref), 8.1)
+
     def test_trozos_grandes_con_voz_clonada(self):
         units = [("Frase número %d con algo de texto para leer." % i, False) for i in range(60)]
         c = V.Chunker(units, 220, 700, fixed=True)

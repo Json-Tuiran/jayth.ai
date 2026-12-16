@@ -129,14 +129,20 @@ def _codec(fmt_cls):
 def assemble(scenes, out, music=None, music_volume=0.22, aspect="16:9", progress=None, stop=None):
     """Monta el vídeo. scenes: [{image, color, title, caption, audio, seconds, motion, fit}]. Devuelve sus segundos.
     Cada escena dura lo que diga `seconds` o, si tiene audio, lo que dure su locución más medio segundo de aire."""
-    from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer, QUrl, QSize, QRectF, Qt
-    from PySide6.QtGui import QImage, QPainter, QColor, QFont, QFontMetricsF, QLinearGradient, QGuiApplication
-    from PySide6.QtMultimedia import (QMediaCaptureSession, QVideoFrameInput, QAudioBufferInput, QMediaRecorder,
-                                      QMediaFormat, QVideoFrame, QAudioBuffer, QAudioFormat)
-    if QCoreApplication.instance() is None:
-        QGuiApplication([])
     if not scenes:
         raise RuntimeError(tr("El vídeo no tiene escenas."))
+    for sc in scenes:                                    # lo que falta, antes de cargar nada
+        if sc.get("image") and not os.path.isfile(sc["image"]):
+            raise RuntimeError(tr("No se pudo abrir la imagen: %s") % sc["image"])
+    from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer, QUrl, QSize, QRectF, Qt
+    from PySide6.QtGui import QImage, QPainter, QColor, QFont, QFontMetricsF, QLinearGradient, QGuiApplication
+    try:
+        from PySide6.QtMultimedia import (QMediaCaptureSession, QVideoFrameInput, QAudioBufferInput, QMediaRecorder,
+                                          QMediaFormat, QVideoFrame, QAudioBuffer, QAudioFormat)
+    except ImportError as e:
+        raise RuntimeError(tr("Falta la parte multimedia del sistema: %s") % e)
+    if QCoreApplication.instance() is None:
+        QGuiApplication([])
     W, H = ASPECTS.get(aspect, ASPECTS["16:9"])
     t0 = time.time()
     tmp = tempfile.mkdtemp(prefix="jayth_video_")

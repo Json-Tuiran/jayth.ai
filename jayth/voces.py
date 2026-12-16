@@ -227,15 +227,46 @@ def prepare_ref(src, dest, max_s=25.0):
     return dest
 
 
-def clone_ref(v):
-    """El audio que se manda al modelo para clonar una voz propia: su copia limpia (se prepara la primera vez, también
-    para las voces creadas antes de existir) o, si no se puede, la grabación tal cual."""
+# Una voz propia: el modelo analiza los segundos de grabación que se le mandan en CADA petición, y tarda según el
+# equipo (medido en un i5 sin gráfica: ~0,9 s por cada segundo de voz; con gráfica, una fracción). Cuántos segundos
+# mandar sale de medirlo en cada equipo: los que quepan en CLONE_BUDGET de análisis, entre CLONE_MIN y CLONE_MAX (más
+# segundos, más parecido). Mientras no se ha medido: 8 s sin gráfica, 20 con ella.
+CLONE_BUDGET, CLONE_MIN, CLONE_MAX = 7.0, 6, 25
+
+
+def _cost_key(cfg, mid):
+    return "%s|%s" % (mid, cfg.get("backend") or "cpu")
+
+
+def clone_cost(cfg, mid="zonos3"):
+    """Segundos que tarda este equipo en analizar 1 s de una voz propia con ese modelo (None si aún no se midió)."""
+    return (cfg.get("clone_cost") or {}).get(_cost_key(cfg, mid))
+
+
+def clone_seconds(cfg, mid="zonos3"):
+    c = clone_cost(cfg, mid)
+    if c is None:
+        return 8 if (cfg.get("backend") or "cpu") == "cpu" else 20
+    return int(max(CLONE_MIN, min(CLONE_MAX, CLONE_BUDGET / max(c, 0.01))))
+
+
+def clone_overhead(cfg, mid="zonos3"):
+    """Lo que tardará cada petición en analizar la voz propia (segundos; estimado si aún no se midió)."""
+    c = clone_cost(cfg, mid)
+    secs = clone_seconds(cfg, mid)
+    return secs * (c if c is not None else (0.9 if (cfg.get("backend") or "cpu") == "cpu" else 0.1))
+
+
+def clone_ref(v, seconds=8):
+    """El audio que se manda al modelo para clonar una voz propia: `seconds` de su copia limpia (se prepara la primera
+    vez, también para las voces creadas antes) o, si no se puede, la grabación tal cual."""
     if not v:
         return ""
-    ref = os.path.join(os.path.dirname(v["path"]), "voz_ref.wav")
+    seconds = int(seconds)
+    ref = os.path.join(os.path.dirname(v["path"]), "voz_clon_%02d.wav" % seconds)
     if not os.path.isfile(ref) or os.path.getmtime(ref) < os.path.getmtime(v["path"]):
         try:
-            prepare_ref(v["path"], ref)
+            prepare_ref(v["path"], ref, seconds)
         except Exception:
             return v["path"]
     return ref
@@ -278,9 +309,11 @@ def add_user_voice(name, audio, source="audio", lang="", gender="", description=
         shutil.rmtree(d, ignore_errors=True)
         raise RuntimeError(tr("El audio tiene muy poca voz (%.0f s): hacen falta al menos 10 segundos hablando.") % q.get("voiced", secs))
     try:
-        prepare_ref(dest, os.path.join(d, "voz_ref.wav"))
+        from . import core
+        cfg = core.SET.snapshot()
+        clone_ref({"path": dest}, clone_seconds(cfg, cfg.get("tts_llama_model") or "zonos3"))
     except Exception:
-        pass                                     # se usará la grabación tal cual
+        pass                                     # se preparará al usarla
     with open(os.path.join(d, "voz.json"), "w", encoding="utf-8") as f:
         json.dump({"name": name.strip() or tr("Mi voz"), "lang": lang, "gender": gender, "source": source,
                    "description": description, "seconds": round(secs, 1), "created": time.time(), "quality": q},
@@ -445,7 +478,7 @@ class LlamaVoice:
                 try:
                     with urllib.request.urlopen("http://127.0.0.1:%d/health" % self.port, timeout=3) as r:
                         if r.status == 200:
-                            self._warmup(mid)
+                            self._warmup(mid, cfg)
                             self.last = time.time()
                             threading.Thread(target=self._idle, args=(self.proc,), daemon=True).start()
                             return self.port
@@ -460,15 +493,44 @@ class LlamaVoice:
                 text = ""
             raise RuntimeError(_explain_log(text) if text else tr("El servidor de voz no respondió a tiempo."))
 
-    def _warmup(self, mid):
+    def _warmup(self, mid, cfg=None):
         """Una frase que no suena nada más arrancar: la primera es más lenta (el modelo aún se está leyendo del disco) y
-        no debe ser la que mide la velocidad de la lectura."""
+        no debe ser la que mide la velocidad de la lectura. Si hay voces propias y aún no se sabe lo que tarda este
+        equipo en analizarlas, se mide también (una vez)."""
         vs = VOICE_MODELS.get(mid, {}).get("voices") or ()
+        url = "http://127.0.0.1:%d/tts" % self.port
+        tmp = os.path.join(paths.RUNTIME_DIR, "voz_calentar.wav")
         try:
-            tts_request("http://127.0.0.1:%d/tts" % self.port, "Hola.", parse_voice(vs[0])["lang"] if vs else "en",
-                        os.path.join(paths.RUNTIME_DIR, "voz_calentar.wav"), voice=vs[0] if vs else "", timeout=120)
+            tts_request(url, "Hola.", parse_voice(vs[0])["lang"] if vs else "en", tmp, voice=vs[0] if vs else "", timeout=120)
         except Exception:
             pass
+        try:
+            from . import core
+            cfg = cfg or core.SET.snapshot()
+            mine = user_voices()
+            if VOICE_MODELS.get(mid, {}).get("clone") and mine and vs and clone_cost(cfg, mid) is None:
+                self.calibrate(mid, mine[0], cfg, url, parse_voice(vs[0])["lang"], vs[0])
+        except Exception:
+            pass
+
+    def calibrate(self, mid, v, cfg, url, lang, voice):
+        """Mide lo que tarda este equipo en analizar una voz propia: la misma frase con una voz del modelo y con 3 s de
+        la voz propia; la diferencia, por segundo de grabación. Se guarda por modelo y tipo de motor."""
+        from . import core
+        ref = os.path.join(paths.RUNTIME_DIR, "voz_medir_clon.wav")
+        prepare_ref(v["path"], ref, 3.0)
+        secs = max(1.0, audio_seconds(ref))
+        tmp = os.path.join(paths.RUNTIME_DIR, "voz_calentar.wav")
+        t = time.time()
+        tts_request(url, "Hola, buenos días.", lang, tmp, voice=voice, timeout=120)
+        base = time.time() - t
+        t = time.time()
+        tts_request(url, "Hola, buenos días.", lang, tmp, ref=ref, timeout=300)
+        cost = max(0.005, (time.time() - t - base) / secs)
+        costs = dict(core.SET.snapshot().get("clone_cost") or {})
+        costs[_cost_key(cfg, mid)] = round(cost, 3)
+        core.SET.update({"clone_cost": costs})
+        return cost
 
     def voices(self):
         """Voces predefinidas que anuncia el servidor (GET /props)."""

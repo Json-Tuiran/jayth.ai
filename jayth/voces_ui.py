@@ -311,8 +311,8 @@ class VoicesPanel:
         if not VS.VOICE_MODELS.get(test.get("tts_llama_model") or "zonos3", {}).get("clone"):
             test["tts_llama_model"] = "zonos3"
         speaker().speak(V.SAMPLES.get(lang, V.SAMPLES["en"]), cfg.get("voice_rate", 0.0), cfg=test, lang=lang)
-        self.mine_state.setText(tr("Preparando la voz… Con una voz propia, el modelo la analiza antes de cada fragmento: "
-                                   "sin tarjeta gráfica tarda hasta medio minuto en empezar."))
+        self.mine_state.setText(tr("Preparando la voz… Con una voz propia, el modelo la analiza antes de empezar: tarda "
+                                   "unos segundos más que las voces del modelo."))
 
     def _use_selected(self):
         x = self._selected()

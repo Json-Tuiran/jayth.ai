@@ -1156,7 +1156,7 @@ def voice_for(cfg, lang, gender):
     if sel.startswith("mia:"):
         v = VS.user_voice(sel[4:])
         if v is not None and VS.VOICE_MODELS.get(mid, {}).get("clone"):
-            return {"voice": "", "ref": VS.clone_ref(v), "name": v["name"]}
+            return {"voice": "", "ref": VS.clone_ref(v, VS.clone_seconds(cfg, mid)), "name": v["name"]}
     pre = VS.model_voices(mid, lang)
     pick = next((v for v in pre if v["id"] == sel), None) or next((v for v in pre if v["gender"] == gender), None) or \
         (pre[0] if pre else None)
@@ -1165,7 +1165,7 @@ def voice_for(cfg, lang, gender):
     mine = VS.user_voices() if VS.VOICE_MODELS.get(mid, {}).get("clone") else []
     mine = [v for v in mine if not v.get("lang") or v.get("lang") == lang] or mine    # mejor una del mismo idioma
     if mine:                                           # sin voz del modelo en ese idioma: una propia, si la hay
-        return {"voice": "", "ref": VS.clone_ref(mine[0]), "name": mine[0]["name"]}
+        return {"voice": "", "ref": VS.clone_ref(mine[0], VS.clone_seconds(cfg, mid)), "name": mine[0]["name"]}
     return None
 
 
@@ -1216,7 +1216,7 @@ def plan(cfg, lang):
         else:
             sel = str((cfg.get("tts_voices") or {}).get(lang) or "")
             v = VS.user_voice(sel[4:]) if sel.startswith("mia:") else None
-            return {"kind": "api", "voice": cfg.get("tts_api_voice") or "", "ref": VS.clone_ref(v) if v else "",
+            return {"kind": "api", "voice": cfg.get("tts_api_voice") or "", "ref": VS.clone_ref(v, VS.CLONE_MAX) if v else "",
                     "name": v["name"] if v else (cfg.get("tts_api_voice") or ""), "code": lang, "lang": lang, "gender": g,
                     "note": note}
     if eng == "kokoro" and not kokoro_ready():
@@ -1268,10 +1268,9 @@ def _rate_key(p):
 def slow_note(cfg, p):
     """Si esa voz ya se midió en este equipo y genera casi al ritmo de la lectura (o más lento), el aviso para Ajustes."""
     r = (cfg.get("tts_rates") or {}).get(_rate_key(p))
-    if p["kind"] == "llama" and p.get("ref") and ((r is None and (cfg.get("backend") or "cpu") == "cpu") or (r or 0) > 0.9):
-        return tr("Con una voz propia, el modelo de voz analiza tu grabación antes de cada fragmento (sin tarjeta gráfica, "
-                  "unos 25 s cada vez): para leer respuestas largas de corrido va mejor una voz del modelo o las naturales "
-                  "(Kokoro); tu voz luce más al crear audios («convierte este texto en un audio con mi voz»).")
+    if p["kind"] == "llama" and p.get("ref") and (r or 0) > 0.9:
+        return tr("Con una voz propia, el modelo analiza unos segundos de tu grabación antes de cada fragmento: en este "
+                  "equipo la lectura empieza algo más tarde que con las voces del modelo y puede hacer alguna pausa.")
     if r and r > 0.9 and p["kind"] in ("llama", "api"):
         return tr("En este equipo esta voz se genera casi al ritmo de la lectura (×%.1f): en respuestas largas tarda unos "
                   "segundos en empezar y puede hacer alguna pausa. Las voces naturales (Kokoro) leen de corrido.") % r
@@ -1602,10 +1601,12 @@ class NeuralSpeaker:
         key, region = cfg.get("azure_speech_key") or "", cfg.get("azure_speech_region") or ""
         units = speech_units(txt, 260 if kind in ("llama", "api") else 420)
         slow_kind = kind in ("llama", "api")             # modelos de voz: cuanto más larga la frase, más tardan por segundo
-        if kind == "llama" and p.get("ref"):
-            # una voz clonada: el motor analiza la grabación en cada petición (~25 s sin tarjeta gráfica, haga la frase
-            # lo que haga): menos peticiones, de unos 700 caracteres, en vez de muchas pequeñas
-            chunker = Chunker(units, 220, 700, fixed=True)
+        from . import voces as _VS
+        if kind == "llama" and p.get("ref") and _VS.clone_overhead(cfg, p.get("model") or "zonos3") > 3:
+            # una voz propia en un equipo donde analizarla cuesta varios segundos en cada petición: trozos de unos
+            # 300-450 caracteres, para que cada uno esté listo antes de que acabe de sonar el anterior (con gráfica,
+            # donde casi no cuesta, se trocea como con las demás voces)
+            chunker = Chunker(units, 300, 450, fixed=True)
         else:
             chunker = Chunker(units, 110, 260 if slow_kind else 420)    # primer trozo corto: suena antes
         total_chars = sum(len(plain(x)) for x, _ in units) or 1
