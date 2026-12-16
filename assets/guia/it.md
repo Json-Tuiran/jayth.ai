@@ -243,6 +243,20 @@ nella cartella «immagini» della cartella di lavoro (o del progetto), o in quel
   può annullare.
 - Per i grafici di dati l'agente usa Python, e per i diagrammi, SVG nel canvas.
 
+## Video
+
+L'agente monta video MP4 sul computer stesso, senza installare altro: per scene, ognuna con un'immagine (o uno sfondo
+colorato), un titolo, un testo in basso e la sua voce narrante, e con una musica di sottofondo che si abbassa da sola
+mentre si parla. Unisce ciò che crea separatamente (immagini, voce e musica) o i tuoi file (foto, screenshot, loghi,
+audio). Chiediglielo così: «fammi un video verticale per TikTok della mia panetteria, con tre scene, voce e musica».
+
+- Formati: 16:9 (YouTube, presentazioni), 9:16 (Reels, TikTok, Shorts) o 1:1. Le immagini con un'altra proporzione si
+  vedono intere su uno sfondo scurito.
+- Ogni scena dura quanto la sua voce narrante; ciò che viene narrato compare anche come testo in basso. Tra una scena e
+  l'altra c'è una dissolvenza, e le immagini si muovono lentamente (avvicinandosi, allontanandosi o di lato).
+- Ci vuole più o meno quanto dura il video, più il tempo della voce. Si salva nella cartella «videos» della cartella di
+  lavoro e si apre dalla chat o da Esplora file. Al massimo 10 minuti e 40 scene.
+
 ## Conoscenza
 
 In **Impostazioni › Conoscenza** si scelgono delle cartelle (note, documenti, progetti) e l'agente cerca al loro interno
@@ -354,7 +368,7 @@ locale. Le modifiche del motore si applicano al riavvio del modello (**Riavvia m
 
 ## Impostazioni
 
-Si aprono dal menu del profilo (**Impostazioni**). Le modifiche si salvano da sole. In alto, «Cerca impostazione» trova qualsiasi opzione per nome o per spiegazione. Pagine e opzioni (con il loro nome
+Si aprono dal menu del profilo (**Impostazioni**). Le modifiche si salvano da sole. Ogni opzione mostra solo il suo nome: la spiegazione compare passando il mouse sul **?** accanto, e facendo clic si apre sotto. In alto, «Cerca impostazione» trova qualsiasi opzione per nome o per spiegazione (e apre le spiegazioni corrispondenti). Pagine e opzioni (con il loro nome
 esatto):
 - **Generale:** «Lingua dell'interfaccia», «Tema», «Dimensione del testo», «Animazioni (comparsa dei messaggi, barra
   laterale, avvisi)», «Barra del titolo integrata nella finestra» (solo Windows).
@@ -383,13 +397,12 @@ esatto):
       una del modello o una delle Mie voci; Automatica sceglie in base al tipo di voce). Tutto funziona senza internet;
       senza scheda grafica ZONOS3 è un po' più lento del tempo reale.
     - **Le mie voci**: **Crea la mia voce…** (registrarla leggendo un testo di 20-30 s, o scegliere un file audio o
-      video, come quello che registri con il telefono; con nome, lingua, tipo, **Ascolta** per controllare la
-      registrazione e la conferma che è la tua voce o che hai il permesso), **Progetta una voce…** (con VoxCPM2,
-      descrivendola, ad es. «A young woman, warm and calm») e **Rimuovi questa voce**. Con una voce scelta nell'elenco:
-      **Ascolta la registrazione**, **Prova come legge** (una frase con quella voce) e **Usala per leggere**. Quando la
-      crei viene scelta per leggere nella sua lingua: il pulsante di ascolto di ogni risposta legge con essa e l'agente
-      può creare audio con la tua voce. Si salvano nella cartella dei dati (voces/) e si usano con i modelli che clonano
-      o con un server via API che lo supporti.
+      video; con nome, lingua, tipo, **Ascolta** per controllare la registrazione e la conferma che è la tua voce o che
+      hai il permesso), **Progetta una voce…** (con VoxCPM2, descrivendola, ad es. «A young woman, warm and calm») e
+      **Rimuovi questa voce**. Con una voce scelta nell'elenco: **Ascolta la registrazione**, **Prova come legge** (una
+      frase con quella voce) e **Usala per leggere**. Quando la crei viene scelta per leggere nella sua lingua: il
+      pulsante di ascolto di ogni risposta legge con essa e l'agente può creare audio con la tua voce. Si salvano nella
+      cartella dei dati (voces/) e si usano con i modelli che clonano o con un server via API che lo supporti.
     - **Server vocale via API**: «Indirizzo del server vocale» (ad es. http://192.168.1.20:8080/v1: OpenAI, o un
       llama-server con un modello vocale su un altro computer della rete, che clona anche le Mie voci), «Chiave del
       server vocale», «Modello sul server» e «Voce sul server».

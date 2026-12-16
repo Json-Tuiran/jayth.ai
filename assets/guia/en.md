@@ -237,6 +237,21 @@ preview; when it's done the image appears large in the chat with **Open** and **
   undone.
 - For data charts the agent uses Python, and for diagrams, SVG on the canvas.
 
+## Videos
+
+The agent puts together MP4 videos on the computer itself, without installing anything else: scene by scene, each with
+an image (or a color background), a title, text at the bottom and its voice-over, plus background music that lowers by
+itself while someone is speaking. It combines what it creates separately (images, voice and music) or your own files
+(photos, screenshots, logos, audio). Ask for it like this: “make me a vertical TikTok video for my bakery, with three
+scenes, voice and music”.
+
+- Formats: 16:9 (YouTube, presentations), 9:16 (Reels, TikTok, Shorts) or 1:1. Images with another aspect ratio are
+  shown whole over a darkened background.
+- Each scene lasts as long as its voice-over; what's narrated also appears as text at the bottom. There's a fade
+  between scenes, and the images move slowly (zooming in, zooming out or sideways).
+- It takes about as long as the video lasts, plus the time the voice takes. It's saved in the “videos” folder of the
+  working folder and opens from the chat or the file explorer. At most 10 minutes and 40 scenes.
+
 ## Knowledge
 
 In **Settings › Knowledge** you choose folders (notes, documents, projects) and the agent searches them by meaning,
@@ -342,7 +357,7 @@ restarts (**Restart model**). The engine log is in **Settings › Model log**.
 
 ## Settings
 
-Open them from the profile menu (**Settings**). Changes are saved automatically. At the top, “Search settings” finds any option by its name or description. Pages and options (with their exact
+Open them from the profile menu (**Settings**). Changes are saved automatically. Each option shows only its name: the description appears when you hover over the **?** next to it, and clicking it expands it below. At the top, “Search settings” finds any option by its name or description (and expands the matching descriptions). Pages and options (with their exact
 names):
 - **General:** “Interface language”, “Theme”, “Text size”, “Animations (message appearance, sidebar, notices)”,
   “Title bar built into the window” (Windows only).
@@ -370,14 +385,13 @@ names):
       it's missing, **Remove the voice model** and “Voice in <language>” (for the test language: one of the model's
       voices or one of My voices; Automatic picks by voice type). Everything works offline; without a graphics card
       ZONOS3 runs a bit slower than real time.
-    - **My voices**: **Create my voice…** (record it by reading a 20–30 s text, or choose an audio or video file, like
-      one you record with your phone; with a name, language, type, **Listen** to check the recording and confirmation
-      that it's your voice or you have permission), **Design a voice…** (with VoxCPM2, by describing it, e.g. “A young
-      woman, warm and calm”) and **Remove this voice**. With a voice selected in the list: **Listen to the recording**,
-      **Test how it reads** (a sentence with that voice) and **Use it for reading**. When you create it, it's chosen for
-      reading in its language: the listen button on each answer reads with it and the agent can create audio with your
-      voice. They're saved in the data folder (voces/) and used with the models that clone or with an API server that
-      supports it.
+    - **My voices**: **Create my voice…** (record it by reading a 20–30 s text, or choose an audio or video file; with a
+      name, language, type, **Listen** to check the recording and confirmation that it's your voice or you have
+      permission), **Design a voice…** (with VoxCPM2, by describing it, e.g. “A young woman, warm and calm”) and
+      **Remove this voice**. With a voice selected in the list: **Listen to the recording**, **Test how it reads** (a
+      sentence with that voice) and **Use it for reading**. When you create it, it's chosen for reading in its
+      language: the listen button on each answer reads with it and the agent can create audio with your voice. They're
+      saved in the data folder (voces/) and used with the models that clone or with an API server that supports it.
     - **Voice server via API**: “Voice server address” (e.g. http://192.168.1.20:8080/v1: OpenAI, or a llama-server with a
       voice model on another computer on the network, which can also clone My voices), “Voice server key”, “Model on the
       server” and “Voice on the server”.

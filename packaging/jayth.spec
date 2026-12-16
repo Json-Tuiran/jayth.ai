@@ -23,7 +23,9 @@ hidden = ["PySide6.QtSvg", "PySide6.QtSvgWidgets", "certifi", "pypdf",
           # servicios con la cuenta del usuario (conectores con inicio de sesión)
           "jayth.conectores", "jayth.conectores_ui", "jayth.oauth", "jayth.boveda",
           # ajuste medido del motor y conocimiento local
-          "jayth.ajuste", "jayth.conocimiento", "sqlite3"]
+          "jayth.ajuste", "jayth.conocimiento", "sqlite3",
+          # audio, música y vídeo que crea el agente (se importan al usarse)
+          "jayth.voces", "jayth.voces_ui", "jayth.musica", "jayth.musica_ui", "jayth.video"]
 if MAC:
     # pynput elige su motor al importarse: se nombran explicitamente (el compilador no tiene pantalla)
     hidden += ["mss", "mss.darwin", "pynput", "pynput.keyboard._darwin", "pynput.mouse._darwin", "pynput._util.darwin",

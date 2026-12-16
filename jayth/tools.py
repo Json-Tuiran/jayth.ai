@@ -50,14 +50,14 @@ TOOL_LABELS = {
     "browser_type": tr("Escribir en el navegador"), "browser_nav": tr("Navegar (atrás, recargar, desplazar)"), "browser_screenshot": tr("Capturar el navegador"),
     "generate_image": tr("Crear imágenes"), "connect_service": tr("Proponer conectar un servicio"), "search_knowledge": tr("Buscar en tu conocimiento"),
     "list_voices": tr("Ver las voces"), "generate_speech": tr("Crear audios con voz"), "create_voice": tr("Crear voces"),
-    "generate_music": tr("Crear música"),
+    "generate_music": tr("Crear música"), "create_video": tr("Crear vídeos"),
     "replace_in_files": tr("Reemplazar en varios archivos"), "delegate": tr("Encargar subtareas a un ayudante"),
     "undo_changes": tr("Deshacer sus propios cambios"),
 }
 CATEGORIES = {"read": tr("Lectura"), "write": tr("Escritura"), "exec": tr("Ejecución"), "net": tr("Red"), "control": tr("Control del PC"),
               "agent": tr("Agente"), "mcp": tr("Conector")}
 WRITE_TOOLS = {"write_file", "edit_file", "multi_edit", "replace_in_files", "move_path", "delete_path", "create_document",
-               "generate_image", "generate_speech", "generate_music"}   # crean punto de restauracion
+               "generate_image", "generate_speech", "generate_music", "create_video"}   # crean punto de restauracion
 
 
 _CLIPPED = re.compile(r"\n\.\.\.\[recortad[oa]s? [^\]\n]*\]\.\.\.\n")
@@ -2873,16 +2873,27 @@ def list_voices(a, ctx):
        "lang": S("Idioma del texto: es, en, pt, fr, de, it, ja o zh (opcional; se detecta)"),
        "speed": {"type": "number", "description": "Velocidad: 1 normal, 0.8 más lenta, 1.2 más rápida (opcional)"}}, ["text"])
 def generate_speech(a, ctx):
-    import wave, tempfile, shutil
-    from . import voces as VS, voice as V, core
-    cfg = core.SET.snapshot()
+    from . import core
     text = str(a.get("text") or "").strip()
     if not text:
         raise ToolError("Falta el texto (text).")
-    lang = str(a.get("lang") or "").strip().lower()[:2]
+    out = ctx.path(a["path"]) if a.get("path") else os.path.join(ctx.workspace, "audios", re.sub(r"[^\w-]+", "_", text[:40]).strip("_") + ".wav")
+    if os.path.splitext(out)[1].lower() != ".wav":
+        out = os.path.splitext(out)[0] + ".wav"
+    t0 = time.time()
+    secs, who = _speech_file(text, out, core.SET.snapshot(), a.get("voice"), a.get("lang"), a.get("speed"), ctx)
+    return "Creado el audio %s (%.0f s, voz %s) en %.0f s. El usuario puede abrirlo desde el chat o el explorador." % (
+        out, secs, who, time.time() - t0)
+
+
+def _speech_file(text, out, cfg, voice=None, lang=None, speed=None, ctx=None, label=""):
+    """Un texto → un WAV con la mejor voz natural de este equipo (o la pedida). Devuelve (segundos, qué voz)."""
+    import wave, tempfile, shutil
+    from . import voice as V
+    lang = str(lang or "").strip().lower()[:2]
     lang = lang if lang in V.TTS_LANGS else V.detect_lang(text, V.prior_lang(cfg))
     c = dict(cfg, tts_voice="auto")                   # la mejor voz de este equipo, no la del sistema
-    voice = str(a.get("voice") or "").strip()
+    voice = str(voice or "").strip()
     if voice:
         c["tts_voices"] = dict(cfg.get("tts_voices") or {}, **{lang: voice})
     p = V.plan(c, lang)
@@ -2892,25 +2903,21 @@ def generate_speech(a, ctx):
                         "voces naturales. Díselo y sigue con el resto de la tarea.")
     if p["kind"] == "llama" and voice and not voice.startswith("mia:") and voice != p.get("voice"):
         raise ToolError("La voz %s no existe en el modelo %s para el idioma %s. Mira las disponibles con list_voices." % (voice, p.get("model"), lang))
-    out = ctx.path(a["path"]) if a.get("path") else os.path.join(ctx.workspace, "audios", re.sub(r"[^\w-]+", "_", text[:40]).strip("_") + ".wav")
-    if os.path.splitext(out)[1].lower() != ".wav":
-        out = os.path.splitext(out)[0] + ".wav"
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-    speed = max(0.5, min(1.6, float(a.get("speed") or 1.0)))
+    speed = max(0.5, min(1.6, float(speed or 1.0)))
     tmp = tempfile.mkdtemp(prefix="jayth_audio_")
-    t0 = time.time()
     trozos = V.speech_parts(V.spoken(V.speakable(text), lang), 300, 500)
     try:
         parts = []
         for n, (part, pause) in enumerate(trozos):
-            if ctx.stop is not None and ctx.stop.is_set():
+            if ctx is not None and ctx.stop is not None and ctx.stop.is_set():
                 raise ToolError("Cancelado por el usuario.")
             f = os.path.join(tmp, "%03d.wav" % n)
             V.synth_runs(p, part, f, speed, cfg)
             V._tidy_wav(f, pause)
             parts.append(f)
-            if ctx.call_id:
-                PROGRESS[ctx.call_id] = {"text": "%d / %d" % (n + 1, len(trozos))}
+            if ctx is not None and ctx.call_id:
+                PROGRESS[ctx.call_id] = {"text": label + "%d / %d" % (n + 1, len(trozos))}
         params, frames = None, []
         for f in parts:
             with wave.open(f, "rb") as w:
@@ -2925,10 +2932,10 @@ def generate_speech(a, ctx):
     except RuntimeError as e:
         raise ToolError(str(e))
     finally:
-        PROGRESS.pop(ctx.call_id, None)
+        if ctx is not None:
+            PROGRESS.pop(ctx.call_id, None)
         shutil.rmtree(tmp, ignore_errors=True)
-    return "Creado el audio %s (%.0f s, voz %s) en %.0f s. El usuario puede abrirlo desde el chat o el explorador." % (
-        out, secs, V.describe(p), time.time() - t0)
+    return secs, V.describe(p)
 
 
 @tool("generate_music", "write",
@@ -2985,6 +2992,95 @@ def generate_music(a, ctx):
            "música hecha con IA)." % (m["name"], m["license"]))
     return "Creada la música %s (%.0f s) con %s en %.0f s. %s El usuario puede escucharla desde el chat." % (
         out, M.duration(out), m["name"], time.time() - t0, lic)
+
+
+@tool("create_video", "write",
+      "Monta en este equipo un vídeo MP4 (para redes, una presentación, un anuncio o explicar algo) a partir de escenas: "
+      "cada una con una imagen o un fondo de color, un título, un texto abajo y su locución; y una música de fondo que "
+      "baja sola mientras se habla. Así se combina lo que creas por separado: imágenes (generate_image), música "
+      "(generate_music) y voz (narration se dice con la voz elegida, como generate_speech), o archivos del usuario "
+      "(fotos, capturas, logotipos, audios). Cada escena dura lo que su locución, o seconds. aspect: 16:9 (YouTube, "
+      "presentaciones), 9:16 (Reels, TikTok, Shorts) o 1:1. Tarda poco: más o menos lo que dura el vídeo más la voz.",
+      {"scenes": {"type": "array", "description": "Escenas en orden (como mucho 40)",
+                  "items": {"type": "object", "properties": {
+                      "image": S("Imagen de la escena, PNG o JPG (opcional; las de otra proporción se ven enteras)"),
+                      "color": S("Color de fondo si no hay imagen, p. ej. #1f6f5c (opcional)"),
+                      "title": S("Título grande en el centro (opcional, corto)"),
+                      "caption": S("Texto abajo (opcional; por defecto, lo que se narra)"),
+                      "narration": S("Lo que se dice en esta escena (opcional)"),
+                      "audio": S("Un audio propio para esta escena en lugar de narration (opcional)"),
+                      "seconds": {"type": "number", "description": "Duración en segundos (opcional; con locución, lo que dure)"},
+                      "motion": S("Movimiento: zoom_in, zoom_out, pan o none (opcional)")}}},
+       "music": S("Música de fondo: WAV, MP3, M4A… (opcional)"),
+       "music_volume": {"type": "number", "description": "Volumen de la música, de 0 a 1 (opcional; 0.22 por defecto)"},
+       "aspect": S("Formato: 16:9, 9:16 o 1:1 (opcional; 16:9 por defecto)"),
+       "voice": S("Voz de la locución (opcional): id de list_voices o mia:<id>"),
+       "lang": S("Idioma de la locución (opcional; se detecta)"),
+       "subtitles": B("Mostrar lo narrado como texto abajo (por defecto sí)"),
+       "path": S("Archivo .mp4 donde guardarlo (opcional; por defecto en la carpeta «videos» de la carpeta de trabajo)")},
+      ["scenes"])
+def create_video(a, ctx):
+    import tempfile, shutil
+    from . import video as VID, core
+    cfg = core.SET.snapshot()
+    raw = a.get("scenes") or []
+    if not isinstance(raw, list) or not raw:
+        raise ToolError("Faltan las escenas (scenes).")
+    if len(raw) > 40:
+        raise ToolError("Como mucho 40 escenas por vídeo.")
+    aspect = str(a.get("aspect") or "16:9").strip()
+    if aspect not in VID.ASPECTS:
+        raise ToolError("aspect debe ser 16:9, 9:16 o 1:1.")
+    subs = a.get("subtitles") is not False
+    first = next((str(s.get("title") or s.get("narration") or "") for s in raw if isinstance(s, dict)), "") or "video"
+    out = ctx.path(a["path"]) if a.get("path") else os.path.join(ctx.workspace, "videos", re.sub(r"[^\w-]+", "_", first[:40]).strip("_") + ".mp4")
+    if os.path.splitext(out)[1].lower() != ".mp4":
+        out = os.path.splitext(out)[0] + ".mp4"
+    music = ctx.path(a["music"]) if a.get("music") else None
+    if music and not os.path.isfile(music):
+        raise ToolError("No existe la música %s." % music)
+    t0 = time.time()
+    tmp = tempfile.mkdtemp(prefix="jayth_video_voz_")
+    try:
+        scenes, spoken = [], 0
+        for n, s in enumerate(raw):
+            if not isinstance(s, dict):
+                raise ToolError("La escena %d no es un objeto." % (n + 1))
+            sc = {k: s.get(k) for k in ("color", "title", "caption", "seconds", "motion") if s.get(k) not in (None, "")}
+            if sc.get("motion") and sc["motion"] not in VID.MOTIONS:
+                sc.pop("motion")
+            if s.get("image"):
+                sc["image"] = ctx.path(s["image"])
+                if not os.path.isfile(sc["image"]):
+                    raise ToolError("No existe la imagen %s (escena %d)." % (sc["image"], n + 1))
+            if s.get("audio"):
+                sc["audio"] = ctx.path(s["audio"])
+                if not os.path.isfile(sc["audio"]):
+                    raise ToolError("No existe el audio %s (escena %d)." % (sc["audio"], n + 1))
+            elif str(s.get("narration") or "").strip():
+                text = str(s["narration"]).strip()
+                sc["audio"] = os.path.join(tmp, "voz%02d.wav" % n)
+                _speech_file(text, sc["audio"], cfg, a.get("voice"), a.get("lang"), None, ctx,
+                             label="Voz, escena %d de %d: " % (n + 1, len(raw)))
+                spoken += 1
+                if subs and not sc.get("caption"):
+                    sc["caption"] = text
+            scenes.append(sc)
+
+        def prog(done, total, _txt=""):
+            if ctx.call_id:
+                PROGRESS[ctx.call_id] = {"text": "Vídeo: %d %%" % int(100 * done / max(1, total))}
+        secs = VID.assemble(scenes, out, music=music, music_volume=max(0.0, min(1.0, float(a.get("music_volume") or 0.22))),
+                            aspect=aspect, progress=prog, stop=ctx.stop)
+    except RuntimeError as e:
+        raise ToolError(str(e))
+    finally:
+        PROGRESS.pop(ctx.call_id, None)
+        shutil.rmtree(tmp, ignore_errors=True)
+    w, h = VID.ASPECTS[aspect]
+    return ("Creado el vídeo %s (%.0f s, %d×%d, %d escenas%s%s) en %.0f s. El usuario puede verlo desde el chat o el "
+            "explorador." % (out, secs, w, h, len(scenes), ", %d con locución" % spoken if spoken else "",
+                             ", con música" if music else "", time.time() - t0))
 
 
 @tool("create_voice", "write",

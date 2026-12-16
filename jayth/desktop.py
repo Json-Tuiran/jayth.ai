@@ -7297,6 +7297,14 @@ def selftest(app):
         return "; ".join(bad) or None
     report_extra = {}
     ok("voice_modules", voice_parts)
+    try:                                      # montar vídeo con la parte multimedia de Qt: solo se informa (depende del sistema)
+        import tempfile
+        from . import video as _vid
+        _out = os.path.join(tempfile.mkdtemp(prefix="jayth_selftest_"), "prueba.mp4")
+        _vid.assemble([{"color": "#1f6f5c", "title": "Jayth", "seconds": 1}], _out)
+        report_extra["video"] = "ok (%d KB)" % (os.path.getsize(_out) // 1024)
+    except Exception as e:
+        report_extra["video"] = "ERROR: %r" % e
     # que haya voces o micrófono depende del equipo (en los servidores de compilación no hay): solo se informa
     from . import voice as _vc
     report = {"version": __version__, "os": osys.os_label(), "arch": _pf.machine(), "frozen": osys.FROZEN, "web_canvas": web,

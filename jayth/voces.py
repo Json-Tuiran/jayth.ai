@@ -28,7 +28,7 @@ VOICE_MODELS = {
     "zonos3": {"name": "ZONOS3 Mini (Zyphra)", "repo": "ggml-org/ZONOS3-Mini-GGUF", "license": "Apache-2.0",
                "files": (("ZONOS3-Mini-Q8_0.gguf", 854726208, "60568efc88e2f9231f4f5c061e246421f575986642d72ab9ae68f77d6cf76be4"),
                          ("mmproj-ZONOS3-Mini-F32.gguf", 1142502880, "aeeb92325b4b6927bef656390b78e1246148065f947d8b59c2663557a809414d")),
-               "clone": True, "design": False, "speed": True, "voices": _ZV,
+               "clone": True, "design": False, "speed": True, "loudness": True, "voices": _ZV,
                "about": tr("Voces naturales en 23 idiomas (mujer y hombre en la mayoría) y clonación desde un audio. Va "
                            "bien también sin tarjeta gráfica.")},
     "voxcpm2": {"name": "VoxCPM2 (OpenBMB)", "repo": "ggml-org/VoxCPM2-GGUF", "license": "Apache-2.0",
@@ -255,9 +255,30 @@ def _explain_log(text):
 class LlamaVoice:
     """El llama-server que genera voz: uno solo, con el modelo de voz elegido, arrancado la primera vez que se lee."""
 
+    IDLE = 600                    # sin leer nada en 10 min se apaga (3 min si queda poca memoria libre)
+
     def __init__(self):
         self.proc, self.port, self.mid = None, 0, ""
         self.lock = threading.Lock()
+        self.last, self.busy = 0.0, 0
+
+    def _idle(self, proc):
+        """Apaga el modelo de voz cuando lleva un rato sin usarse: ocupa ~2,5 GB de memoria y volver a cargarlo
+        tarda solo unos segundos."""
+        from . import hardware as HW
+        while self.proc is proc and proc.poll() is None:
+            time.sleep(30)
+            try:
+                free = HW.ram()[1]
+            except Exception:
+                free = 0
+            idle = self.IDLE if free >= 4 * 2 ** 30 else 180
+            if self.busy == 0 and time.time() - self.last > idle and self.lock.acquire(blocking=False):
+                try:
+                    if self.proc is proc and self.busy == 0:
+                        self.close()
+                finally:
+                    self.lock.release()
 
     def running(self, mid=None):
         return self.proc is not None and self.proc.poll() is None and (mid is None or mid == self.mid)
@@ -296,6 +317,8 @@ class LlamaVoice:
                     with urllib.request.urlopen("http://127.0.0.1:%d/health" % self.port, timeout=3) as r:
                         if r.status == 200:
                             self._warmup(mid)
+                            self.last = time.time()
+                            threading.Thread(target=self._idle, args=(self.proc,), daemon=True).start()
                             return self.port
                 except Exception:
                     pass
@@ -328,9 +351,15 @@ class LlamaVoice:
 
     def synth(self, text, lang, out, voice="", ref="", speed=1.0, mid="zonos3", cfg=None):
         """Un trozo de texto → WAV en `out`, con una voz predefinida o clonando `ref` (un WAV)."""
-        port = self.start(mid, cfg)
-        return tts_request("http://127.0.0.1:%d/tts" % port, text, lang, out, voice=voice, ref=ref,
-                           speed=speed if VOICE_MODELS[mid].get("speed") else 1.0)
+        self.busy += 1
+        try:
+            port = self.start(mid, cfg)
+            return tts_request("http://127.0.0.1:%d/tts" % port, text, lang, out, voice=voice, ref=ref,
+                               speed=speed if VOICE_MODELS[mid].get("speed") else 1.0,
+                               loudness=CLONE_LOUDNESS if ref and VOICE_MODELS[mid].get("loudness") else 0.0)
+        finally:
+            self.busy -= 1
+            self.last = time.time()
 
     def close(self):
         if self.proc is not None and self.proc.poll() is None:
@@ -366,7 +395,11 @@ def native(cfg=None):
     return _NATIVE["val"]
 
 
-def tts_request(url, text, lang, out, voice="", ref="", speed=1.0, key="", model="", openai=False, timeout=600):
+CLONE_LOUDNESS = -16.0     # LUFS con una voz clonada: sin él, ZONOS3 la deja muy baja (medido: 3,7 veces más baja que
+                           # una voz predefinida; con -16, algo más alta que ellas)
+
+
+def tts_request(url, text, lang, out, voice="", ref="", speed=1.0, key="", model="", openai=False, timeout=600, loudness=0.0):
     """Pide un audio a un servidor de voz: el /tts de llama-server o, con openai=True, /v1/audio/speech (OpenAI y
     compatibles). Con `ref` se clona esa voz (speaker_ref_b64, si el servidor lo admite)."""
     body = {"input": text, "response_format": "wav"}
@@ -381,6 +414,8 @@ def tts_request(url, text, lang, out, voice="", ref="", speed=1.0, key="", model
         body["lang"] = lang
     if speed and abs(float(speed) - 1.0) > 0.01:
         body["speed"] = round(float(speed), 2)
+    if loudness and not openai:
+        body["loudness"] = float(loudness)
     headers = {"Content-Type": "application/json", "User-Agent": "Jayth"}
     if key:
         headers["Authorization"] = "Bearer " + key

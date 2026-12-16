@@ -949,8 +949,9 @@ class Chunker:
     cada segundo de audio). Cada trozo debe estar listo antes de que acabe de sonar el anterior: con r 0,5 puede ser el
     doble de largo; con r 1 o más, del mismo largo o menor (y el colchón inicial cubre la diferencia)."""
 
-    def __init__(self, units, first=160, cap=420):
+    def __init__(self, units, first=160, cap=420, fixed=False):
         self.units, self.i, self.first, self.cap, self.prev, self.r = units, 0, first, cap, 0, None
+        self.fixed = fixed            # cada petición cuesta un tiempo fijo (voz clonada): trozos grandes, siempre el tope
 
     def done(self):
         return self.i >= len(self.units)
@@ -958,6 +959,8 @@ class Chunker:
     def next(self):
         if not self.prev:
             budget = self.first
+        elif self.fixed:
+            budget = self.cap
         else:
             budget = int(self.prev * 0.85 / max(self.r or 0.5, 0.25))
             budget = max(int(self.first * 0.8), min(self.cap, budget))
@@ -1265,6 +1268,10 @@ def _rate_key(p):
 def slow_note(cfg, p):
     """Si esa voz ya se midió en este equipo y genera casi al ritmo de la lectura (o más lento), el aviso para Ajustes."""
     r = (cfg.get("tts_rates") or {}).get(_rate_key(p))
+    if p["kind"] == "llama" and p.get("ref") and ((r is None and (cfg.get("backend") or "cpu") == "cpu") or (r or 0) > 0.9):
+        return tr("Con una voz propia, el modelo de voz analiza tu grabación antes de cada fragmento (sin tarjeta gráfica, "
+                  "unos 25 s cada vez): para leer respuestas largas de corrido va mejor una voz del modelo o las naturales "
+                  "(Kokoro); tu voz luce más al crear audios («convierte este texto en un audio con mi voz»).")
     if r and r > 0.9 and p["kind"] in ("llama", "api"):
         return tr("En este equipo esta voz se genera casi al ritmo de la lectura (×%.1f): en respuestas largas tarda unos "
                   "segundos en empezar y puede hacer alguna pausa. Las voces naturales (Kokoro) leen de corrido.") % r
@@ -1394,6 +1401,8 @@ class KokoroWorker:
         if not line.startswith("JAYTH_READY"):
             self.close()
             raise RuntimeError(explain_tts(self.errlog, other))
+        self.last = time.time()
+        threading.Thread(target=self._idle, args=(self.proc,), daemon=True).start()
 
     def ensure(self):
         """Enciende el proceso de la voz natural si no lo está (la primera lectura tarda unos segundos en ello) y lo
@@ -1427,12 +1436,26 @@ class KokoroWorker:
             self.proc.stdin.write(json.dumps(q, ensure_ascii=False) + "\n")
             self.proc.stdin.flush()
             line = self.proc.stdout.readline().strip()
+            self.last = time.time()
         if line.startswith("JAYTH_OK"):
             return out
         if line.startswith("JAYTH_ERR"):
             raise RuntimeError(line[10:])
         self.close()                                       # el proceso se cerró: la próxima vez se vuelve a abrir
         raise RuntimeError(explain_tts(getattr(self, "errlog", "")) if getattr(self, "errlog", "") else tr("La voz natural se cerró."))
+
+    IDLE = 900                    # sin leer nada en 15 min se apaga (volver a encenderla tarda un par de segundos)
+
+    def _idle(self, proc):
+        while self.proc is proc and proc.poll() is None:
+            time.sleep(30)
+            if time.time() - getattr(self, "last", time.time()) > self.IDLE and self.lock.acquire(blocking=False):
+                try:
+                    if self.proc is proc:
+                        self.close()
+                        self._warm = False
+                finally:
+                    self.lock.release()
 
     def close(self):
         if self.proc is not None and self.proc.poll() is None:
@@ -1579,7 +1602,12 @@ class NeuralSpeaker:
         key, region = cfg.get("azure_speech_key") or "", cfg.get("azure_speech_region") or ""
         units = speech_units(txt, 260 if kind in ("llama", "api") else 420)
         slow_kind = kind in ("llama", "api")             # modelos de voz: cuanto más larga la frase, más tardan por segundo
-        chunker = Chunker(units, 110, 260 if slow_kind else 420)        # primer trozo corto: suena antes
+        if kind == "llama" and p.get("ref"):
+            # una voz clonada: el motor analiza la grabación en cada petición (~25 s sin tarjeta gráfica, haga la frase
+            # lo que haga): menos peticiones, de unos 700 caracteres, en vez de muchas pequeñas
+            chunker = Chunker(units, 220, 700, fixed=True)
+        else:
+            chunker = Chunker(units, 110, 260 if slow_kind else 420)    # primer trozo corto: suena antes
         total_chars = sum(len(plain(x)) for x, _ in units) or 1
         self._about = "%s · %s · %d frases · %d caracteres" % (kind, describe(p), len(units), total_chars)
 

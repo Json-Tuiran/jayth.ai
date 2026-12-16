@@ -265,6 +265,21 @@ choisi dans les Paramètres.
   elle peut être annulée.
 - Pour les graphiques de données, l'agent utilise Python, et pour les diagrammes, du SVG sur le canevas.
 
+## Vidéos
+
+L'agent monte des vidéos MP4 sur l'ordinateur lui-même, sans rien installer de plus : scène par scène, chacune avec une
+image (ou un fond de couleur), un titre, un texte en bas et sa voix off, et avec une musique de fond qui baisse toute
+seule pendant qu'on parle. Il assemble ce qu'il crée séparément (images, voix et musique) ou vos propres fichiers
+(photos, captures d'écran, logos, audios). Demandez-le ainsi : « faites-moi une vidéo verticale pour TikTok de ma
+boulangerie, avec trois scènes, une voix et de la musique ».
+
+- Formats : 16:9 (YouTube, présentations), 9:16 (Reels, TikTok, Shorts) ou 1:1. Les images d'une autre proportion
+  s'affichent en entier sur un fond assombri.
+- Chaque scène dure le temps de sa voix off ; ce qui est raconté apparaît aussi en texte en bas. Il y a un fondu entre
+  les scènes, et les images bougent lentement (en avant, en arrière ou sur le côté).
+- Cela prend à peu près la durée de la vidéo, plus le temps de la voix. Elle est enregistrée dans le dossier « videos »
+  du dossier de travail et s'ouvre depuis le chat ou l'explorateur de fichiers. 10 minutes et 40 scènes au maximum.
+
 ## Connaissances
 
 Dans **Paramètres › Connaissances**, on choisit des dossiers (notes, documents, projets) et l'agent y cherche par le
@@ -384,7 +399,7 @@ journal du moteur se trouve dans **Paramètres › Journal du modèle**.
 
 ## Paramètres
 
-Ils s'ouvrent depuis le menu du profil (**Paramètres**). Les changements s'enregistrent automatiquement. En haut, « Rechercher un paramètre » trouve n'importe quelle option par son nom ou son explication. Pages et
+Ils s'ouvrent depuis le menu du profil (**Paramètres**). Les changements s'enregistrent automatiquement. Chaque option n'affiche que son nom : l'explication apparaît au survol du **?** placé à côté, et un clic dessus la déplie en dessous. En haut, « Rechercher un paramètre » trouve n'importe quelle option par son nom ou son explication (et déplie les explications correspondantes). Pages et
 options (avec leur nom exact) :
 - **Général :** « Langue de l'interface », « Thème », « Taille du texte », « Animations (apparition des messages, barre
   latérale, notifications) », « Barre de titre intégrée à la fenêtre » (Windows uniquement).
@@ -414,14 +429,13 @@ options (avec leur nom exact) :
       <langue> » (pour la langue du test : une voix du modèle ou l'une de Mes voix ; Automatique choisit selon le type
       de voix). Tout fonctionne sans internet ; sans carte graphique, ZONOS3 est un peu plus lent que le temps réel.
     - **Mes voix** : **Créer ma voix…** (l'enregistrer en lisant un texte de 20 à 30 s, ou choisir un fichier audio ou
-      vidéo, comme celui que vous enregistrez avec votre téléphone ; avec un nom, une langue, un type, **Écouter** pour
-      vérifier l'enregistrement et la confirmation que c'est votre voix ou que vous avez l'autorisation),
-      **Concevoir une voix…** (avec VoxCPM2, en la décrivant, p. ex. « A young woman, warm and calm ») et
-      **Supprimer cette voix**. Avec une voix sélectionnée dans la liste : **Écouter l'enregistrement**,
-      **Tester la lecture** (une phrase avec cette voix) et **L'utiliser pour lire**. Une fois créée, elle est choisie
-      pour lire dans sa langue : le bouton d'écoute de chaque réponse lit avec elle et l'agent peut créer des audios
-      avec votre voix. Elles sont stockées dans le dossier de données (voces/) et utilisées avec les modèles qui
-      clonent ou avec un serveur par API qui le permet.
+      vidéo ; avec un nom, une langue, un type, **Écouter** pour vérifier l'enregistrement et la confirmation que c'est
+      votre voix ou que vous avez l'autorisation), **Concevoir une voix…** (avec VoxCPM2, en la décrivant, p. ex.
+      « A young woman, warm and calm ») et **Supprimer cette voix**. Avec une voix sélectionnée dans la liste :
+      **Écouter l'enregistrement**, **Tester la lecture** (une phrase avec cette voix) et **L'utiliser pour lire**. Une
+      fois créée, elle est choisie pour lire dans sa langue : le bouton d'écoute de chaque réponse lit avec elle et
+      l'agent peut créer des audios avec votre voix. Elles sont stockées dans le dossier de données (voces/) et
+      utilisées avec les modèles qui clonent ou avec un serveur par API qui le permet.
     - **Serveur vocal par API** : « Adresse du serveur vocal » (p. ex. http://192.168.1.20:8080/v1 : OpenAI, ou un
       llama-server avec un modèle vocal sur un autre ordinateur du réseau, qui clone aussi Mes voix), « Clé du serveur
       vocal », « Modèle sur le serveur » et « Voix sur le serveur ».

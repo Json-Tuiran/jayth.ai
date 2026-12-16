@@ -91,6 +91,8 @@ QPushButton#optionRow QLabel { color: %(tx)s; background: transparent; border: n
 QPushButton#optionRow:hover, QPushButton#optionRow:focus { border-color: %(acc)s; background: %(hover)s; }
 QPushButton#optionRow QLabel:disabled { color: %(faint)s; }
 QTextBrowser#textView { background: transparent; border: none; padding: 0; }
+QToolButton#helpBtn { background: transparent; border: none; border-radius: 9px; padding: 2px; }
+QToolButton#helpBtn:hover, QToolButton#helpBtn:checked { background: %(hover)s; }
 QToolButton#expandBtn { background: %(panel2)s; border: 1px solid %(line)s; border-radius: 13px; padding: 0; }
 QToolButton#expandBtn:hover { border-color: %(acc)s; background: %(hover)s; }
 QPushButton#updateBtn { background: %(acc_bg)s; color: %(acc)s; border: 1px solid %(acc)s; border-radius: 8px; padding: 6px 10px; text-align: left; }

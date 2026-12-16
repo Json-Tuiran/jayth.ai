@@ -11,7 +11,7 @@ from . import APP_NAME, __version__, core, paths, osys, i18n, hardware as HW, ag
 from .i18n import tr
 from .theme import C, icon, pix
 from .wizard import SetupWizard, ModelsDialog, btn, lbl, browse_row, run_bg
-from .widgets import Switch, ElideCombo, Columns
+from .widgets import Switch, ElideCombo, Columns, name_with_help
 import shutil
 from html import escape as html_escape
 
@@ -350,10 +350,14 @@ class SettingsDialog(QDialog):
                 return
 
     def _mark_current(self):
-        """Resalta en la página abierta lo que encaja con la búsqueda y lleva hasta lo primero."""
+        """Resalta en la página abierta lo que encaja con la búsqueda y lleva hasta lo primero (despliega las explicaciones
+        recogidas que encajan y vuelve a recogerlas al borrar la búsqueda)."""
         for l, css in self._marked:
             try:
                 l.setStyleSheet(css)
+                if getattr(l, "_opened_by_search", False):
+                    l._opened_by_search = False
+                    l.helpBtn.setChecked(False)
             except RuntimeError:
                 pass
         self._marked = []
@@ -363,6 +367,10 @@ class SettingsDialog(QDialog):
             return
         hits = self._matches(i, q)
         for l in hits:
+            b = getattr(l, "helpBtn", None)
+            if b is not None and not b.isChecked():
+                b.setChecked(True)
+                l._opened_by_search = True
             self._marked.append((l, l.styleSheet()))
             l.setStyleSheet(l.styleSheet() + "; background:%s; border-radius:4px" % C["acc_bg"])
         sc = self.pages.widget(i)
@@ -489,12 +497,14 @@ class SettingsDialog(QDialog):
         name = QLabel(label)
         name.setObjectName("setLabel")
         name.setWordWrap(True)
-        texts.addWidget(name)
-        if help:
+        if help:                                       # la explicación, recogida tras un «?» junto al nombre
             h = QLabel(help)
             h.setObjectName("setHelp")
             h.setWordWrap(True)
+            texts.addLayout(name_with_help(name, h))
             texts.addWidget(h)
+        else:
+            texts.addWidget(name)
         top.addLayout(texts, 1)
         bl.addLayout(top)
         side = None                                    # control a la derecha

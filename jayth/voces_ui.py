@@ -83,13 +83,16 @@ def _row(v, label, help_text, control):
     name = QLabel(label)
     name.setObjectName("setLabel")
     name.setWordWrap(True)
-    texts.addWidget(name)
     hl = None
-    if help_text is not None:
+    if help_text is not None:                       # la explicación, recogida tras un «?» junto al nombre
+        from .widgets import name_with_help
         hl = QLabel(help_text)
         hl.setObjectName("setHelp")
         hl.setWordWrap(True)
+        texts.addLayout(name_with_help(name, hl))
         texts.addWidget(hl)
+    else:
+        texts.addWidget(name)
     top.addLayout(texts, 1)
     if control is not None:
         top.addWidget(control, 0, Qt.AlignVCenter | Qt.AlignRight)
@@ -142,7 +145,14 @@ class VoicesPanel:
         mine.setObjectName("noteBox")
         ml = QVBoxLayout(mine)
         ml.setContentsMargins(14, 10, 14, 10)
-        ml.addWidget(lbl(tr("MIS VOCES"), "section"))
+        how = lbl(tr("Cómo funciona: crea tu voz con 10 a 60 segundos de audio claro (grábala aquí leyendo el texto "
+                     "que te propone, o elige un archivo de audio o de vídeo). Al guardarla queda elegida para leer "
+                     "en su idioma: Jayth leerá las respuestas con ella, y el agente puede crear audios con tu voz "
+                     "(«convierte este texto en un audio con mi voz»). Hace falta el modelo de voz (ZONOS3 o VoxCPM2) "
+                     "descargado. Solo tu voz o la de alguien que te dé permiso; se guarda en este equipo."), "faint")
+        from .widgets import name_with_help
+        ml.addLayout(name_with_help(lbl(tr("MIS VOCES"), "section"), how))
+        ml.addWidget(how)
         self.list = QListWidget()
         self.list.setMaximumHeight(110)
         ml.addWidget(self.list)
@@ -167,11 +177,7 @@ class VoicesPanel:
         self.mine_state = lbl("", "muted")
         self.mine_state.setWordWrap(True)
         ml.addWidget(self.mine_state)
-        ml.addWidget(lbl(tr("Cómo funciona: crea tu voz con 10 a 60 segundos de audio claro (grábala aquí leyendo el texto "
-                            "que te propone, o elige un audio o un vídeo del teléfono). Al guardarla queda elegida para leer "
-                            "en su idioma: Jayth leerá las respuestas con ella, y el agente puede crear audios con tu voz "
-                            "(«convierte este texto en un audio con mi voz»). Hace falta el modelo de voz (ZONOS3 o VoxCPM2) "
-                            "descargado. Solo tu voz o la de alguien que te dé permiso; se guarda en este equipo."), "faint"))
+
         v.addWidget(mine)
         self.r_mine = mine
         self.timer = QTimer(dlg, interval=500, timeout=self.refresh)
@@ -301,7 +307,8 @@ class VoicesPanel:
         if not VS.VOICE_MODELS.get(test.get("tts_llama_model") or "zonos3", {}).get("clone"):
             test["tts_llama_model"] = "zonos3"
         speaker().speak(V.SAMPLES.get(lang, V.SAMPLES["en"]), cfg.get("voice_rate", 0.0), cfg=test, lang=lang)
-        self.mine_state.setText(tr("Preparando la voz… La primera vez tarda unos segundos."))
+        self.mine_state.setText(tr("Preparando la voz… Con una voz propia, el modelo la analiza antes de cada fragmento: "
+                                   "sin tarjeta gráfica tarda hasta medio minuto en empezar."))
 
     def _use_selected(self):
         x = self._selected()

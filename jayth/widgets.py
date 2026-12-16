@@ -630,6 +630,57 @@ class Switch(QCheckBox):
         p.end()
 
 
+def help_button(text, target=None):
+    """El «?» junto al nombre de un ajuste: al pasar el ratón muestra la explicación y al pulsarlo la despliega (o la
+    recoge) debajo, en `target`. Así la página enseña solo los nombres y quien quiera saber más lo tiene a un clic."""
+    from html import escape
+    from PySide6.QtWidgets import QToolButton
+    from PySide6.QtCore import Qt, QSize
+    from .theme import icon, C
+    from .i18n import tr
+    from PySide6.QtCore import QEvent
+
+    class _Help(QToolButton):
+        def event(self, e):                           # el texto se lee al mostrarse: puede haber cambiado
+            if e.type() == QEvent.ToolTip:
+                t = target.text() if target is not None else text
+                self.setToolTip("<p style='max-width:340px'>%s</p>" % escape(t).replace("\n", "<br>"))
+            return super().event(e)
+    b = _Help()
+    b.setObjectName("helpBtn")
+    b.setIcon(icon("ui_ayuda", C["faint"], 14))
+    b.setIconSize(QSize(14, 14))
+    b.setCursor(Qt.PointingHandCursor)
+    b.setToolTip("<p style='max-width:340px'>%s</p>" % escape(text).replace("\n", "<br>"))
+    b.setAccessibleName(tr("Más información"))
+    b.setFocusPolicy(Qt.TabFocus)
+    if target is not None:
+        b.setCheckable(True)
+        target.setVisible(False)
+        b.toggled.connect(target.setVisible)
+        b.toggled.connect(lambda on: b.setIcon(icon("ui_ayuda", C["acc"] if on else C["faint"], 14)))
+    return b
+
+
+def name_with_help(name, help_label):
+    """Fila con el nombre del ajuste y su «?» pegado (la explicación, en help_label, queda recogida)."""
+    from PySide6.QtWidgets import QHBoxLayout
+    from PySide6.QtCore import Qt
+    row = QHBoxLayout()
+    row.setSpacing(4)
+    row.setContentsMargins(0, 0, 0, 0)
+    if name.fontMetrics().horizontalAdvance(name.text()) * 1.1 <= 430:   # corto: en una línea, con el «?» pegado
+        name.setWordWrap(False)
+        row.addWidget(name, 0, Qt.AlignVCenter)
+    else:                                                            # largo: ocupa la columna y se parte
+        row.addWidget(name, 1, Qt.AlignVCenter)
+    b = help_button(help_label.text(), help_label)
+    row.addWidget(b, 0, Qt.AlignVCenter)
+    row.addStretch(1)
+    help_label.helpBtn = b
+    return row
+
+
 class ElideCombo(QComboBox):
     """Lista desplegable de ancho fijo: si la opción elegida no cabe, termina en «…» (completa en el tooltip y en la
     lista desplegada, que se abre con el ancho de la opción más larga)."""

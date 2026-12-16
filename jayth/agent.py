@@ -114,8 +114,12 @@ GROUPS = {   # grupo: (para qué sirve, herramientas, cómo usarlas: se le da al
               "descripción o clonando un audio (solo con permiso de la persona; el usuario lo confirma).\n"
               "- Música: generate_music crea una canción o una música de fondo a partir de un estilo (géneros, BPM, "
               "instrumentos, voz) y una letra original; sin letra, instrumental. Nunca imites a un artista real ni copies "
-              "una canción. Para un vídeo o anuncio: música (generate_music) + locución (generate_speech) y se mezclan "
-              "con ffmpeg si está disponible."),
+              "una canción. Para un vídeo o anuncio: create_video (grupo vídeo) junta imágenes, locución y música."),
+    "video": ("montar vídeos MP4 con imágenes, voz, música y textos, en este equipo", ["create_video"],
+              "- Vídeos: create_video monta un MP4 con escenas (imagen o color de fondo, título, texto abajo y locución) y "
+              "música de fondo, en 16:9, 9:16 (Reels, TikTok) o 1:1. Prepara antes lo que falte: imágenes con "
+              "generate_image, música con generate_music, o usa fotos y audios del usuario. Escribe la narración de cada "
+              "escena corta y natural; cada escena dura lo que su locución."),
     "conocimiento": ("buscar por significado en las carpetas de conocimiento del usuario (sus notas, documentos y proyectos)",
                      ["search_knowledge"],
                      "- search_knowledge busca por significado en las carpetas de conocimiento del usuario y devuelve los fragmentos más parecidos con su archivo y línea; después lee con read_file o read_document lo que necesites. Cita de qué archivo sale cada dato."),
@@ -143,6 +147,7 @@ _HINTS = {
     "procesos": r"(python|datos|\bcsv|grafic|estadistic|analiza|servidor|segundo plano|chart|plot|dataset|dados)",
     "imagenes": r"(imagen|ilustracion|logo|foto\b|fotos|dibuj|portada|icono|fondo de pantalla|image|picture|illustration|"
                 r"drawing|imagem|desenh|ilustra)",
+    "video": r"(video|\breel|tiktok|shorts\b|montaje|clip\b|anuncio animado|presentacion en video|slideshow|movie)",
     "conocimiento": r"(mis notas|mis documentos|mis apuntes|mis archivos|mis proyectos|segun mis|en mis (notas|documentos|archivos)|"
                     r"base de conocimiento|conocimiento|my notes|my documents|my files|knowledge|minhas notas|meus documentos|meus arquivos)",
     "agenda": r"(olvida|cada (dia|manana|semana|lunes|martes|miercoles|jueves|viernes|hora)|todos los dias|programa(r)? (una )?tarea|"
@@ -159,6 +164,7 @@ _HINTS_MORE = {
     "documentos": r"(rapport|tableur|feuille de calcul|bericht|tabelle|prasentation|rapporto|foglio di calcolo|presentazione|dokument)",
     "procesos": r"(donnees|graphique|daten|diagramm|\bdati\b|grafico)",
     "imagenes": r"(dessin|bild|zeichn|immagine|disegn)",
+    "video": r"(montage|filmchen|filmato)",
     "conocimiento": r"(mes notes|mes documents|meine notizen|meine dokumente|miei appunti|miei documenti)",
     "agenda": r"(chaque (jour|matin|semaine)|jeden (tag|morgen)|ogni (giorno|mattina)|rappel|erinner|promemoria|oublie|vergiss|dimentica)",
 }
@@ -170,6 +176,7 @@ _HINTS_CJK = {
     "documentos": r"(ワード|エクセル|パワーポイント|ドキュメント|文書|報告書|レポート|資料|表計算|スライド|プレゼン|文档|报告|表格|演示|幻灯片)",
     "procesos": r"(データ|グラフ|統計|分析|サーバー|数据|图表|统计|服务器)",
     "imagenes": r"(画像|イラスト|ロゴ|写真|絵を|描い|アイコン|壁紙|图片|图像|插画|照片|画一|绘制|图标|壁纸)",
+    "video": r"(動画|ビデオ|ムービー|视频|短片|影片)",
     "conocimiento": r"(私のメモ|私の資料|私のドキュメント|私のファイル|メモによると|ナレッジ|我的笔记|我的文档|我的文件|根据我的|知识库)",
     "agenda": r"(毎日|毎朝|毎週|毎時|リマインダー|忘れて|スケジュール|定期的|每天|每周|每早|每小时|提醒|忘记|定时)",
 }

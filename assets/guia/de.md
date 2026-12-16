@@ -257,6 +257,21 @@ Ordner, der in den Einstellungen gewählt ist.
   rückgängig machen.
 - Für Datendiagramme nutzt der Agent Python, für Diagramme SVG im Canvas.
 
+## Videos
+
+Der Agent schneidet MP4-Videos direkt auf dem Computer zusammen, ohne dass du etwas installieren musst: Szene für
+Szene, jede mit einem Bild (oder einem farbigen Hintergrund), einem Titel, einem Text unten und ihrer Sprecherstimme,
+dazu Hintergrundmusik, die beim Sprechen von selbst leiser wird. Er fügt zusammen, was er einzeln erstellt (Bilder,
+Stimme und Musik), oder deine eigenen Dateien (Fotos, Screenshots, Logos, Audios). Bitte ihn zum Beispiel so darum:
+„mach mir ein Hochformatvideo für TikTok über meine Bäckerei, mit drei Szenen, Stimme und Musik“.
+
+- Formate: 16:9 (YouTube, Präsentationen), 9:16 (Reels, TikTok, Shorts) oder 1:1. Bilder mit anderem
+  Seitenverhältnis werden vollständig auf einem abgedunkelten Hintergrund gezeigt.
+- Jede Szene dauert so lange, wie gesprochen wird; was erzählt wird, erscheint auch als Text unten. Zwischen den
+  Szenen gibt es eine Überblendung, und die Bilder bewegen sich langsam (heran, weg oder zur Seite).
+- Es dauert etwa so lange wie das Video, plus die Zeit für die Stimme. Es wird im Ordner „videos“ des Arbeitsordners
+  gespeichert und lässt sich aus dem Chat oder dem Datei-Explorer öffnen. Höchstens 10 Minuten und 40 Szenen.
+
 ## Wissen
 
 Unter **Einstellungen › Wissen** wählst du Ordner (Notizen, Dokumente, Projekte), und der Agent durchsucht sie nach
@@ -376,7 +391,7 @@ an der Engine werden beim Neustart des Modells wirksam (**Modell neu starten**).
 
 ## Einstellungen
 
-Du öffnest sie über das Profilmenü (**Einstellungen**). Änderungen werden automatisch gespeichert. Oben findet „Einstellung suchen“ jede Option über ihren Namen oder ihre Erklärung. Seiten und Optionen
+Du öffnest sie über das Profilmenü (**Einstellungen**). Änderungen werden automatisch gespeichert. Jede Option zeigt nur ihren Namen: Die Erklärung erscheint, wenn du mit der Maus über das **?** daneben fährst, und ein Klick darauf klappt sie darunter auf. Oben findet „Einstellung suchen“ jede Option über ihren Namen oder ihre Erklärung (und klappt die passenden Erklärungen auf). Seiten und Optionen
 (mit ihrem genauen Namen):
 - **Allgemein:** „Sprache der Oberfläche“, „Design“, „Textgröße“, „Animationen (Einblenden von Nachrichten,
   Seitenleiste, Hinweise)“, „Titelleiste ins Fenster integriert“ (nur Windows).
@@ -406,14 +421,14 @@ Du öffnest sie über das Profilmenü (**Einstellungen**). Änderungen werden au
       auf <Sprache>“ (für die Testsprache: eine des Modells oder eine aus Meine Stimmen; Automatisch wählt nach
       Stimmtyp). Alles funktioniert ohne Internet; ohne Grafikkarte ist ZONOS3 etwas langsamer als Echtzeit.
     - **Meine Stimmen**: **Meine Stimme erstellen…** (sie aufnehmen, indem du einen Text von 20 bis 30 s vorliest, oder
-      eine Audio- oder Videodatei wählen, etwa eine, die du mit dem Handy aufnimmst; mit Name, Sprache, Typ,
-      **Anhören** zum Prüfen der Aufnahme und der Bestätigung, dass es deine Stimme ist oder du die Erlaubnis hast),
-      **Stimme entwerfen…** (mit VoxCPM2, indem du sie beschreibst, z. B. „A young woman, warm and calm“) und
-      **Diese Stimme entfernen**. Mit einer in der Liste gewählten Stimme: **Aufnahme anhören**, **Vorlesen testen**
-      (ein Satz mit dieser Stimme) und **Zum Vorlesen verwenden**. Beim Erstellen wird sie zum Vorlesen in ihrer
-      Sprache gewählt: Die Anhören-Schaltfläche jeder Antwort liest mit ihr vor, und der Agent kann Audios mit deiner
-      Stimme erstellen. Sie werden im Datenordner (voces/) gespeichert und mit den Modellen genutzt, die klonen, oder
-      mit einem API-Server, der das unterstützt.
+      eine Audio- oder Videodatei wählen; mit Name, Sprache, Typ, **Anhören** zum Prüfen der Aufnahme und der
+      Bestätigung, dass es deine Stimme ist oder du die Erlaubnis hast), **Stimme entwerfen…** (mit VoxCPM2, indem du
+      sie beschreibst, z. B. „A young woman, warm and calm“) und **Diese Stimme entfernen**. Mit einer in der Liste
+      gewählten Stimme: **Aufnahme anhören**, **Vorlesen testen** (ein Satz mit dieser Stimme) und
+      **Zum Vorlesen verwenden**. Beim Erstellen wird sie zum Vorlesen in ihrer Sprache gewählt: Die
+      Anhören-Schaltfläche jeder Antwort liest mit ihr vor, und der Agent kann Audios mit deiner Stimme erstellen. Sie
+      werden im Datenordner (voces/) gespeichert und mit den Modellen genutzt, die klonen, oder mit einem API-Server,
+      der das unterstützt.
     - **Stimmserver per API**: „Adresse des Stimmservers“ (z. B. http://192.168.1.20:8080/v1: OpenAI oder ein
       llama-server mit einem Stimmmodell auf einem anderen Computer im Netzwerk, der auch Meine Stimmen klont),
       „Schlüssel des Stimmservers“, „Modell auf dem Server“ und „Stimme auf dem Server“.

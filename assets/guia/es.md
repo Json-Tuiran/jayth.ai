@@ -229,6 +229,20 @@ carpeta «imagenes» de la carpeta de trabajo (o del proyecto), o en la que se e
 - Cada imagen es una acción de escritura: según el modo de permisos se aprueba antes de crearla, y se puede deshacer.
 - Para gráficos de datos el agente usa Python, y para diagramas, SVG en el lienzo.
 
+## Vídeos
+
+El agente monta vídeos MP4 en el propio equipo, sin instalar nada más: por escenas, cada una con una imagen (o un
+fondo de color), un título, un texto abajo y su locución, y con una música de fondo que baja sola mientras se habla.
+Junta lo que crea por separado (imágenes, voz y música) o tus propios archivos (fotos, capturas, logotipos, audios).
+Pídeselo así: «hazme un vídeo vertical para TikTok de mi panadería, con tres escenas, voz y música».
+
+- Formatos: 16:9 (YouTube, presentaciones), 9:16 (Reels, TikTok, Shorts) o 1:1. Las imágenes de otra proporción se
+  ven enteras sobre un fondo oscurecido.
+- Cada escena dura lo que su locución; lo que se narra aparece también como texto abajo. Entre escenas hay un
+  fundido, y las imágenes se mueven despacio (acercándose, alejándose o de lado).
+- Tarda más o menos lo que dura el vídeo, más lo que tarde la voz. Se guarda en la carpeta «videos» de la carpeta de
+  trabajo y se abre desde el chat o el explorador. Como mucho 10 minutos y 40 escenas.
+
 ## Conocimiento
 
 En **Ajustes › Conocimiento** se eligen carpetas (notas, documentos, proyectos) y el agente busca en ellas por
@@ -334,7 +348,7 @@ reiniciar el modelo (**Reiniciar modelo**). El registro del motor está en **Aju
 
 ## Ajustes
 
-Se abren desde el menú del perfil (**Ajustes**). Los cambios se guardan solos. Arriba, «Buscar ajuste» encuentra cualquier opción por su nombre o su explicación. Páginas y opciones (con su nombre exacto):
+Se abren desde el menú del perfil (**Ajustes**). Los cambios se guardan solos. Cada opción muestra solo su nombre: la explicación aparece al pasar el ratón por el **?** que tiene al lado, y al pulsarlo se despliega debajo. Arriba, «Buscar ajuste» encuentra cualquier opción por su nombre o su explicación (y despliega las explicaciones que encajan). Páginas y opciones (con su nombre exacto):
 - **General:** «Idioma de la interfaz», «Tema», «Tamaño del texto», «Animaciones (aparición de mensajes, barra
   lateral, avisos)», «Barra de título integrada en la ventana» (solo Windows).
   - **Editor de Jayth Code:** «Guardado automático de los archivos».
@@ -360,7 +374,7 @@ Se abren desde el menú del perfil (**Ajustes**). Los cambios se guardan solos. 
       el motor** si falta, **Quitar el modelo de voz** y «Voz en <idioma>» (para el idioma de la prueba: una del modelo
       o una de Mis voces; Automática elige por el tipo de voz). Todo funciona sin internet; sin tarjeta gráfica ZONOS3 va
       algo más lento que el tiempo real.
-    - **Mis voces**: **Crear mi voz…** (grabarla leyendo un texto de 20 a 30 s, o elegir un archivo de audio o de vídeo, como el que grabas con el teléfono; con nombre,
+    - **Mis voces**: **Crear mi voz…** (grabarla leyendo un texto de 20 a 30 s, o elegir un archivo de audio o de vídeo; con nombre,
       idioma, tipo, **Escuchar** para comprobar la grabación y la confirmación de que es tu voz o tienes permiso),
       **Diseñar una voz…** (con VoxCPM2, describiéndola, p. ej. «A young woman, warm and calm») y **Quitar esta voz**.
       Con una voz elegida en la lista: **Escuchar la grabación**, **Probar cómo lee** (una frase con esa voz) y **Usarla
