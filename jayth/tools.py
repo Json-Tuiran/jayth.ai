@@ -3039,6 +3039,10 @@ def create_video(a, ctx):
     music = ctx.path(a["music"]) if a.get("music") else None
     if music and not os.path.isfile(music):
         raise ToolError("No existe la música %s." % music)
+    ok, why = VID.can_encode()
+    if not ok:
+        raise ToolError("Este equipo no puede montar vídeo con la parte multimedia de Jayth (%s). Díselo al usuario: "
+                        "puede hacerse con ffmpeg si está instalado (run_command), o en otro equipo." % why)
     t0 = time.time()
     tmp = tempfile.mkdtemp(prefix="jayth_video_voz_")
     try:

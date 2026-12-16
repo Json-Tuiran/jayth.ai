@@ -15,11 +15,41 @@ MOTIONS = ("zoom_in", "zoom_out", "pan", "none")
 MAX_SECONDS = 600
 
 
+def _read_wav16(src, max_s):
+    """Un WAV de 16 bits (el de las voces y la música de Jayth) → mono a RATE, sin depender del decodificador del
+    sistema. None si no es un WAV así."""
+    try:
+        with wave.open(src, "rb") as w:
+            ch, rate, sw, n = w.getnchannels(), w.getframerate(), w.getsampwidth(), w.getnframes()
+            if sw != 2 or ch < 1 or rate < 4000:
+                return None
+            a = array.array("h", w.readframes(min(n, int(max_s * rate) + rate)))
+    except (OSError, wave.Error, EOFError):
+        return None
+    if ch > 1:
+        a = array.array("h", (sum(a[i:i + ch]) // ch for i in range(0, len(a) - ch + 1, ch)))
+    if rate == RATE or not a:
+        return a
+    k = rate / float(RATE)                                # remuestreo lineal
+    m, last = int(len(a) / k), len(a) - 1
+    out = array.array("h", bytes(2 * m))
+    for i in range(m):
+        x = i * k
+        j = int(x)
+        f = x - j
+        out[i] = int(a[j] * (1 - f) + a[min(j + 1, last)] * f)
+    return out
+
+
 def _read_pcm(src, tmp, max_s):
-    """Cualquier audio o vídeo → muestras de 16 bits mono a RATE (con el decodificador de Qt, que también remuestrea)."""
+    """Cualquier audio o vídeo → muestras de 16 bits mono a RATE: un WAV de 16 bits se lee directamente; lo demás,
+    con el decodificador de Qt (que también remuestrea)."""
     from . import voces as VS
     if not os.path.isfile(src):
         raise RuntimeError(tr("No existe el archivo de audio: %s") % src)
+    direct = _read_wav16(src, max_s) if src.lower().endswith(".wav") else None
+    if direct is not None:
+        return direct
     dest = os.path.join(tmp, "a%d.wav" % len(os.listdir(tmp)))
     VS._decode_qt(src, dest, rate=RATE, max_s=max_s)
     with wave.open(dest, "rb") as w:
@@ -55,6 +85,39 @@ def _mix(voices, starts, total, music=None, music_volume=0.22):
     peak = max(1, max(abs(min(mix)), abs(max(mix)))) if n else 1
     k = 30000 / peak if peak > 30000 else 1.0           # sin saturar
     return array.array("h", (int(x * k) for x in mix))
+
+
+_CAN = None
+
+
+def can_encode():
+    """¿Puede este equipo montar vídeo con Qt? Se prueba una vez con un vídeo de un segundo. Devuelve (sí/no, motivo).
+    En algunos Linux sin los códecs del sistema la parte multimedia de Qt no codifica: así se dice claro."""
+    global _CAN
+    if _CAN is None:
+        import tempfile
+        d = tempfile.mkdtemp(prefix="jayth_video_prueba_")
+        try:
+            tone = os.path.join(d, "tono.wav")
+            with wave.open(tone, "wb") as w:              # con sonido: se prueba también el audio del vídeo
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(24000)
+                w.writeframes(array.array("h", (3000 if (i // 30) % 2 else -3000 for i in range(12000))).tobytes())
+            assemble([{"color": "#000000", "seconds": 1, "audio": tone}], os.path.join(d, "prueba.mp4"))
+            _CAN = (True, "")
+        except Exception as e:
+            try:
+                from PySide6.QtMultimedia import QMediaFormat
+                f = QMediaFormat(QMediaFormat.FileFormat.MPEG4)
+                codecs = [QMediaFormat.videoCodecName(c) for c in f.supportedVideoCodecs(QMediaFormat.ConversionMode.Encode)]
+                extra = " (códecs de vídeo: %s)" % (", ".join(codecs) or "ninguno")
+            except Exception:
+                extra = ""
+            _CAN = (False, str(e) + extra)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    return _CAN
 
 
 def _codec(fmt_cls):

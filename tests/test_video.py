@@ -20,10 +20,21 @@ def tono(path, secs=1.0, rate=24000):
 
 
 class Montaje(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ok, cls.why = VID.can_encode()
+        if not cls.ok:                                      # aviso visible en GitHub (sin iniciar sesión)
+            print("::warning title=Vídeo no disponible en este sistema::%s" % cls.why.replace("\n", " "), flush=True)
+
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="jayth_video_t_")
 
+    def _need(self):
+        if not self.ok:
+            self.skipTest("este sistema no codifica vídeo: " + self.why)
+
     def test_mp4_con_imagen_voz_y_musica(self):
+        self._need()
         img = os.path.join(self.d, "foto.png")
         q = QImage(400, 900, QImage.Format_RGB32)          # vertical en un vídeo horizontal: se ve entera
         q.fill(QColor("#336699"))
@@ -48,6 +59,7 @@ class Montaje(unittest.TestCase):
                   {"scenes": [{"image": "no_existe.png"}]}, {"scenes": [{"title": "x"}], "music": "no.mp3"}):
             with self.assertRaises(T.ToolError):
                 T.TOOLS["create_video"]["fn"](a, ctx)
+        self._need()
         r = T.TOOLS["create_video"]["fn"]({"scenes": [{"title": "Uno", "seconds": 1}, {"title": "Dos", "seconds": 1}],
                                            "aspect": "1:1"}, ctx)
         self.assertIn("1080×1080", r)
