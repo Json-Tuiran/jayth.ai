@@ -144,9 +144,9 @@ QListWidget#history { background: transparent; border: none; outline: 0; }
 QListWidget#history::item { padding: 7px 8px; border-radius: 8px; color: %(tx)s; }
 QListWidget#history::item:selected { background: %(panel2)s; color: %(tx)s; }
 QListWidget#history::item:hover:!selected { background: %(hover)s; }
-QTableWidget { background: %(panel)s; border: 1px solid %(line)s; border-radius: 8px; gridline-color: %(line)s; }
+QTableView { background: %(panel)s; border: 1px solid %(line)s; border-radius: 8px; gridline-color: %(line)s; }
 QHeaderView::section { background: %(panel2)s; border: none; padding: 5px; color: %(mut)s; }
-QTableWidget::item:selected { background: %(acc_bg)s; color: %(tx)s; }
+QTableView::item:selected { background: %(acc_bg)s; color: %(tx)s; }
 QScrollArea { border: none; background: transparent; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar::handle:vertical { background: %(line)s; border-radius: 4px; min-height: 30px; }

@@ -4,7 +4,7 @@
 
 - Markdown formateado (títulos, listas, tablas, código, imágenes relativas) en una columna cómoda de leer.
 - Documentos de Office en modo lectura: Word (títulos, negrita, listas, tablas, imágenes, enlaces), Excel (cada hoja
-  como tabla, fechas y números legibles) y PowerPoint (cada diapositiva como una tarjeta con su título, viñetas,
+  en su pestaña, como tabla, con fechas y números legibles) y PowerPoint (cada diapositiva como una tarjeta con su título, viñetas,
   tablas e imágenes).
 - PDF con el visor del navegador integrado (páginas y zoom); sin navegador, su texto.
 - Imágenes ajustadas a la ventana con zoom; SVG dibujado; HTML como página; CSV como tabla.
@@ -12,10 +12,10 @@
 Las de texto (Markdown, HTML, SVG, CSV) también se pueden ver como código y editar; las demás son de solo lectura."""
 import os, re, csv, html, io, zipfile, hashlib, datetime, posixpath
 import xml.etree.ElementTree as ET
-from PySide6.QtCore import Qt, QUrl, QSize, Signal, QByteArray
-from PySide6.QtGui import QPixmap, QPainter, QColor, QDesktopServices, QFont
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextBrowser, QScrollArea, QFrame, QToolButton, QTableWidget,
-                               QTableWidgetItem, QHeaderView, QAbstractItemView, QSizePolicy, QSlider)
+from PySide6.QtCore import Qt, QUrl, QSize, Signal, QByteArray, QAbstractTableModel, QModelIndex
+from PySide6.QtGui import QPixmap, QPainter, QColor, QDesktopServices, QFont, QKeySequence, QGuiApplication
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextBrowser, QScrollArea, QFrame, QToolButton, QTableView, QTabBar,
+                               QAbstractItemView, QSizePolicy, QSlider)
 from . import paths, osys
 from .theme import C, icon, pix, css as _scaled
 from .i18n import tr
@@ -275,88 +275,87 @@ def _num(v):
     return "%.10g" % f
 
 
-def xlsx_html(path, max_rows=1500, max_cols=40):
+MAX_ROWS, MAX_COLS = 200_000, 512         # por hoja: más no se lee de un vistazo, y su programa lo abre entero
+
+
+def _dates(z):
+    """Estilos de celda que son fechas (Excel las guarda como un número de días)."""
+    out, sty = set(), _xml(z, "xl/styles.xml")
+    if sty is None:
+        return out
+    custom = {nf.get("numFmtId"): nf.get("formatCode", "") for nf in sty.iter(S + "numFmt")}
+    xfs = sty.find(S + "cellXfs")
+    for i, xf in enumerate(xfs.findall(S + "xf") if xfs is not None else []):
+        fid = xf.get("numFmtId", "0")
+        code = re.sub(r'"[^"]*"|\[[^\]]*\]', "", custom.get(fid, ""))
+        if (fid.isdigit() and (14 <= int(fid) <= 22 or 45 <= int(fid) <= 47)) or (fid in custom and re.search(r"[dmy]", code, re.I) and not re.search(r"0[.,]0", code)):
+            out.add(str(i))
+    return out
+
+
+def _cell(c, shared, dates):
+    """El valor de una celda como se lee en la hoja."""
+    t, v, f = c.get("t"), c.find(S + "v"), c.find(S + "f")
+    v = v.text if v is not None else None
+    if v is None and f is not None and f.text:             # fórmula sin resultado guardado: se muestra la fórmula
+        return "=" + f.text
+    if t == "s" and v is not None and v.isdigit() and int(v) < len(shared):
+        return shared[int(v)]
+    if t == "inlineStr":
+        return "".join(x.text or "" for x in c.iter(S + "t"))
+    if t == "b":
+        return tr("VERDADERO") if v == "1" else tr("FALSO")
+    if t in (None, "n") and v is not None:
+        if c.get("s") in dates:
+            try:
+                return (datetime.datetime(1899, 12, 30) + datetime.timedelta(days=float(v))).strftime("%d/%m/%Y")
+            except (ValueError, OverflowError):
+                pass
+        return _num(v)
+    return v or ""
+
+
+def xlsx_sheets(path, max_rows=MAX_ROWS, max_cols=MAX_COLS):
+    """Las hojas de un libro de Excel: [(nombre, filas, filas que no se leyeron)], cada fila una lista de textos."""
     with zipfile.ZipFile(path) as z:
         wb = _xml(z, "xl/workbook.xml")
         if wb is None:
             raise ValueError(tr("no es una hoja de Excel válida"))
-        rels = _rels(z, "xl/workbook.xml")
-        shared = []
+        rels, dates = _rels(z, "xl/workbook.xml"), _dates(z)
         ss = _xml(z, "xl/sharedStrings.xml")
-        if ss is not None:
-            for si in ss.findall(S + "si"):
-                shared.append("".join(t.text or "" for t in si.iter(S + "t")))
-        dates = set()                                   # estilos de celda que son fechas
-        sty = _xml(z, "xl/styles.xml")
-        if sty is not None:
-            custom = {nf.get("numFmtId"): nf.get("formatCode", "") for nf in sty.iter(S + "numFmt")}
-            xfs = sty.find(S + "cellXfs")
-            for i, xf in enumerate(xfs.findall(S + "xf") if xfs is not None else []):
-                fid = xf.get("numFmtId", "0")
-                code = re.sub(r'"[^"]*"|\[[^\]]*\]', "", custom.get(fid, ""))
-                if (fid.isdigit() and (14 <= int(fid) <= 22 or 45 <= int(fid) <= 47)) or (fid in custom and re.search(r"[dmy]", code, re.I) and not re.search(r"0[.,]0", code)):
-                    dates.add(str(i))
-        out = []
-        sheets = wb.find(S + "sheets")
+        shared = ["".join(t.text or "" for t in si.iter(S + "t")) for si in ss.findall(S + "si")] if ss is not None else []
+        out, sheets = [], wb.find(S + "sheets")
         for sh in (sheets.findall(S + "sheet") if sheets is not None else []):
-            name = sh.get("name") or tr("Hoja")
-            target = rels.get(sh.get(R + "id"))
-            root = _xml(z, target) if target else None
-            out.append("<h2>%s</h2>" % esc(name))
-            if root is None:
-                out.append(tr("<p><i>(hoja sin datos)</i></p>"))
+            rows, more = [], 0
+            try:
+                part = z.open(rels.get(sh.get(R + "id")) or "")
+            except KeyError:                               # un gráfico a toda página u otra cosa sin celdas
+                out.append((sh.get("name") or tr("Hoja"), rows, more))
                 continue
-            grid, ncols, more = [], 0, 0
-            for row in root.iter(S + "row"):
-                if len(grid) >= max_rows:
-                    more += 1
-                    continue
-                vals = {}
-                for k, c in enumerate(row.findall(S + "c")):
-                    ci = _col_index(c.get("r")) if c.get("r") else k
-                    if ci >= max_cols:
+            with part:
+                for _ev, row in ET.iterparse(part):        # fila a fila: una hoja enorme no se carga entera en memoria
+                    if row.tag != S + "row":
                         continue
-                    t, v = c.get("t"), c.find(S + "v")
-                    v = v.text if v is not None else None
-                    f = c.find(S + "f")
-                    if v is None and f is not None and f.text:      # fórmula sin resultado guardado: se muestra la fórmula
-                        vals[ci] = "=" + f.text
+                    n = row.get("r")
+                    n = int(n) if n and n.isdigit() else len(rows) + 1
+                    if n > max_rows:
+                        more += 1
+                        row.clear()
                         continue
-                    if t == "s" and v is not None and v.isdigit() and int(v) < len(shared):
-                        v = shared[int(v)]
-                    elif t == "inlineStr":
-                        v = "".join(x.text or "" for x in c.iter(S + "t"))
-                    elif t == "b":
-                        v = tr("VERDADERO") if v == "1" else tr("FALSO")
-                    elif t in (None, "n") and v is not None:
-                        if c.get("s") in dates:
-                            try:
-                                v = (datetime.datetime(1899, 12, 30) + datetime.timedelta(days=float(v))).strftime("%d/%m/%Y")
-                            except (ValueError, OverflowError):
-                                v = _num(v)
-                        else:
-                            v = _num(v)
-                    vals[ci] = v or ""
-                if vals:
-                    ncols = max(ncols, max(vals) + 1)
-                grid.append(vals)
-            while grid and not grid[-1]:
-                grid.pop()
-            if not grid:
-                out.append(tr("<p><i>(hoja vacía)</i></p>"))
-                continue
-            rows = []
-            for r, vals in enumerate(grid):
-                cells = []
-                for ci in range(ncols):
-                    v = esc(str(vals.get(ci, "")))
-                    num = re.fullmatch(r"-?[\d.,]+%?", v or "x") is not None
-                    cells.append(("<th>%s</th>" if r == 0 else "<td%s>%%s</td>" % (' align="right"' if num else "")) % (v or "&nbsp;"))
-                rows.append("<tr>%s</tr>" % "".join(cells))
-            out.append('<table border="1" cellspacing="0" cellpadding="5">%s</table>' % "".join(rows))
-            if more:
-                out.append(tr("<p><i>… y %d filas más (ábrela con su programa para verla entera).</i></p>") % more)
-        return "".join(out) or tr("<p><i>(libro vacío)</i></p>")
+                    vals = []
+                    for k, c in enumerate(row.findall(S + "c")):
+                        ci = _col_index(c.get("r")) if c.get("r") else k
+                        if ci < max_cols:
+                            v = _cell(c, shared, dates)
+                            if v:
+                                vals += [""] * (ci + 1 - len(vals))
+                                vals[ci] = v
+                    row.clear()
+                    if vals:
+                        rows += [[] for _ in range(n - 1 - len(rows))]         # las filas vacías no se guardan en el archivo
+                        rows.append(vals)
+            out.append((sh.get("name") or tr("Hoja"), rows, more))
+        return out
 
 
 # ---------------------------------------------------------------- PowerPoint
@@ -415,7 +414,7 @@ def pptx_html(path):
 
 # ---------------------------------------------------------------- piezas de la interfaz
 class Reader(QTextBrowser):
-    """Lectura de texto con formato (Markdown, Word, Excel, PowerPoint): columna centrada de ancho cómodo, enlaces que
+    """Lectura de texto con formato (Markdown, Word, PowerPoint): columna centrada de ancho cómodo, enlaces que
     se abren fuera y las imágenes relativas a la carpeta del archivo."""
     open_file = Signal(str)
     COL = 860
@@ -667,46 +666,185 @@ class ImageView(QWidget):
         return False
 
 
-class CsvView(QTableWidget):
-    """Un CSV como tabla (se detecta el separador)."""
+_NUMBER = re.compile(r"\s*[-+(]?[$€£]?\s?[\d.,]*\d[\d.,]*\s?[%€$£]?\)?\s*$")
+
+
+def col_name(i):
+    """0 → A, 26 → AA: los nombres de columna de una hoja de cálculo."""
+    s = ""
+    i += 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+class GridModel(QAbstractTableModel):
+    """Filas de texto para una tabla. La vista solo pide lo que se ve, así que miles de filas se abren igual de rápido que
+    diez (antes se creaba una pieza por celda, o una página con la tabla entera, y una hoja de 1.500 filas paraba Jayth 30 s)."""
+
+    def __init__(self, rows, header=None, parent=None):
+        super().__init__(parent)
+        self.rows, self.header = rows, header
+        self.cols = max([len(header or [])] + [len(r) for r in rows], default=0)
+        self.bold = QFont()
+        self.bold.setBold(True)
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else self.cols
+
+    def text(self, r, c):
+        row = self.rows[r]
+        return row[c] if c < len(row) else ""
+
+    def data(self, ix, role=Qt.DisplayRole):
+        if role in (Qt.DisplayRole, Qt.ToolTipRole):
+            t = self.text(ix.row(), ix.column())
+            return t if role == Qt.DisplayRole or len(t) > 40 else None        # lo que no cabe se lee al pasar el ratón
+        if role == Qt.TextAlignmentRole and _NUMBER.match(self.text(ix.row(), ix.column())):
+            return Qt.AlignRight | Qt.AlignVCenter
+        if role == Qt.FontRole and ix.row() == 0 and self.header is None:
+            return self.bold                                                   # en una hoja, la primera fila suele ser la cabecera
+        return None
+
+    def headerData(self, i, orientation, role=Qt.DisplayRole):
+        if role != Qt.DisplayRole:
+            return None
+        if orientation == Qt.Vertical:
+            return str(i + 1)
+        return (self.header[i] if i < len(self.header) else "") if self.header is not None else col_name(i)
+
+
+class GridView(QTableView):
+    """Tabla de solo lectura: Ctrl+C copia lo seleccionado tal como lo pega Excel."""
 
     def __init__(self):
         super().__init__()
+        self.setObjectName("gridView")
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.setAlternatingRowColors(True)
-        self.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.setWordWrap(False)
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.setObjectName("csvView")
-        self.setStyleSheet("QTableWidget#csvView QScrollBar:horizontal { height: 10px; }")
+        self.setStyleSheet("QTableView#gridView QScrollBar:horizontal { height: 10px; }")
 
-    def show_text(self, text, limit=5000):
+    def show_rows(self, rows, header=None):
+        old = self.model()
+        self.setModel(GridModel(rows, header, self))
+        if old is not None:
+            old.deleteLater()
+        self.fit_columns()
+
+    def fit_columns(self):
+        """Cada columna, al ancho de lo que hay en las primeras filas (medir miles no cambia casi nada y tarda)."""
+        m = self.model()
+        if m is None:
+            return
+        self.ensurePolished()
+        fm = self.fontMetrics()
+        self.verticalHeader().setDefaultSectionSize(fm.height() + 12)
+        for c in range(m.columnCount()):
+            texts = [m.text(r, c) for r in range(min(200, m.rowCount()))] + [m.headerData(c, Qt.Horizontal)]
+            w = max((fm.horizontalAdvance(t[:80]) for t in texts if t), default=0)
+            self.setColumnWidth(c, max(56, min(320, w + 28)))
+
+    def retheme(self):
+        self.fit_columns()
+
+    def keyPressEvent(self, e):
+        if not e.matches(QKeySequence.Copy):
+            return super().keyPressEvent(e)
+        cells = {(ix.row(), ix.column()) for ix in self.selectedIndexes()}
+        if cells:
+            m, cols = self.model(), sorted({c for _r, c in cells})
+            QGuiApplication.clipboard().setText("\n".join("\t".join(m.text(r, c) if (r, c) in cells else "" for c in cols)
+                                                          for r in sorted({r for r, _c in cells})))
+
+
+class CsvView(GridView):
+    """Un CSV como tabla (se detecta el separador)."""
+
+    def show_text(self, text):
         try:
             dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|")
         except csv.Error:
             dialect = csv.excel
-        rows = list(csv.reader(io.StringIO(text), dialect))[:limit + 1]
-        self.setUpdatesEnabled(False)
-        self.clear()
-        if not rows:
-            self.setRowCount(0)
-            self.setColumnCount(0)
-            self.setUpdatesEnabled(True)
+        rows = list(csv.reader(io.StringIO(text), dialect))
+        self.show_rows(rows[1:], rows[0] if rows else [])
+
+
+class SheetView(QWidget):
+    """Un libro de Excel: la hoja elegida como tabla y, debajo, las pestañas de las demás. Los grandes se leen en segundo
+    plano, con la ventana libre."""
+    QUICK = 400_000                  # hasta aquí (bytes) se lee en un momento: sin pasar por «Abriendo…»
+
+    def __init__(self):
+        super().__init__()
+        self.sheets, self._turn, self._at = [], 0, None
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        self.info = QLabel()
+        self.info.setObjectName("muted")
+        self.info.setAlignment(Qt.AlignCenter)
+        self.info.setWordWrap(True)
+        self.info.setMargin(10)
+        self.grid = GridView()
+        self.tabs = QTabBar()
+        self.tabs.setDrawBase(False)
+        self.tabs.setExpanding(False)
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.currentChanged.connect(self._show)
+        v.addWidget(self.grid, 1)
+        v.addWidget(self.info)
+        v.addWidget(self.tabs)
+
+    def load(self, path):
+        self._turn += 1
+        if os.path.getsize(path) <= self.QUICK:
+            return self._loaded(xlsx_sheets(path))
+        from .wizard import run_bg
+        if not self.sheets:
+            self._say(tr("Abriendo la hoja…"), alone=True)
+        run_bg(lambda: xlsx_sheets(path), lambda r, turn=self._turn: turn == self._turn and self._loaded(r))
+
+    def _loaded(self, sheets):
+        if isinstance(sheets, Exception):
+            return self._say(tr("No pude mostrar la vista previa: %s") % sheets, alone=True)
+        at = max(0, self.tabs.currentIndex()) if len(sheets) == len(self.sheets) else 0       # se recargó: sigue en la misma hoja
+        self.sheets = sheets
+        self.tabs.blockSignals(True)
+        while self.tabs.count():
+            self.tabs.removeTab(0)
+        for name, _rows, _more in sheets:
+            self.tabs.addTab(name.replace("&", "&&"))
+        self.tabs.setCurrentIndex(at)
+        self.tabs.blockSignals(False)
+        self.tabs.setVisible(len(sheets) > 1)
+        if sheets:
+            self._show(at)
+        else:
+            self._say(tr("Este libro está vacío."), alone=True)
+
+    def _show(self, i):
+        if not 0 <= i < len(self.sheets):
             return
-        head, body = rows[0], rows[1:]
-        n = max(len(r) for r in rows)
-        self.setColumnCount(n)
-        self.setRowCount(len(body))
-        self.setHorizontalHeaderLabels(head + [""] * (n - len(head)))
-        for i, r in enumerate(body):
-            for j, v in enumerate(r):
-                it = QTableWidgetItem(v)
-                if re.fullmatch(r"-?[\d.,]+%?", v.strip() or "x"):
-                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                self.setItem(i, j, it)
-        self.resizeColumnsToContents()
-        for j in range(n):
-            self.setColumnWidth(j, min(self.columnWidth(j), 320))
-        self.setUpdatesEnabled(True)
+        _name, rows, more = self.sheets[i]
+        y = self.grid.verticalScrollBar().value() if self._at == i else 0
+        self._at = i
+        if not rows:
+            return self._say(tr("Esta hoja está vacía."), alone=True)
+        self.grid.show_rows(rows)
+        self.grid.verticalScrollBar().setValue(y)
+        self._say(tr("Y %d filas más: ábrela con su programa para verla entera.") % more if more else "")
+
+    def _say(self, text, alone=False):
+        self.info.setText(text)
+        self.info.setVisible(bool(text))
+        self.grid.setVisible(not alone)
 
 
 def hms(ms):
@@ -923,8 +1061,6 @@ def document_html(path):
     ext = os.path.splitext(path)[1].lower()
     if ext in (".docx", ".docm"):
         return docx_html(path)
-    if ext in (".xlsx", ".xlsm"):
-        return xlsx_html(path)
     if ext == ".pptx":
         return pptx_html(path)
     if ext == ".pdf":

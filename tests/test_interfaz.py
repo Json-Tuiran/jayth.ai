@@ -1032,5 +1032,100 @@ class Respuestas(unittest.TestCase):
         self.assertIn("\ufffc", v.toPlainText().split("servidor")[0], "al saber que existe, sale con su icono")
 
 
+def libro(ruta, *hojas):
+    """Un .xlsx mínimo: cada hoja, (nombre, filas); en las filas, textos, números, None o ("fecha", días)."""
+    import zipfile
+    from xml.sax.saxutils import escape
+    from jayth.docview import col_name
+    X = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    RN = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+    def celda(r, c, v):
+        ref = "%s%d" % (col_name(c), r)
+        if v is None:
+            return ""
+        if isinstance(v, tuple):
+            return '<c r="%s" s="1"><v>%s</v></c>' % (ref, v[1])
+        if isinstance(v, str):
+            return '<c r="%s" t="inlineStr"><is><t>%s</t></is></c>' % (ref, escape(v))
+        return '<c r="%s"><v>%s</v></c>' % (ref, v)
+    with zipfile.ZipFile(ruta, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/workbook.xml", '<workbook %s xmlns:r="%s"><sheets>%s</sheets></workbook>' % (X, RN, "".join(
+            '<sheet name="%s" sheetId="%d" r:id="r%d"/>' % (escape(n), i, i) for i, (n, _f) in enumerate(hojas, 1))))
+        z.writestr("xl/_rels/workbook.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">%s</Relationships>' %
+                   "".join('<Relationship Id="r%d" Type="x" Target="worksheets/sheet%d.xml"/>' % (i, i) for i in range(1, len(hojas) + 1)))
+        z.writestr("xl/styles.xml", '<styleSheet %s><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>' % X)
+        for i, (_n, filas) in enumerate(hojas, 1):
+            z.writestr("xl/worksheets/sheet%d.xml" % i, "<worksheet %s><sheetData>%s</sheetData></worksheet>" % (X, "".join(
+                '<row r="%d">%s</row>' % (r, "".join(celda(r, c, v) for c, v in enumerate(f))) for r, f in enumerate(filas, 1) if f)))
+
+
+class HojasDeCalculo(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def _abrir(self, ruta):
+        from jayth.codeview import FileTab
+        w = FileTab(ruta)
+        self.addCleanup(w.deleteLater)
+        w.resize(800, 500)
+        w.show()
+        vueltas(hasta=lambda: w.preview.sheets, tope=30)
+        vueltas(3)
+        return w
+
+    def test_mil_quinientas_filas_se_abren_en_un_momento(self):
+        ruta = os.path.join(self.d, "ventas.xlsx")
+        libro(ruta, ("Ventas", [["Fecha", "Cliente", "Total"]] + [[("fecha", 46023 + i % 300), "Cliente %d" % i, i * 1.5] for i in range(1500)]),
+              ("Notas & más", [[], [], [None, None, "aquí"]]), ("Vacía", []))
+        t = time.time()
+        w = self._abrir(ruta)
+        self.assertLess(time.time() - t, 8, "antes, unos 30 s con la ventana parada")
+        m = w.preview.grid.model()
+        self.assertEqual((m.rowCount(), m.columnCount()), (1501, 3))
+        self.assertEqual([m.text(1, c) for c in range(3)], ["01/01/2026", "Cliente 0", "0"])
+        self.assertTrue(int(m.data(m.index(1500, 2), Qt.TextAlignmentRole)) & int(Qt.AlignRight))
+        self.assertEqual([m.headerData(c, Qt.Horizontal) for c in range(3)], ["A", "B", "C"])
+        w.preview.tabs.setCurrentIndex(1)                       # las filas vacías de arriba se cuentan: «aquí» está en C3
+        m = w.preview.grid.model()
+        self.assertEqual((m.rowCount(), m.text(2, 2)), (3, "aquí"))
+        w.preview.tabs.setCurrentIndex(2)
+        self.assertIn("vacía", w.preview.info.text())
+
+    def test_un_libro_grande_no_para_la_ventana(self):
+        ruta = os.path.join(self.d, "grande.xlsx")
+        libro(ruta, ("H", [["Fila %d" % i, i, i * 2.5] for i in range(3000)]))
+        from jayth import docview as DV
+        with mock.patch.object(DV.SheetView, "QUICK", 0):
+            w = self._abrir(ruta)
+        self.assertEqual(w.preview.grid.model().rowCount(), 3000)
+
+    def test_un_archivo_danado_lo_dice(self):
+        ruta = os.path.join(self.d, "roto.xlsx")
+        with open(ruta, "wb") as f:
+            f.write(b"esto no es un libro")
+        from jayth.codeview import FileTab
+        w = FileTab(ruta)
+        self.addCleanup(w.deleteLater)
+        self.assertIn("No pude", w.preview.info.text())
+
+    def test_csv_entero_y_copiar_la_seleccion(self):
+        ruta = os.path.join(self.d, "a.csv")
+        with open(ruta, "w", encoding="utf-8") as f:
+            f.write("nombre;total\n" + "".join("n%d;%d\n" % (i, i) for i in range(6000)))
+        core.SET.update({"preview_modes": {".csv": "preview"}})
+        from jayth.codeview import FileTab
+        w = FileTab(ruta)
+        self.addCleanup(w.deleteLater)
+        g = w.preview
+        self.assertEqual((g.model().rowCount(), g.model().headerData(1, Qt.Horizontal)), (6000, "total"))
+        g.selectRow(2)
+        from PySide6.QtGui import QKeyEvent
+        with mock.patch("jayth.docview.QGuiApplication") as app:
+            g.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_C, Qt.ControlModifier))
+            app.clipboard().setText.assert_called_once_with("n2\t2")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

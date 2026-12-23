@@ -282,6 +282,8 @@ class FileTab(QWidget):
             self.preview = DV.web_preview() if ext == ".pdf" else None
             if self.preview is not None:                 # si el visor de PDF no puede con él, se muestra su texto
                 self.preview.loadFinished.connect(lambda ok_: ok_ or self._pdf_as_text())
+            elif ext in (".xlsx", ".xlsm"):
+                self.preview = DV.SheetView()
             else:
                 self.preview = DV.Reader(os.path.dirname(path))
                 self.preview.open_file.connect(self.open_file.emit)
@@ -468,7 +470,9 @@ class FileTab(QWidget):
             elif self.kind == "media":
                 p.reload()
             elif self.kind == "doc":
-                if isinstance(p, DV.Reader):
+                if isinstance(p, DV.SheetView):
+                    p.load(self.path)
+                elif isinstance(p, DV.Reader):
                     p.show_html(DV.document_html(self.path))
                 elif p.url().isEmpty() or p.url().toLocalFile() != self.path:
                     p.load(QUrl.fromLocalFile(self.path))
@@ -492,6 +496,8 @@ class FileTab(QWidget):
             msg = tr("No pude mostrar la vista previa: %s") % e
             if isinstance(p, DV.Reader):
                 p.show_html("<p><i>%s</i></p>" % DV.esc(msg))
+            elif isinstance(p, DV.SheetView):
+                p._loaded(e)
             elif hasattr(p, "info"):
                 p.info.setText(msg)
 
