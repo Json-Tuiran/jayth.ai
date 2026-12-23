@@ -575,7 +575,7 @@ class TextosCiertos(unittest.TestCase):
             self.assertFalse(q.called, "el equipo se detecta aparte (tarda segundos): la ventana no espera")
             vueltas(hasta=lambda: q.called)
             self.assertEqual(mira.call_count, 1)
-        self.assertIn("3.2 GB", q.call_args[0][2].replace(",", "."))
+        self.assertIn("3.0 GB", q.call_args[0][2].replace(",", "."))          # 3090 + 130 MB de verdad, en unidades del sistema
 
     def test_los_dialogos_se_borran_al_cerrarlos(self):
         from PySide6.QtWidgets import QDialog
@@ -593,6 +593,7 @@ class TextosCiertos(unittest.TestCase):
     def test_las_grabaciones_de_voz_no_se_quedan(self):
         from jayth import voces_ui as VU, voces as VS
         import glob
+        previas = set(glob.glob(os.path.join(tempfile.gettempdir(), "jayth_voz_*", "voz.wav")))   # de otros procesos
         d = VU.CreateVoiceDialog(None, "es")
         self.addCleanup(d.deleteLater)
         d.rec = mock.Mock()
@@ -610,7 +611,7 @@ class TextosCiertos(unittest.TestCase):
             d.reject()
         self.assertFalse(os.path.exists(antes))
         self.assertFalse(os.path.exists(os.path.join(VS.VOICE_DIR, "_grabacion.wav")))
-        self.assertEqual(glob.glob(os.path.join(tempfile.gettempdir(), "jayth_voz_*", "voz.wav")), [])
+        self.assertEqual(set(glob.glob(os.path.join(tempfile.gettempdir(), "jayth_voz_*", "voz.wav"))) - previas, set())
 
 
 class Asistente(unittest.TestCase):

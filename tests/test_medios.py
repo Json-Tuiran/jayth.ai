@@ -716,7 +716,7 @@ class Dictado(Base):
         open(os.path.join(d, "cublas64_12.dll" if osys.WIN else "libcublas.so.12"), "w").close()
         self.put(hardware, "_nvidia_smi", lambda: "nvidia-smi")
         self.put(hardware, "_run", lambda cmd, timeout=10: "300\n%d\n" % free)
-        self.settings(backend="cuda", llama_exe="")
+        self.settings(backend="cuda", llama_exe="", llm_mode="local")
         return d
 
     def test_el_dictado_usa_todos_los_nucleos(self):

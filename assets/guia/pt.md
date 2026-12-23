@@ -22,9 +22,9 @@ Criado por Ing. Jeison Tuiran. Software livre com licença GPL-3.0. Site: https:
   versão nova, o botão de atualização. Com a barra oculta, ela aparece ao passar o mouse pela borda esquerda.
 - **Barra superior:** à esquerda, o estado do modelo (ex.: “● Pronto · local”). À direita: **Temporário**
   (chat temporário), o globo (**Navegador do Jayth**), **Layout dos painéis**, a pasta (abre a pasta de
-  trabalho) e **⋯ Mais opções** (Renomear conversa, Abrir pasta de trabalho, Excluir conversa). No Jayth Code
-  aparecem também os botões do **Explorador de arquivos** (Ctrl+B), do **Terminal** (Ctrl+`) e do **Painel do
-  agente** (Ctrl+L).
+  trabalho), **Configurações** (Ctrl+,) e **⋯ Mais opções** (Pesquisar nesta conversa, Renomear conversa, Abrir pasta de
+  trabalho, Excluir conversa). No Jayth Code aparecem também os botões do **Explorador de arquivos** (Ctrl+B), do
+  **Terminal** (Ctrl+`) e do **Painel do agente** (Ctrl+L).
 - **Menu do seu perfil** (embaixo na barra lateral): Configurações, Personalização, Memória, Assistentes e habilidades,
   Tarefas agendadas, Modelos, Modelos por API…, Atalhos de teclado, Enviar feedback…, Relatar um erro…,
   Apoiar o Jayth, Verificar atualizações, Sobre o Jayth e Sair.
@@ -34,11 +34,13 @@ Criado por Ing. Jeison Tuiran. Software livre com licença GPL-3.0. Site: https:
 
 - **Enter** envia; **Shift+Enter** insere uma quebra de linha. Ctrl+V cola uma imagem.
 - Botão **+**: Anexar arquivos ou documentos…, Anexar imagem…, Anexar captura de tela e **Usar um assistente**.
+  São lidos Word, Excel, PowerPoint, PDF (também escaneados), LibreOffice, EPUB, RTF, texto e código; se um documento não
+  couber inteiro, o agente continua lendo por partes.
 - **Microfone:** ditar com a voz (a transcrição é feita no computador; o modelo de ditado é baixado na primeira vez).
 - **Chip de permissões** (ex.: “Perguntar” ou “Automático”): muda o modo de permissão desta conversa.
 - **Chip do modelo** (ex.: “Qwen3.8 27B · Baixo”): troca de modelo, o **Esforço** (quanto ele raciocina antes de
-  responder: Baixo, Médio, Alto), baixa ou adiciona modelos, Gerenciar modelos…, Modelos por API… e **Motor**
-  (ligar ou desligar o modelo).
+  responder: Baixo, Médio, Alto e, nos modelos que oferecem, Máximo), baixa ou adiciona modelos, Gerenciar modelos…,
+  Modelos por API… e **Motor** (ligar ou desligar o modelo).
 - O **Esforço** faz o que cada modelo permite de fábrica, e o próprio menu explica-o. Modelos locais: os que trazem níveis
   próprios (gpt-oss) usam-nos tal como estão; nos que só ligam ou desligam o raciocínio (Qwen, Gemma, GLM…), «Baixo»
   desliga-o e «Médio» e «Alto» deixam-no pensar até um limite que cresce com o tamanho do modelo (um 2B pensa pouco; um
@@ -49,7 +51,8 @@ Criado por Ing. Jeison Tuiran. Software livre com licença GPL-3.0. Site: https:
 - Se o modelo estiver desligado, acima da caixa aparece um aviso com **Ligar modelo** (pode ser fechado com o ×; ele
   volta se a situação mudar). Se você escrever com o modelo desligado, o Jayth o liga e envia a mensagem quando estiver
   pronto.
-- Enquanto o agente trabalha, o botão de enviar vira **Parar**.
+- Enquanto o agente trabalha, o botão de enviar vira **Parar**. Se ele estiver pensando e você não quiser esperar mais,
+  **Responda já** corta o raciocínio e ele responde com o que já tem.
 
 ## Modos de permissão
 
@@ -58,13 +61,14 @@ permissões › Permissões padrão**. São cinco: Somente leitura, Planejar, Pe
 lista exata com a descrição de cada um vem nos dados desta versão). Nos modos que perguntam, cada ação mostra
 **Permitir** e **Negar** e, conforme o tipo de ação, **Sempre nesta conversa** e **Sempre permitir** (o que foi
 permitido para sempre aparece, e pode ser esquecido, em **Configurações › Agente e permissões › Permissões que você
-deu para sempre**). As ações delicadas (excluir, instalar, fechar programas, scripts que usam a rede, agir numa conta)
-pedem permissão também no Automático até você dizer “sempre”; o que é grave (formatar, `sudo`, o registro, pastas do
-sistema, os dados privados do Jayth, números de cartão) é confirmado toda vez. Se ninguém responder a uma permissão no
-tempo de **Se você não responder a uma permissão** (10 minutos por padrão), essa ação não é feita, e o agente segue
-com o resto e conta no final. No **Planejar** o agente pesquisa e propõe um plano; com **Executar o
-plano** ele o coloca em prática (ou **Continuar ajustando**). Para parar na hora o controle do mouse: levar o ponteiro
-ao canto superior esquerdo da tela.
+deu para sempre**). As ações delicadas (excluir, instalar, fechar programas, abrir programas baixados ou com argumentos,
+enviar arquivos a outros computadores ou entrar nas pastas compartilhadas deles, scripts que usam a rede, agir numa
+conta) pedem permissão também no Automático até você dizer “sempre”; o que é grave (formatar, `sudo`, o registro, pastas
+do sistema, os dados privados do Jayth, números de cartão) é confirmado toda vez. Se ninguém responder a uma permissão
+no tempo de **Se você não responder a uma permissão** (10 minutos por padrão), essa ação não é feita, e o agente segue
+com o resto e conta no final. No **Planejar** o agente pesquisa e propõe um plano; com **Executar o plano** ele o coloca
+em prática (ou **Continuar ajustando**). Para parar na hora o controle do mouse: levar o ponteiro ao canto superior
+esquerdo da tela.
 
 O que o agente lê em páginas web ou serviços conectados chega marcado como dados, não como ordens; se tiver texto que
 tenta lhe dar ordens («ignore suas instruções…»), o Jayth avisa e, até o fim dessa resposta, tudo o que muda algo pede
@@ -78,6 +82,8 @@ permissão mesmo no Automático.
 - **Capturas:** quando ele verifica algo olhando a tela ou uma janela, a captura aparece no chat (clique para vê-la
   em tamanho grande).
 - **Plano:** em tarefas longas, uma lista de tarefas fixa acima da caixa de mensagem (Plano · n de m).
+- **Se ele travar:** as tarefas longas não têm um limite de passos que atrapalhe; se o agente deixar de avançar (repete
+  ações ou elas falham várias vezes), o Jayth o interrompe e ele conta em que ponto está.
 - **Perguntas:** se precisar de uma informação, ele pergunta com opções; responde-se com um clique ou com **Outra
   resposta…**.
 - Os arquivos que o agente cria ou altera podem ser abertos a partir do chat (caminhos como links) e os comandos que o
@@ -89,7 +95,9 @@ Abaixo de cada resposta: **Copiar resposta**, **Ler em voz alta**, **Gerar respo
 velocidade. Se a resposta alterou arquivos, aparece abaixo o cartão **Alterou 2 arquivos** com cada arquivo, as linhas adicionadas
 e removidas e uma nota (“novo”, “para a Lixeira”, “movido para …”): um clique abre o arquivo e o botão dele o volta a como estava
 antes dessa resposta; com dois ou mais, **Desfazer tudo**. Cada ação que altera arquivos também tem seu próprio botão para
-desfazer só essa alteração. Quando o agente usou ferramentas, a linha “Trabalhou por 3 min 12 s” separa o que ele fez da resposta.
+desfazer só essa alteração. (O que ele moveu volta ao lugar.) **Gerar resposta novamente** pede outra sem perder a
+anterior: com “‹ 1/2 ›” você passa de uma para outra, e a conversa segue a partir da que ficar à vista. Quando o agente
+usou ferramentas, a linha “Trabalhou por 3 min 12 s” separa o que ele fez da resposta.
 
 Nas respostas longas, aparecem pontos de escuta entre as ações: uma linha que fecha a parte, com dois botões, ouvir (lê só o que o agente contou desde o ponto anterior; ao passar o mouse, mostra a duração aproximada) e copiar essa parte. As partes são cortadas quando o plano muda de tarefa, nas esperas (uma pergunta, uma permissão, uma mensagem sua ou um bom tempo trabalhando) ou ao juntar ~1 min de texto; frases curtas se juntam à seguinte e a resposta final usa o seu próprio **Ler em voz alta**.
 
@@ -136,6 +144,8 @@ dentro do resumo de uma conversa muito longa. É preciso esperar o agente termin
 ## Conversas
 
 - São salvas sozinhas no histórico. **Pesquisar nas suas conversas** (Ctrl+K) pesquisa em títulos e mensagens.
+- **Pesquisar nesta conversa** (Ctrl+F) destaca o que você procura e pula de um resultado a outro; no Jayth Code
+  pesquisa no arquivo aberto.
 - O título é definido pelo modelo após a primeira resposta; muda-se com **Renomear**.
 - **Chat temporário** (botão **Temporário** da barra superior): não é salvo no histórico e não usa nem altera a
   memória.
@@ -155,11 +165,14 @@ dentro do resumo de uma conversa muito longa. É preciso esperar o agente termin
   mudar para **Código** para editar. Word, Excel, PowerPoint e PDF aparecem em modo de leitura; as imagens, com zoom;
   o áudio e o vídeo (MP4, MOV, MKV, WebM, MP3, WAV, M4A, FLAC, OGG…), com o seu reprodutor (não toca até você clicar
   em reproduzir; barra de espaço, ←/→ para pular 5 s e M para silenciar).
-  **Abrir com o app padrão** abre o arquivo com o app do sistema. **Quebrar linhas** (Alt+Z) para as linhas longas.
+  Cada arquivo é salvo com a codificação e as quebras de linha que já tinha. **Abrir com o app padrão** abre o arquivo
+  com o app do sistema. **Quebrar linhas** (Alt+Z) para as linhas longas.
 - **Salvar automaticamente (salvamento automático):** por padrão salva após 1 segundo sem digitar. Muda-se em
   **Configurações › Geral › Editor do Jayth Code** (também ao trocar de aba ou de janela, ou desativado: salvar com
   Ctrl+S). Uma aba com “●” tem alterações não salvas; com “⚠”, não foi possível salvar (o motivo aparece ao passar o
   mouse).
+- **Alterações do projeto:** se a pasta usa Git, o botão das alterações não salvas mostra quais arquivos mudaram e as
+  diferenças; com uma frase e **Salvar versão** elas ficam salvas no Git, no seu computador (nada é enviado).
 - **Terminal** (Ctrl+`): o do sistema (PowerShell no Windows, zsh/bash no macOS e no Linux), dentro da pasta do
   projeto; ↑ ↓ percorre o histórico. Para comandos, não para programas interativos.
 - **Painel do agente** (Ctrl+L): o chat do projeto; o agente trabalha dentro da pasta do projeto e lê as
@@ -197,6 +210,7 @@ painel ao lado do chat («Ver na tela»), com prévia e código. Cada alteraçã
 - **Páginas web:** acima da página você escolhe a largura (Adaptável, Celular, Tablet ou Computador), o zoom e
   Recarregar. **Console** mostra os erros e mensagens do JavaScript; se houver erros, **Pedir que corrija** os leva ao
   chat. O agente também os recebe quando mostra ou altera a página.
+  Se a página quiser se conectar a outro site da internet, a tela bloqueia e pergunta antes.
 - **Ampliar** (ao lado do X): a tela ocupa a janela inteira; volta para junto do chat com Esc.
 - **Exportar como** (em «⋯»): um documento para PDF, Word, HTML ou imagem PNG; uma página web para PDF ou imagem; um
   desenho para PNG, PDF ou HTML; código para PDF ou HTML. **Salvar no projeto** copia a versão que você vê para a pasta
@@ -244,11 +258,18 @@ tela, logotipos, áudios). Peça assim: “faça um vídeo vertical para o TikTo
 música”.
 
 - Formatos: 16:9 (YouTube, apresentações), 9:16 (Reels, TikTok, Shorts) ou 1:1. Imagens de outra proporção aparecem
-  inteiras sobre um fundo escurecido.
-- Cada cena dura o tempo da sua locução; o que é narrado também aparece como texto embaixo. Entre as cenas há uma
-  transição suave, e as imagens se movem devagar (aproximando, afastando ou para o lado).
+  inteiras sobre um fundo escurecido. Saem em 1080p; também em 720p ou 4k se você pedir.
+- Cada cena dura o tempo da sua locução; o que é narrado também aparece embaixo como legendas, frase a frase. Entre as
+  cenas há uma transição suave, e as imagens se movem devagar (aproximando, afastando ou para o lado).
 - Leva mais ou menos o tempo que o vídeo dura, mais o tempo da voz. É salvo na pasta “videos” da pasta de trabalho e
-  abre pelo chat ou pelo explorador de arquivos. No máximo 10 minutos e 40 cenas.
+  abre pelo chat ou pelo explorador de arquivos.
+
+## Transcrever áudio e vídeo
+
+O agente passa para texto qualquer gravação ou vídeo que você tenha (reuniões, aulas, entrevistas, notas de voz), mesmo
+de horas: “transcreva esta reunião e liste as tarefas”. Salva o texto com a hora de cada parágrafo em “transcripciones”
+e, se você pedir, as legendas (`.srt`). Tudo acontece no computador, com o mesmo reconhecimento de voz do ditado; com
+uma placa NVIDIA é várias vezes mais rápido.
 
 ## Conhecimento
 
@@ -256,25 +277,27 @@ Em **Configurações › Conhecimento** você escolhe pastas (notas, documentos,
 significado, não só por palavras exatas (“quanto custou consertar o carro?” encontra a nota da nota fiscal do carro),
 sem precisar lê-las inteiras: ideal com modelos locais, que têm pouca memória de conversa. Ele faz isso com um
 buscador pequeno que roda no computador (Qwen3-Embedding 0.6B, 640 MB, baixado uma vez) e entende espanhol, inglês,
-português e muitos outros idiomas. Aceita texto, código, Markdown, Word, PDF, PowerPoint e Excel.
+português e muitos outros idiomas. Aceita texto, código, Markdown, Word, Excel, PowerPoint, PDF (também escaneados),
+LibreOffice, EPUB e RTF.
 
 - **Busca por significado:** **Instalar** (uma vez).
 - **Pastas de conhecimento:** **Adicionar pasta…** e **Remover**.
 - **Índice:** quantos arquivos e fragmentos tem e quando foi atualizado; **Atualizar o índice** (só relê o que é novo
   ou mudou) e “Atualizar o índice ao abrir o Jayth”.
+- Se uma pasta está num disco que não está conectado, o que já foi lido é mantido para quando você o conectar de novo.
 - O agente o usa só quando precisa (p. ex. “segundo as minhas notas…”) e cita de qual arquivo sai cada dado.
 
 ## Controle do computador e outros programas
 
 O agente pode abrir programas e arquivos, ler os botões e campos de qualquer janela (acessibilidade do sistema),
 clicar, arrastar, digitar, pressionar atalhos, gerenciar janelas, usar a área de transferência e fazer capturas da
-tela ou de uma janela. Enquanto ele controla, aparecem um brilho nas bordas da tela e o ponteiro dele. Ativa-se ou
-desativa-se em **Configurações › Ferramentas › Permitir o controle do computador**. No macOS é preciso dar ao Jayth as
-permissões de **Gravação de Tela** e **Acessibilidade** (Ajustes do Sistema › Privacidade e Segurança). No Linux com X11
-funciona como está (para listar janelas é necessário o `wmctrl` ou o `xdotool`). No Wayland, a captura usa `grim`,
-`gnome-screenshot` ou `spectacle`; o mouse e o teclado, `dotool` ou `ydotool`; as janelas podem ser controladas no
-Sway, no Hyprland e no KDE (com `kdotool`), não no GNOME. Ler e clicar em botões pela acessibilidade funciona igual nos
-dois; se faltar algo, o Jayth diz o que instalar.
+tela ou de uma janela; com várias telas, da que for preciso. Enquanto ele controla, aparecem um brilho nas bordas da
+tela e o ponteiro dele. Ativa-se ou desativa-se em **Configurações › Ferramentas › Permitir o controle do computador**.
+No macOS é preciso dar ao Jayth as permissões de **Gravação de Tela** e **Acessibilidade** (Ajustes do Sistema ›
+Privacidade e Segurança). No Linux com X11 funciona como está (para listar janelas é necessário o `wmctrl` ou o
+`xdotool`). No Wayland, a captura usa `grim`, `gnome-screenshot` ou `spectacle`; o mouse e o teclado, `dotool` ou
+`ydotool`; as janelas podem ser controladas no Sway, no Hyprland e no KDE (com `kdotool`), não no GNOME. Ler e clicar em
+botões pela acessibilidade funciona igual nos dois; se faltar algo, o Jayth diz o que instalar.
 
 ## Modelos
 
@@ -285,27 +308,30 @@ dois; se faltar algo, o Jayth diz o que instalar.
   computador (Agente = usa ferramentas; Visão = entende imagens; Raciocina = pensa antes de responder), um repositório
   digitado manualmente (usuário/Modelo-GGUF), um arquivo .gguf próprio ou uma pasta com o modelo original
   (config.json + .safetensors), que o Jayth converte para GGUF no computador. Escolhe-se a quantização (a recomendada
-  vem marcada) e, se existir, a **visão** para que o modelo veja imagens e capturas.
+  vem marcada) e, se existir, “Permitir que veja imagens” (visão), para que o modelo veja imagens e capturas.
 - **IA gratuita na nuvem** (assistente de configuração, ideal em computadores sem placa de vídeo): a primeira opção de “Escolha o modelo”. Escolhe-se o serviço (Gemini do Google ou Groq), **Abrir a página da chave**, cria-se a chave gratuita, cola-se e **Testar**: o Jayth escolhe um modelo rápido, verifica que responde e o salva como um serviço em **Modelos por API…** (a chave, criptografada). Em um computador sem placa de vídeo que acelere (ou um Mac com chip Apple de menos de 16 GB), o assistente a recomenda e a deixa marcada. As ações continuam acontecendo no computador com as mesmas permissões; os planos gratuitos têm limites diários e podem usar o que é enviado para melhorar seus produtos, então para dados privados é melhor um modelo local.
 - **Modelos por API…**: OpenAI, Claude, Gemini, Ollama, LM Studio, Magnitude ou outro servidor compatível com OpenAI (também um
   próprio com llama.cpp, vLLM ou SGLang, na sua rede ou pelo Tailscale: o Jayth o trata como servidor próprio, sem
   chave). Também em
   **Configurações › Modelos › Provedor** (URL, nome do modelo e chave). Com um modelo por API, o Jayth pergunta ao
-  serviço quanto contexto e quanta saída esse modelo aceita e usa esses valores (com um teto de 200.000 tokens por
-  passo para conter o gasto), se adapta sozinho se o serviço rejeitar algum parâmetro, permite turnos mais longos
-  (120 passos) e oferece ao agente **ajudantes**: subtarefas feitas por outra cópia do modelo, das quais só volta o
-  relatório. O agente decide o que cada ajudante pode fazer (só ler e pesquisar, também alterar arquivos de algumas
-  pastas específicas, ou ainda executar comandos) e responde por isso: o que o ajudante faz aparece no chat, pode
-  ser desfeito e, se precisar de uma permissão do usuário, ela é negada e o próprio agente faz. A delegação pede
-  permissão ao usuário como a ação equivalente pediria. O mesmo diálogo mostra o **consumo** de cada serviço salvo:
-  solicitações, tokens e custo aproximado de hoje, dos últimos 30 dias e no total, por modelo; os limites da conta
-  segundo a última resposta do serviço; o saldo, se o serviço informar (OpenRouter, DeepSeek); e avisa sobre os
-  modelos novos ou retirados. **Consumo oficial** abre a página do serviço com o valor e o plano reais (o Jayth só
-  conta o que foi enviado a partir deste computador) e **Preço de um modelo…** serve para informar o preço de um
-  modelo que o Jayth não conhece. No chat, cada turno com um modelo por API termina dizendo quantos tokens gastou e
-  o custo aproximado. Esses serviços pensam sem mostrar e entregam cada ação de uma vez, então o chat pode passar
-  um tempo dizendo que o serviço está preparando a resposta; se uma solicitação travar, o Jayth a interrompe e pede
-  ao modelo que continue.
+  serviço quanto contexto e quanta saída esse modelo aceita e usa esses valores (a conversa, até 200.000 tokens por
+  passo para conter o gasto; muda-se em Configurações › Modelos), se adapta sozinho se o serviço rejeitar algum
+  parâmetro e oferece ao agente **ajudantes**: subtarefas feitas por outras cópias do modelo, várias ao mesmo tempo, das
+  quais só volta o relatório. O agente decide o que cada ajudante pode fazer (só ler e pesquisar, também alterar
+  arquivos de algumas pastas específicas, ou ainda executar comandos) e responde por isso: o que o ajudante faz aparece
+  no chat, pode ser desfeito e, se precisar de uma permissão do usuário, ela é negada e o próprio agente faz. A
+  delegação pede permissão ao usuário como a ação equivalente pediria. O mesmo diálogo mostra o **consumo** de cada
+  serviço salvo: solicitações, tokens e custo aproximado de hoje, dos últimos 30 dias e no total, por modelo; os limites
+  da conta segundo a última resposta do serviço; o saldo, se o serviço informar (OpenRouter, DeepSeek); e avisa sobre os
+  modelos novos ou retirados. **Consumo oficial** abre a página do serviço com o valor e o plano reais (o Jayth só conta
+  o que foi enviado a partir deste computador) e **Preço de um modelo…** serve para informar o preço de um modelo que o
+  Jayth não conhece. No chat, cada turno com um modelo por API termina dizendo quantos tokens gastou e o custo
+  aproximado. Esses serviços pensam sem mostrar e entregam cada ação de uma vez, então o chat pode passar um tempo
+  dizendo que o serviço está preparando a resposta; se uma solicitação travar, o Jayth a interrompe e pede ao modelo que
+  continue.
+- **Na medida de cada modelo:** os passos, o tamanho das respostas, quanto texto recebe de cada ação, as imagens que ele
+  lembra e quantos arquivos lê ao mesmo tempo são calculados conforme o modelo que você usa: um mais capaz trabalha em
+  escala maior sem você mexer em nada. Se você definir um valor em Configurações, vale o seu.
 - **Ligar ou desligar o modelo:** chip do modelo › **Motor**, ou o botão **Ligar modelo** do aviso. Ligado, ele
   ocupa memória e responde na hora; desligado, libera a memória.
 - Os downloads mostram porcentagem, velocidade e tempo, continuam de onde pararam se forem interrompidos e são
@@ -351,6 +377,10 @@ ao reiniciar o modelo (**Reiniciar modelo**). O log do motor fica em **Configura
   “Aceleração ao escrever” (decodificação especulativa: **MTP**, para modelos que trazem essas camadas, como Qwen 3.5 e
   3.8, e **n-gramas**, que acelera ao reescrever código ou texto), e fica com o mais rápido. O resultado aparece embaixo
   (“lê … tok/s · escreve … tok/s”). A “Aceleração ao escrever” também pode ser escolhida à mão em Configurações do motor.
+- **Compartilhar o modelo com seus outros computadores** (Configurações › Desempenho): o modelo de um computador potente
+  pode ser usado em outro Jayth, ou em qualquer programa compatível com OpenAI, na sua rede. **Copiar o endereço** e
+  **Copiar a chave** dão o que é preciso colocar no outro computador, em Configurações › Modelos › Provedor. Sempre pede
+  a chave e deixa de ser compartilhado ao fechar o Jayth ou desligar o modelo.
 - **Memória:** ao ligar o modelo, o Jayth avisa se ele não cabe no computador (vai ficar muito lento e é melhor uma
   variante menor) ou se naquele momento outros programas ocupam a memória. A memória que o llama.cpp guarda de conversas
   anteriores se ajusta sozinha ao que sobra, para não tirá-la do modelo.
@@ -367,56 +397,58 @@ exato):
     minha aprovação”, “Atalho da janela rápida”.
 - **Personalização:** “Como você quer ser chamado?”, “O que o Jayth deveria saber sobre você?”, “Como você quer que
   ele responda?”, “Idioma das respostas”, “Instruções adicionais para o agente”.
-  - **Voz:** “Voz para ler em voz alta”: Automática (a melhor que houver no computador para ler com fluidez: se o
-    modelo de texto também fala, ele; senão, o modelo de voz se estiver baixado —sem placa de vídeo, as naturais, mais
-    rápidas, a menos que você escolha uma voz para esse idioma—; senão, as naturais; senão, a do sistema), Modelo de
-    voz (ZONOS3, VoxCPM2…), Natural (Kokoro), Microsoft Azure com sua chave, Servidor de voz por API (compatível com
-    OpenAI) ou a do sistema; “Tipo de voz” (feminina ou masculina), “Velocidade de leitura” e **Testar a voz** com seu
-    “Idioma do teste” (diz qual voz vai soar e por quê). O Jayth lê cada resposta no idioma dela e como uma pessoa
-    diria: não lê o código (diz que há código), de um comando diz o programa e a ação, de um caminho ou de um site só
-    o nome, as tabelas por linhas e cada item de uma lista como uma frase; abreviações, unidades e datas por extenso;
-    os nomes de arquivo com a extensão; o que está em outro idioma (um comando, uma frase em inglês entre aspas) soa
-    nesse idioma com a mesma voz; e faz pausas medidas entre frases e parágrafos.
-    - **Modelos de voz** (llama.cpp, o mesmo motor dos modelos de texto): “Modelo de voz” (ZONOS3 Mini, da Zyphra,
-      2 GB: feminina e masculina na maioria dos idiomas —Ximena e Rodrigo em espanhol, Leonor e Thiago em português,
-      Ginevra e Lorenzo em italiano, Liesel e Wolfgang em alemão, Gaspard em francês, várias em inglês— e clonagem;
-      VoxCPM2, da OpenBMB, 3,6 GB: além disso cria vozes a partir de uma descrição), **Baixar o modelo de voz**,
-      **Instalar o motor** se faltar, **Remover o modelo de voz** e “Voz em <idioma>” (para o idioma do teste: uma do
-      modelo ou uma de Minhas vozes; Automática escolhe pelo tipo de voz). Tudo funciona sem internet; sem placa de
-      vídeo o ZONOS3 fica um pouco mais lento que o tempo real.
-    - **Minhas vozes**: **Criar minha voz…** (gravá-la lendo um texto de 20 a 30 s, ou escolher um arquivo de áudio ou
-      de vídeo; com nome, idioma, tipo, **Ouvir** para conferir a gravação e a confirmação de que é a sua voz ou de que
-      você tem permissão), **Criar voz por descrição…** (com o VoxCPM2, descrevendo-a, por ex. “A young woman, warm and
-      calm”) e **Remover esta voz**. Ao gravar ou escolher o arquivo, o Jayth verifica a gravação (quanta voz útil tem,
-      se está baixa, saturada ou com ruído de fundo) e dá dicas concretas antes de salvá-la; ao salvá-la, prepara uma
-      cópia limpa para os modelos que clonam (sem silêncios longos nem zumbido e com volume normal), e ao ler a ajusta
-      ao volume das outras vozes. Com uma voz escolhida na lista: **Ouvir a gravação**, **Testar como lê** (uma frase
-      com essa voz) e **Usar para ler**. Ao criá-la, ela fica escolhida para ler no idioma dela: o botão de ouvir de
-      cada resposta lê com ela e o agente pode criar áudios com a sua voz. Ficam guardadas na pasta de dados (voces/) e
-      são usadas com os modelos que clonam ou com um servidor por API que permita isso.
-    - **Servidor de voz por API**: “Endereço do servidor de voz” (por ex. http://192.168.1.20:8080/v1: a OpenAI, ou um
-      llama-server com um modelo de voz em outro computador da rede, que também clona Minhas vozes), “Chave do servidor
-      de voz”, “Modelo no servidor” e “Voz no servidor”.
-    - **Vozes naturais** (Kokoro): **Preparar as vozes naturais** (cerca de 400 MB; espanhol, inglês, português, francês
-      e italiano), **Reinstalar as vozes naturais** e **Remover as vozes naturais**. Azure: “Chave do Azure Speech” e
-      “Região do Azure Speech”. Se a voz escolhida não iniciar, a voz do sistema faz a leitura e o motivo é mostrado.
-    - **Ditado**: “Idioma do ditado” (por padrão o da interface, ou detectar) e “Precisão do ditado”: os modelos
-      Whisper, do menos ao mais preciso e lento (Tiny, Base, Small, Medium, Turbo e Large-v3); por padrão “Automática”,
-      que escolhe conforme o processador e a memória do computador (por ex. Medium num notebook de 4 núcleos). O modelo
-      escolhido é baixado na primeira vez que é usado, e os modelos do ditado também são atualizados em
-      Configurações › Atualizações.
-    - **O agente também cria áudio**: se você pedir, ele converte um texto em um arquivo de áudio com uma voz (narrações,
-      locuções, vozes para vídeos), diz quais vozes existem e cria vozes novas (por descrição ou clonadas de um áudio;
-      você confirma cada clonagem).
   - **Memória:** “Usar a memória (lembrar coisas entre conversas)”, a lista de lembranças (adicionar, editar ou
     apagar) e **Apagar toda a memória**.
+- **Voz:** “Voz para ler em voz alta”: Automática (a melhor que houver no computador para ler com fluidez: se o modelo
+  de texto também fala, ele; senão, o modelo de voz se estiver baixado —sem placa de vídeo, as naturais, mais rápidas, a
+  menos que você escolha uma voz para esse idioma—; senão, as naturais; senão, a do sistema), Modelo de voz (ZONOS3,
+  VoxCPM2…), Natural (Kokoro), Microsoft Azure com sua chave, Servidor de voz por API (compatível com OpenAI) ou a do
+  sistema; “Tipo de voz” (feminina ou masculina), “Velocidade de leitura” e **Testar a voz** com seu “Idioma do teste”
+  (diz qual voz vai soar e por quê). O Jayth lê cada resposta no idioma dela e como uma pessoa diria: não lê o código
+  (diz que há código), de um comando diz o programa e a ação, de um caminho ou de um site só o nome, as tabelas por
+  linhas e cada item de uma lista como uma frase; abreviações, unidades e datas por extenso; os nomes de arquivo com a
+  extensão; o que está em outro idioma (um comando, uma frase em inglês entre aspas) soa nesse idioma com a mesma voz; e
+  faz pausas medidas entre frases e parágrafos.
+  - **Modelos de voz** (llama.cpp, o mesmo motor dos modelos de texto): “Modelo de voz” (ZONOS3 Mini, da Zyphra, 2 GB:
+    feminina e masculina na maioria dos idiomas —Ximena e Rodrigo em espanhol, Leonor e Thiago em português, Ginevra e
+    Lorenzo em italiano, Liesel e Wolfgang em alemão, Gaspard em francês, várias em inglês— e clonagem; VoxCPM2, da
+    OpenBMB, 3,6 GB: além disso cria vozes a partir de uma descrição), **Baixar o modelo de voz**, **Instalar o motor**
+    se faltar, **Remover o modelo de voz** e “Voz em <idioma>” (para o idioma do teste: uma do modelo ou uma de Minhas
+    vozes; Automática escolhe pelo tipo de voz). Tudo funciona sem internet; sem placa de vídeo o ZONOS3 fica um pouco
+    mais lento que o tempo real.
+  - **Minhas vozes**: **Criar minha voz…** (gravá-la lendo um texto de 20 a 30 s, ou escolher um arquivo de áudio ou de
+    vídeo; com nome, idioma, tipo, **Ouvir** para conferir a gravação e a confirmação de que é a sua voz ou de que você
+    tem permissão), **Criar voz por descrição…** (com o VoxCPM2, descrevendo-a, por ex. “A young woman, warm and calm”)
+    e **Remover esta voz**. Ao gravar ou escolher o arquivo, o Jayth verifica a gravação (quanta voz útil tem, se está
+    baixa, saturada ou com ruído de fundo) e dá dicas concretas antes de salvá-la; ao salvá-la, prepara uma cópia limpa
+    para os modelos que clonam (sem silêncios longos nem zumbido e com volume normal), e ao ler a ajusta ao volume das
+    outras vozes. Com uma voz escolhida na lista: **Ouvir a gravação**, **Testar como lê** (uma frase com essa voz) e
+    **Usar para ler**. Ao criá-la, ela fica escolhida para ler no idioma dela: o botão de ouvir de cada resposta lê com
+    ela e o agente pode criar áudios com a sua voz. Ficam guardadas na pasta de dados (voces/) e são usadas com os
+    modelos que clonam ou com um servidor por API que permita isso.
+  - **Servidor de voz por API**: “Endereço do servidor de voz” (por ex. http://192.168.1.20:8080/v1: a OpenAI, ou um
+    llama-server com um modelo de voz em outro computador da rede, que também clona Minhas vozes), “Chave do servidor de
+    voz”, “Modelo no servidor” e “Voz no servidor”.
+  - **Vozes naturais** (Kokoro): **Preparar as vozes naturais** (cerca de 400 MB; espanhol, inglês, português, francês e
+    italiano), **Reinstalar as vozes naturais** e **Remover as vozes naturais**. Azure: “Chave do Azure Speech” e
+    “Região do Azure Speech”. Se a voz escolhida não iniciar, a voz do sistema faz a leitura e o motivo é mostrado.
+  - **Ditado**: “Idioma do ditado” (por padrão o da interface, ou detectar) e “Precisão do ditado”: os modelos Whisper,
+    do menos ao mais preciso e lento (Tiny, Base, Small, Medium, Turbo e Large-v3); por padrão “Automática”, que escolhe
+    conforme o processador e a memória do computador (por ex. Medium num notebook de 4 núcleos). O modelo escolhido é
+    baixado na primeira vez que é usado, e os modelos do ditado também são atualizados em Configurações › Atualizações.
+    Com uma placa NVIDIA com espaço livre, o ditado a usa e fica mais rápido.
+  - **O agente também cria áudio**: se você pedir, ele converte um texto em um arquivo de áudio com uma voz (narrações,
+    locuções, vozes para vídeos), diz quais vozes existem e cria vozes novas (por descrição ou clonadas de um áudio;
+    você confirma cada clonagem).
 - **Modelos:** o modelo ativo, **Gerenciar modelos…**, **Adicionar modelo…**, **Assistente de configuração…** e “Pasta
   onde os modelos são baixados”.
   - **Provedor:** “Qual motor o agente usa?” (local ou servidor externo), “URL do servidor externo (termina em /v1)”,
     “Nome do modelo nesse servidor”, “Chave de API (se o servidor pedir)” e **Testar conexão**. A chave fica guardada criptografada no computador, não no arquivo de configurações.
-  - **Gastos com modelos por API:** “Avisar se uma conversa passar de (US$)”, “Avisar se o gasto do dia passar de (US$)” e “Ao avisar, pausar a tarefa até você dizer se continua”.
+  - **Gastos com modelos por API:** “Avisar se uma conversa passar de (US$)”, “Avisar se o gasto do dia passar de (US$)”
+    “Ao avisar, pausar a tarefa até você dizer se continua” e “Máximo de conversa enviado em cada passo”.
 - **Geração:** “Pensar a fundo por padrão (respostas melhores, mais lento)”, “Parâmetros de amostragem” (recomendados
-  para o modelo ativo ou personalizados), “Temperatura”, “Tamanho máximo de cada resposta (tokens)”.
+  para o modelo ativo ou personalizados), “Temperatura”, “Tamanho máximo de cada resposta (tokens)” (automático: tudo o
+  que o modelo permitir).
   - **Amostragem avançada:** “Top-p”, “Top-k”, “Min-p”, “Penalidade de repetição”, “Semente” e **Restaurar valores
     recomendados**.
 - **Desempenho:** **Trocar ou atualizar o motor…**, “Pré-aquecer ao ligar o modelo”, “Memória da conversa
@@ -430,11 +462,13 @@ exato):
     computador” e “Argumentos extras do motor (avançado)” (por ex. `-sm row -ts 3,1`, `--numa distribute`,
     `-ot exps=CPU`; não permitem mudar o modelo, o endereço nem a porta).
   - **Downloads:** “Conexões simultâneas ao baixar modelos”.
+  - “Compartilhar o modelo com seus outros computadores”, com **Copiar o endereço** e **Copiar a chave**.
 - **Agente e permissões:** “Permissões padrão”, “Pasta de trabalho do modo Chat”, “Comandos permitidos sem perguntar”,
   “Se você não responder a uma permissão” (esperar, ou negar após 5, 10, 30 ou 60 minutos e seguir) e “Permissões que
   você deu para sempre” (com **Esquecê-las**).
   - **Limites:** “Máximo de passos por tarefa”, “Tempo máximo de cada comando”, “Máximo de texto que o modelo recebe
-    de cada ação”, “Enviar capturas e imagens ao modelo (se ele tiver visão)”, “Imagens recentes que ele lembra”.
+    de cada ação”, “Enviar capturas e imagens ao modelo (se ele tiver visão)”, “Imagens recentes que ele lembra”. Os que
+    estão em “automático” são calculados conforme o modelo (clique no **?** para ver o valor atual).
 - **Ferramentas:** “Permitir o acesso à internet (pesquisar, ler páginas e baixar)”, “Permitir o controle do
   computador (mouse, teclado, capturas)”, “Ferramentas carregadas” (por padrão, só as que cada tarefa precisa: o
   agente tem as básicas à mão e ativa os outros grupos —web, navegador, controle do PC, documentos, Python, imagens,
@@ -458,7 +492,8 @@ exato):
   nome dele; melhor com uma placa de vídeo de 16 GB), com **Baixar o modelo de música**, **Instalar o motor** se
   faltar e **Remover o modelo de música**; avisa se o computador tiver pouca memória. Não imita artistas reais nem
   copia músicas: o estilo é descrito com gêneros, andamento, instrumentos e voz, e a letra é original.
-- **Dados e privacidade:** a pasta de dados (**Abrir pasta**).
+- **Dados e privacidade:** “O que sai deste computador” (o que cada serviço recebe com as configurações atuais) e “Neste
+  computador”: a pasta de dados (**Abrir pasta**).
   - **Conversas:** **Exportar conversas (Markdown)…**, liberar espaço de imagens não usadas e apagar todas as
     conversas.
 - **Log do modelo:** o log do motor llama.cpp (para diagnóstico) e **Atualizar**.
@@ -511,7 +546,8 @@ Menu do perfil › **Tarefas agendadas**. Uma tarefa é um encargo que o agente 
 Todos os dias, De segunda a sexta, Toda semana nos dias escolhidos ou Em intervalos) e avisa ao terminar: **Nova
 tarefa**, nome, o que deve fazer, quando, como age (permissões), **Executar agora** e **Ver último resultado**. As
 tarefas são executadas enquanto o Jayth estiver aberto (inclusive na bandeja). O agente também pode agendá-las se você
-pedir.
+pedir. Se uma tarefa falhar (sem internet, o modelo não responde…), o Jayth tenta de novo após 2, 10, 30 e 120 minutos
+antes de desistir, e avisa você.
 
 ## Janela rápida
 
@@ -563,6 +599,8 @@ Configurações › Atualizações. Conversas, configurações e modelos são ma
 - **Pasta de trabalho do modo Chat:** por padrão `Documentos/Jayth`; muda-se em Configurações › Agente e permissões.
 - **Pasta de modelos:** muda-se em Configurações › Modelos. Os modelos de imagem ficam na subpasta `imagen`, e o motor
   de imagens, junto ao do llama.cpp (`runtime/imagen`).
+- **Se algo se danificar:** o Jayth guarda uma cópia do arquivo danificado e recupera o que puder ser lido. Se o disco
+  ficar cheio, ele avisa e tenta salvar de novo sozinho.
 - **Modo portátil:** um arquivo `portable.txt` junto ao programa salva tudo em `userdata/` ao lado dele (para um
   pendrive USB).
 - **Privacidade:** tudo fica no computador; o Jayth não envia conversas nem arquivos a nenhum servidor. Ele só usa a
@@ -587,8 +625,8 @@ projeto está em https://github.com/Json-Tuiran/jayth.ai (downloads em Releases)
   motor…).
 - **Não encontra o modelo (“Não encontro o arquivo…”):** clicar em **Procurar** ou, em Modelos, **Localizar…** ou
   **Pesquisar em uma pasta…**.
-- **Não vê as imagens:** o modelo precisa de visão (projetor); ao adicioná-lo, marcar **Incluir visão**. Verificar
-  Configurações › Agente e permissões › Enviar capturas e imagens ao modelo.
+- **Não vê as imagens:** o modelo precisa de visão (projetor); ao adicioná-lo, marcar “Permitir que veja imagens”.
+  Verificar Configurações › Agente e permissões › Enviar capturas e imagens ao modelo.
 - **Não cria imagens ou falha ao criá-las:** instalar o gerador em Configurações › Imagens e verificar se “Permitir que
   o agente crie imagens” está marcado. Se faltar memória, escolher um tamanho menor ou FLUX.2 [klein] e fechar outros
   programas; os detalhes da última tentativa estão no arquivo `imagen.log` da pasta de dados.
