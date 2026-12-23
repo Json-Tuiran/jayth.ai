@@ -25,17 +25,32 @@ _cache = {}
 PALETTES = {
     # Reality Engine: Fondo #141716 · Panel #171B1A · Hundida #121715 · Texto #EBF2F0 · Secundario #7A8F85 · Acento #3EBE78 (aquí, más sutil)
     "dark": {"bg": "#141716", "side": "#111413", "panel": "#1A1F1D", "panel2": "#222926", "hover": "#1E2622", "line": "#27302C",
-             "tx": "#EBF2F0", "mut": "#97A69E", "faint": "#677870", "acc": "#52B788", "acc_hi": "#6CC99C", "acc_bg": "#1A2D23",
+             "tx": "#EBF2F0", "mut": "#97A69E", "faint": "#7A8C83", "acc": "#52B788", "acc_hi": "#6CC99C", "acc_bg": "#1A2D23",
              "on_acc": "#0B140F", "ok": "#5CC98C", "bad": "#F07A7A", "bad_bg": "#2A1618", "warn": "#E9B54E", "warn_bg": "#2A2313",
-             "info": "#5BB8E8", "code": "#0F1211", "send": "#EBF2F0", "on_send": "#141716", "close": "#C42B35"},
+             "info": "#5BB8E8", "code": "#0F1211", "send": "#EBF2F0", "on_send": "#141716", "close": "#C42B35", "glow": "#6CC99C"},
     "light": {"bg": "#FBFCFB", "side": "#F2F5F3", "panel": "#EFF3F1", "panel2": "#E4EBE7", "hover": "#E9EFEB", "line": "#DAE2DE",
-              "tx": "#16201B", "mut": "#54655C", "faint": "#86958D", "acc": "#2E8F62", "acc_hi": "#3AA572", "acc_bg": "#E1F1E8",
-              "on_acc": "#FFFFFF", "ok": "#1F9A5B", "bad": "#CC4444", "bad_bg": "#FCEDED", "warn": "#AE720E", "warn_bg": "#FBF2E1",
-              "info": "#1D7FB6", "code": "#F4F7F5", "send": "#16201B", "on_send": "#FFFFFF", "close": "#C42B35"},
+              # todo lo que lleva letra, a 4,5:1 o más sobre los tres fondos (con los tonos de antes, el texto pequeño costaba)
+              "tx": "#16201B", "mut": "#4A5A52", "faint": "#62706A", "acc": "#277953", "acc_hi": "#1F6E4A", "acc_bg": "#E1F1E8",
+              "on_acc": "#FFFFFF", "ok": "#197E4A", "bad": "#C43535", "bad_bg": "#FCEDED", "warn": "#94610C", "warn_bg": "#FBF2E1",
+              "info": "#1A72A4", "code": "#F4F7F5", "send": "#16201B", "on_send": "#FFFFFF", "close": "#C42B35", "glow": "#3AA572"},
 }
 C = dict(PALETTES["dark"])
 MODE = "dark"
-SCALE = [1.0]
+SCALE = [1.0]                 # tamaño de letra elegido en Ajustes (1.0 = normal)
+
+
+def css(style):
+    """Un estilo escrito a mano, con el tamaño de letra elegido: «font-size:9pt» crece como el resto. (La hoja general ya lo
+    hacía; lo escrito a mano —respuestas, código, tablas— se quedaba siempre igual de pequeño.)"""
+    return _PT.sub(lambda m: "%.1fpt" % (float(m.group(1)) * SCALE[0]), style) if SCALE[0] != 1.0 else style
+
+
+def fs(points):
+    """Un tamaño de letra en puntos (para QFont), con la escala elegida."""
+    return points * SCALE[0]
+
+
+_PT = re.compile(r"(\d+(?:\.\d+)?)pt\b")
 
 QSS_T = """
 * { font-family: 'Segoe UI'; font-size: 10pt; color: %(tx)s; }
@@ -209,7 +224,7 @@ QComboBox { padding-right: 26px; }
 QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; border: none; width: 26px; }
 QComboBox::down-arrow { image: url(%(down)s); width: 10px; height: 10px; }
 QComboBox::down-arrow:on { image: url(%(up)s); }
-QSpinBox, QDoubleSpinBox { padding-right: 24px; }
+QSpinBox, QDoubleSpinBox { padding-left: 8px; padding-right: 24px; }
 QSpinBox::up-button, QDoubleSpinBox::up-button { subcontrol-origin: border; subcontrol-position: top right; width: 22px;
   border: none; border-top-right-radius: 8px; background: transparent; margin: 1px 1px 0 0; }
 QSpinBox::down-button, QDoubleSpinBox::down-button { subcontrol-origin: border; subcontrol-position: bottom right; width: 22px;
@@ -322,7 +337,7 @@ def apply(app, name="system", scale=100):
     C.clear()
     C.update(PALETTES[MODE])
     f = max(0.7, min(1.6, (scale or 100) / 100.0))
-    QSS = re.sub(r"(\d+(?:\.\d+)?)pt", lambda m: "%.1fpt" % (float(m.group(1)) * f), QSS_T % C)
+    QSS = _PT.sub(lambda m: "%.1fpt" % (float(m.group(1)) * f), QSS_T % C)
     SCALE[0] = f
     _cache.clear()
     try:
@@ -349,6 +364,64 @@ def restyle(w):
     w.style().polish(w)
 
 
+# ---------------------------------------------------------------- cambiar de tema o de letra con todo abierto
+_made = {}                    # imagen teñida (su cacheKey) -> (icono, papel del color, tamaño): para volver a teñirla
+
+
+def _role(color):
+    """Qué papel tiene un color en el tema de ahora («mut», «acc»…), o el color mismo si no es del tema."""
+    return next((k for k, v in C.items() if v == color), color)
+
+
+def retheme(app, name="system", scale=100):
+    """Cambia el tema y la letra de lo que ya está abierto: hoja general, estilos escritos a mano, iconos e imágenes.
+
+    Antes se creaba otra ventana entera: se perdían las pestañas del editor, lo que estabas escribiendo, las webs abiertas y
+    la terminal, y la ventana vieja seguía viva por detrás con sus temporizadores."""
+    from PySide6.QtWidgets import QAbstractButton, QLabel
+    old, f0, made = dict(C), SCALE[0], dict(_made)
+    _made.clear()
+    apply(app, name, scale)
+    ratio = SCALE[0] / f0
+    swap = {}
+    for k, v in old.items():
+        if k not in ("on_acc", "on_send"):               # (blanco puro: también lo usa lo que no es del tema)
+            swap.setdefault(v.lower(), C[k])
+    rx = re.compile("|".join(re.escape(v) for v in swap), re.I)
+
+    def fix(style):
+        style = rx.sub(lambda m: swap[m.group(0).lower()], style)
+        return _PT.sub(lambda m: "%.1fpt" % (float(m.group(1)) * ratio), style) if abs(ratio - 1) > 0.001 else style
+
+    def again(key, fn):
+        ico, role, size = made[key]
+        return fn(ico, C.get(role, role), size)
+    for w in app.allWidgets():
+        try:
+            s = w.styleSheet()
+            if s:
+                n = fix(s)
+                if n != s:
+                    w.setStyleSheet(n)
+            if isinstance(w, QAbstractButton) and w.icon().cacheKey() in made:
+                w.setIcon(again(w.icon().cacheKey(), icon))
+            elif isinstance(w, QLabel) and not w.pixmap().isNull() and w.pixmap().cacheKey() in made:
+                w.setPixmap(again(w.pixmap().cacheKey(), pix))
+            for a in QWidget.actions(w):
+                if a.icon().cacheKey() in made:
+                    a.setIcon(again(a.icon().cacheKey(), icon))
+        except RuntimeError:                             # se borró mientras se recorrían
+            pass
+    for w in app.allWidgets():                           # y las piezas que dibujan con colores guardados se rehacen solas
+        fn = getattr(w, "retheme", None)
+        if callable(fn):
+            try:
+                fn()
+            except RuntimeError:
+                pass
+    return MODE
+
+
 _MIRROR = {"ui_chevron_izquierda": "ui_chevron_derecha"}         # iconos que son otro visto en un espejo
 
 
@@ -373,11 +446,16 @@ def pix(name, color=None, size=18):
     p.end()
     out.setDevicePixelRatio(dpr)
     _cache[key] = out
+    _made[out.cacheKey()] = (name, _role(key[1]), size)
     return out
 
 
 def icon(name, color=None, size=18):
-    return QIcon(pix(name, color, size))
+    key = ("icono", name, color or C["tx"], size)
+    if key not in _cache:                                # el mismo para todos: «sync» los pide a cada momento
+        _cache[key] = ic = QIcon(pix(name, color, size))
+        _made[ic.cacheKey()] = (name, _role(key[2]), size)
+    return _cache[key]
 
 
 def logo(size):

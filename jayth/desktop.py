@@ -361,7 +361,7 @@ def fill_history(lst, sessions, current, query="", empty_text=tr("Aún no hay co
         h.setToolTip(tr("Clic para desplegar") if shut else tr("Clic para plegar"))
         h.setForeground(QGuiApplication.palette().placeholderText())
         f = h.font()
-        f.setPointSizeF(8.5)
+        f.setPointSizeF(theme.fs(8.5))
         h.setFont(f)
         lst.addItem(h)
         if shut:
@@ -625,7 +625,7 @@ class StepRow(QWidget):
         for txt, col in ((add, C["ok"]), (rem, C["bad"])):
             if txt:
                 l = QLabel(txt)
-                l.setStyleSheet("color:%s; font-size:9pt" % col)
+                l.setStyleSheet(theme.css("color:%s; font-size:9pt" % col))
                 h.addWidget(l)
         if ev.get("danger"):
             h.addWidget(pix_label("est_aviso", C["warn"], 14))
@@ -1007,7 +1007,7 @@ class DocCard(QFrame):
         badge = QLabel(tag)
         badge.setAlignment(Qt.AlignCenter)
         badge.setFixedSize(38, 46)
-        badge.setStyleSheet("background:#%s; color:white; border-radius:6px; font-weight:700; font-size:%s" % (
+        badge.setStyleSheet("background:#%s; color:white; border-radius:6px; font-weight:700; font-size:%s" % (      # (tamaño fijo, como su recuadro)
             col, "15pt" if len(tag) == 1 else "10pt" if len(tag) < 4 else "8pt"))
         h.addWidget(badge)
         info = QVBoxLayout()
@@ -1159,7 +1159,7 @@ class Lightbox(QWidget):
             round_btn("next", self.width() - 38, mid, ">")
         # pie: nombre, contador y dos acciones discretas
         f = self.font()
-        f.setPointSizeF(9.5)
+        f.setPointSizeF(theme.fs(9.5))
         p.setFont(f)
         fm = p.fontMetrics()
         name = os.path.basename(self.real_path())
@@ -1324,7 +1324,7 @@ class GenCanvas(QWidget):
         p.fillRect(r, sh)
         info = self.info or {}
         f = self.font()
-        f.setPointSizeF(10)
+        f.setPointSizeF(theme.fs(10))
         f.setBold(True)
         p.setFont(f)
         p.setPen(QColor(C["tx"]))
@@ -1333,7 +1333,7 @@ class GenCanvas(QWidget):
             phase += " · " + tr("paso %d de %d") % (min(info["steps"], (info.get("step") or 0) + 1), info["steps"])
         p.drawText(r.adjusted(10, 0, -10, -18), Qt.AlignCenter | Qt.TextWordWrap, phase)
         f.setBold(False)
-        f.setPointSizeF(9)
+        f.setPointSizeF(theme.fs(9))
         p.setFont(f)
         p.setPen(QColor(C["mut"]))
         left = IG.remaining(info)
@@ -1490,7 +1490,7 @@ class StepsBox(QFrame):
         hh.addWidget(self.h_text, 1)
         self.h_add, self.h_rem, self.h_fail = QLabel(), QLabel(), QLabel()
         for l, col in ((self.h_add, C["ok"]), (self.h_rem, C["bad"]), (self.h_fail, C["bad"])):
-            l.setStyleSheet("color:%s; font-size:9pt" % col)
+            l.setStyleSheet(theme.css("color:%s; font-size:9pt" % col))
             hh.addWidget(l)
         self.h_chev = QLabel()
         hh.addWidget(self.h_chev)
@@ -1761,7 +1761,7 @@ class ChangesCard(QFrame):
         for txt, col in (("+%d" % add if add else "", C["ok"]), ("−%d" % rem if rem else "", C["bad"])):
             if txt:
                 l = QLabel(txt)
-                l.setStyleSheet("color:%s; font-size:9pt" % col)
+                l.setStyleSheet(theme.css("color:%s; font-size:9pt" % col))
                 head.addWidget(l)
         head.addStretch(1)
         self.b_all = QPushButton(tr("Deshacer todo"))
@@ -1789,7 +1789,7 @@ class ChangesCard(QFrame):
             rh.addWidget(note_l)
             for txt, col in (("+%d" % f["add"] if f["add"] else "", C["ok"]), ("−%d" % f["rem"] if f["rem"] else "", C["bad"])):
                 l = QLabel(txt)
-                l.setStyleSheet("color:%s; font-size:9pt" % col)
+                l.setStyleSheet(theme.css("color:%s; font-size:9pt" % col))
                 rh.addWidget(l)
                 l.setVisible(bool(txt))                # (después de colocarla: si no, sale un instante como ventanita)
             dl = tbtn("acc_descargar", tr("Descargar una copia…"), lambda _=False, f=f: download_copy(self, f["path"]), size=13)
@@ -2581,7 +2581,7 @@ class EmptyState(QWidget):
         g = QLabel(title)
         g.setObjectName("greeting")
         if compact:
-            g.setStyleSheet("font-size:14pt")
+            g.setStyleSheet(theme.css("font-size:14pt"))
         g.setAlignment(Qt.AlignCenter)
         g.setWordWrap(True)
         v.addWidget(g)
@@ -2731,7 +2731,7 @@ class ContextRing(QToolButton):
             p.drawArc(r, 90 * 16, -max(8, int(f * 360 * 16)))
         if self.width() > 40:
             font = p.font()
-            font.setPointSizeF(8.5)
+            font.setPointSizeF(theme.fs(8.5))
             p.setFont(font)
             p.setPen(QColor(self.color()))
             p.drawText(QRectF(29, 0, self.width() - 30, self.height()), Qt.AlignVCenter | Qt.AlignLeft, "%d %%" % int(round(100 * f)))
@@ -2750,6 +2750,11 @@ class ComposerEdit(QPlainTextEdit):
         self.setPlaceholderText(tr("Escribe un mensaje…"))
         self.textChanged.connect(self._grow)
         self._grow()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.FontChange, QEvent.StyleChange):      # otra letra: el cuadro de una línea también cambia de alto
+            self._grow()
 
     def _grow(self):
         n = int(self.document().size().height())
@@ -3331,6 +3336,16 @@ class ChatPanel(QWidget):
             self._put_box(d)
         elif d:
             self._drafts[key] = self._join(d, self._drafts.get(key))
+
+    def retheme(self):
+        """Cambió el tema o la letra: la conversación se vuelve a pintar entera (guarda colores por todas partes)."""
+        self._chip_mode = None
+        self._queue_sig = None
+        if self.sid:
+            self.open_session(self.sid)
+        else:
+            self.refresh_empty()
+        self._render_thumbs()
 
     def refresh_empty(self):
         """Vuelve a pintar la bienvenida de una conversación sin empezar (cambió el nombre, el modo…) sin tocar nada más:
@@ -5277,7 +5292,6 @@ class Main(QMainWindow):
         self.sig.status.connect(self._got_status)
         self._polling = False
         self._sig_chat = self._sig_code = None
-        self._swapping = False
         self.mode = "chat"
         cfg = core.SET.snapshot()
         # barra de titulo integrada: se quita la de Windows conservando el ajuste a los bordes, la sombra y las animaciones
@@ -5529,7 +5543,7 @@ class Main(QMainWindow):
         logo.setPixmap(theme.logo(24))
         top.addWidget(logo)
         name = QLabel(APP_NAME)
-        name.setStyleSheet("font-weight:700; font-size:12pt")
+        name.setStyleSheet(theme.css("font-weight:700; font-size:12pt"))
         top.addWidget(name, 1)
         b_hide = tbtn("ui_menu_hamburguesa", tr("Ocultar barra lateral  ·  Ctrl+Shift+S"), self.toggle_sidebar, size=16)
         b_hide.setAccessibleName(tr("Ocultar barra lateral"))
@@ -7213,7 +7227,9 @@ class Main(QMainWindow):
 
     def settings(self, page="General"):
         b = core.SET.snapshot()
-        SettingsDialog(self, page).exec()
+        d = SettingsDialog(self, page)
+        d.exec()
+        d.deleteLater()                      # (si no, cada visita a Ajustes dejaba sus quince páginas vivas)
         a = core.SET.snapshot()
         if a.get("quick_hotkey") != b.get("quick_hotkey"):
             self._apply_hotkey(tell=True)
@@ -7221,33 +7237,33 @@ class Main(QMainWindow):
             # nueva carpeta de modelos: enlazar los que se movieron allí y añadir los que ya hubiera dentro
             self.check_models("guess", folders=[a["models_dir"]], add_new=True, explicit=True)
         if (a["theme"], a["font_scale"]) != (b["theme"], b["font_scale"]):
-            return self._swap_window()
+            self.apply_theme()
         self.poll()
         self.sync()
         for p in (self.chat, self.code.chat):
             p.refresh_empty()
 
-    def _swap_window(self):
-        """Aplica un tema nuevo recreando la ventana (los iconos se tiñen al crearse)."""
+    def apply_theme(self):
+        """Tema y tamaño de letra nuevos, en esta misma ventana: nada se cierra ni se pierde (ver theme.retheme)."""
         cfg = core.SET.snapshot()
-        theme.apply(QApplication.instance(), cfg["theme"], cfg["font_scale"])
-        chat_sid, code_sid = self.chat.sid, self.code.chat.sid
-        self.code.term.stop()
-        w = Main()
-        w.chat.open_session(chat_sid)
-        if w.code.project:
-            w.code.chat.open_session(code_sid)
-        w.setGeometry(self.geometry())
-        w.showMaximized() if self.isMaximized() else w.show()
-        _dark_titlebar(w)
-        QApplication.instance()._main = w
-        self._swapping = True
-        self.tray.hide()
-        self.close()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        self.setUpdatesEnabled(False)
+        try:
+            theme.retheme(QApplication.instance(), cfg["theme"], cfg["font_scale"])
+            _dark_titlebar(self)
+            if getattr(self, "_sveil", None) is not None:      # el velo de la barra lateral lleva el color del tema de antes
+                self._sveil.deleteLater()
+                self._sveil = None
+            self._sig_chat = self._sig_code = None
+            self.refresh_lists()
+            self.sync()
+            if self.canvas.item and not self.canvas.isHidden() and not getattr(self.canvas, "editing", False):
+                self.canvas.load(self.canvas.item)
+        finally:
+            self.setUpdatesEnabled(True)
+            QApplication.restoreOverrideCursor()
 
     def closeEvent(self, e):
-        if self._swapping:
-            return e.accept()
         if core.SET.snapshot().get("close_to_tray") and not getattr(self, "_quitting", False) and QSystemTrayIcon.isSystemTrayAvailable():
             self.hide()       # sigue funcionando en la bandeja; «Salir» del menú la cierra de verdad
             if not getattr(self, "_tray_told", False):

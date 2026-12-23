@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QWidget, QPlainTextEdit, QTextEdit, QTabWidget, Q
                                QAbstractItemView, QScrollArea, QToolButton, QPushButton, QDialogButtonBox, QRadioButton, QButtonGroup,
                                QStackedWidget, QFrame, QApplication)
 from . import core, paths, osys
-from .theme import C, icon, pix
+from .theme import C, icon, pix, css as _scaled
 from .wizard import btn, lbl, browse_row
 from .i18n import tr
 
@@ -50,8 +50,8 @@ class Highlighter(QSyntaxHighlighter):
     def __init__(self, doc, ext):
         super().__init__(doc)
         dark = C["bg"] < "#8"
-        col = ({"kw": "#c792ea", "str": "#c3e88d", "num": "#f78c6c", "com": "#6c7385", "fn": "#82aaff", "tag": "#f07178", "attr": "#ffcb6b"} if dark else
-               {"kw": "#7c3aed", "str": "#15803d", "num": "#c2410c", "com": "#8b92a2", "fn": "#2563eb", "tag": "#be123c", "attr": "#a16207"})
+        col = ({"kw": "#c792ea", "str": "#c3e88d", "num": "#f78c6c", "com": "#8a92a5", "fn": "#82aaff", "tag": "#f07178", "attr": "#ffcb6b"} if dark else
+               {"kw": "#7c3aed", "str": "#15803d", "num": "#c2410c", "com": "#6a7182", "fn": "#2563eb", "tag": "#be123c", "attr": "#a16207"})
         lang = LANG.get(ext, "")
         self.rules = []
         self.ml = None   # comentario multilinea (inicio, fin)
@@ -136,14 +136,28 @@ class CodeEditor(QPlainTextEdit):
         self.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 4)
-        self.setStyleSheet("QPlainTextEdit { background: %s; border: none; border-radius: 0; padding: 0; font-family: %s; font-size: 10pt; }" % (C["bg"], MONO_CSS))
+        self.setStyleSheet(_scaled("QPlainTextEdit { background: %s; border: none; border-radius: 0; padding: 0; font-family: %s; font-size: 10pt; }"
+                                   % (C["bg"], MONO_CSS)))
         self.gutter = _Gutter(self)
-        self.gutter.setFont(MONO)
+        self._sizes()
         # un poco de aire bajo la última línea: el código no queda pegado al borde de abajo
         self.blockCountChanged.connect(lambda _: self.setViewportMargins(self.gutter_width(), 0, 0, self.BOTTOM))
         self.updateRequest.connect(self._upd)
         self.cursorPositionChanged.connect(self._hl_line)
+        self.setViewportMargins(self.gutter_width(), 0, 0, self.BOTTOM)
+        self._hl_line()
+
+    def _sizes(self):
+        """Lo que depende del tamaño de letra elegido: los números de línea y el ancho del tabulador."""
+        from .theme import fs
+        f = QFont(MONO)
+        f.setPointSizeF(fs(10))
+        self.gutter.setFont(f)
+        self.ensurePolished()
+        self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 4)
+
+    def retheme(self):
+        self._sizes()
         self.setViewportMargins(self.gutter_width(), 0, 0, self.BOTTOM)
         self._hl_line()
 
@@ -211,8 +225,8 @@ class CodeEditor(QPlainTextEdit):
             ind = re.match(r"\s*", line).group(0)
             if line.rstrip().endswith((":", "{", "(", "[")):
                 ind += "    "
-            super().keyPressEvent(e)
-            self.insertPlainText(ind)
+            self.insertPlainText("\n" + ind)               # (también con Mayús: Qt metía un signo raro de «salto de línea»)
+            self.ensureCursorVisible()
             return
         super().keyPressEvent(e)
 
@@ -306,6 +320,16 @@ class FileTab(QWidget):
         self._autosave_t = QTimer(self, singleShot=True, interval=AUTOSAVE_MS, timeout=lambda: self.autosave("delay"))
         if self.stack is not None:
             self.set_mode(self.mode, save=False)
+
+    def retheme(self):
+        """Cambió el tema o la letra: colores del código y vista previa, sin tocar el texto ni lo que esté sin guardar."""
+        if self.editor is not None and self.hl is not None:
+            self.hl.setDocument(None)
+            self.hl.deleteLater()
+            loading, self._loading = self._loading, True
+            self.hl = Highlighter(self.editor.document(), self.ext if self.ext in LANG else os.path.basename(self.path).lower())
+            self.hl.rehighlight()
+            self._loading = loading
 
     def _pdf_as_text(self):
         if isinstance(self.preview, self.DV.Reader):
@@ -895,18 +919,19 @@ class Terminal(QWidget):
         self.out.setReadOnly(True)
         self.out.setFont(MONO)
         self.out.setMaximumBlockCount(5000)
-        self.out.setStyleSheet("QPlainTextEdit { background: %s; border: none; border-radius: 0; padding: 6px 10px; font-family: %s; font-size: 9.5pt; }" % (C["code"], MONO_CSS))
+        self.out.setStyleSheet(_scaled("QPlainTextEdit { background: %s; border: none; border-radius: 0; padding: 6px 10px; font-family: %s; "
+                                       "font-size: 9.5pt; }" % (C["code"], MONO_CSS)))
         v.addWidget(self.out, 1)
         row = QHBoxLayout()
         row.setContentsMargins(10, 4, 10, 6)
         self.prompt = QLabel(">")
         self.prompt.setFont(MONO)
-        self.prompt.setStyleSheet("color:%s; font-family: %s; font-size: 9.5pt;" % (C["acc"], MONO_CSS))
+        self.prompt.setStyleSheet(_scaled("color:%s; font-family: %s; font-size: 9.5pt;" % (C["acc"], MONO_CSS)))
         row.addWidget(self.prompt)
         self.inp = QLineEdit()
         self.inp.setFont(MONO)
         self.inp.setPlaceholderText(tr("Escribe un comando y pulsa Enter (↑ ↓ historial)"))
-        self.inp.setStyleSheet("QLineEdit { background: transparent; border: none; font-family: %s; font-size: 9.5pt; }" % MONO_CSS)
+        self.inp.setStyleSheet(_scaled("QLineEdit { background: transparent; border: none; font-family: %s; font-size: 9.5pt; }" % MONO_CSS))
         self.inp.returnPressed.connect(self.run_input)
         self.inp.installEventFilter(self)
         row.addWidget(self.inp, 1)

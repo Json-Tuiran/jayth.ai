@@ -219,7 +219,11 @@ class FileTree(QTreeView):
         self._hover = None
         self.root = ""
         self.changed = {}
+        self.retheme()
+
+    def retheme(self):
         self._chev = {o: pix("ui_chevron_abajo" if o else "ui_chevron_derecha", C["faint"], 9) for o in (True, False)}
+        self.viewport().update()
 
     # ---- raíz y marcas
     def set_root(self, path):

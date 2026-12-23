@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout, QForm
                                QFrame, QFileDialog, QMessageBox, QGridLayout, QApplication)
 from . import APP_NAME, __version__, core, paths, osys, i18n, hardware as HW, agent as A, tools as T
 from .i18n import tr
+from . import theme
 from .theme import C, icon, pix
 from .wizard import SetupWizard, ModelsDialog, btn, lbl, browse_row, run_bg
 from .widgets import Switch, ElideCombo, Columns, name_with_help
@@ -1733,7 +1734,7 @@ class SettingsDialog(QDialog):
         head.addWidget(lg)
         tl = QVBoxLayout()
         n = QLabel(APP_NAME)
-        n.setStyleSheet("font-size:18pt; font-weight:700")
+        n.setStyleSheet(theme.css("font-size:18pt; font-weight:700"))
         tl.addWidget(n)
         tl.addWidget(lbl(tr("Agente de IA local para tu escritorio · versión %s") % __version__, "muted"))
         tl.addWidget(lbl(tr("Creado por Ing. Jeison Tuiran"), "muted"))

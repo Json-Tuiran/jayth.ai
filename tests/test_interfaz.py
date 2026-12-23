@@ -20,6 +20,7 @@ def vueltas(n=5, hasta=None, tope=4.0):
     fin = time.time() + tope
     while (hasta is None and n > 0) or (hasta is not None and not hasta() and time.time() < fin):
         APP.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)        # (sin bucle propio, Qt no borra lo ya cerrado)
         n -= 1
         if hasta is not None:
             time.sleep(0.005)
@@ -303,6 +304,82 @@ class EditorQueNoEstropea(unittest.TestCase):
         self.assertFalse(self.tabs.close_all(), "lo que no se guardó se queda abierto")
         self.assertEqual(self.tabs.tabs(), [t])
         self.assertIn("nuevo original", t.text())
+
+
+class TemaYLetra(unittest.TestCase):
+    def setUp(self):
+        self.w = ventana()
+
+    def _aplicar(self, tema, letra):
+        core.SET.update({"theme": tema, "font_scale": letra})
+        self.w.apply_theme()
+        vueltas(3)
+
+    def test_cambiar_el_tema_no_pierde_nada(self):
+        d = tempfile.mkdtemp(prefix="jayth_tema_")
+        self.addCleanup(shutil.rmtree, d, True)
+        f = os.path.join(d, "a.py")
+        with open(f, "w") as h:
+            h.write("x = 1\n")
+        core.SET.update({"editor_autosave": "off"})
+        self.addCleanup(core.SET.update, {"editor_autosave": "delay"})
+        t = self.w.code.tabs.open(f)
+        t.editor.insertPlainText("sin guardar ")
+        s = charla("Tema")
+        self.w.chat.open_session(s.id)
+        self.w.chat.input.setPlainText("a medio escribir")
+        antes = [x for x in APP.topLevelWidgets() if isinstance(x, D.Main)]
+
+        def cambiar(**k):                                 # como al cerrar Ajustes con otro tema
+            core.SET.update({"theme": "dark", "font_scale": 130})
+            return mock.Mock()
+        with mock.patch.object(D, "SettingsDialog", side_effect=lambda *a: cambiar()):
+            self.w.settings()
+        self.addCleanup(self._aplicar, "light", 100)
+        vueltas(3)
+        self.assertEqual([x for x in APP.topLevelWidgets() if isinstance(x, D.Main)], antes, "ni otra ventana ni la vieja por detrás")
+        self.assertEqual(self.w.code.tabs.tabs(), [t])
+        self.assertTrue(t.dirty)
+        self.assertIn("sin guardar", t.editor.toPlainText())
+        self.assertEqual(self.w.chat.input.toPlainText(), "a medio escribir")
+        # y de verdad cambió: ni un color del tema claro en los estilos escritos a mano
+        claros = {v.lower() for k, v in theme.PALETTES["light"].items() if v.lower() not in ("#ffffff", "#c42b35")}
+        from PySide6.QtWidgets import QWidget
+        for x in [self.w] + self.w.findChildren(QWidget):
+            self.assertFalse([c for c in claros if c in x.styleSheet().lower()], x)
+        t.dirty = False
+        self.w.code.tabs.close_all()
+
+    def test_la_letra_grande_llega_a_las_respuestas(self):
+        from jayth import chatview as CV
+        def alto(texto):
+            v = CV.MessageView()
+            v.setText(texto)
+            v.resize(600, 100)
+            return [x.font().pointSizeF() for x in v.findChildren(CV.TextView) if not x.ensurePolished()]
+        txt = "Hola\n\n```py\nx = 1\n```\n\n```bash\nls\n```"
+        a = alto(txt)
+        self._aplicar("light", 130)
+        self.addCleanup(self._aplicar, "light", 100)
+        b = alto(txt)
+        self.assertEqual(len(a), 3)
+        for x, y in zip(a, b):
+            self.assertAlmostEqual(y, x * 1.3, delta=0.15)
+
+    def test_contraste_de_la_letra(self):
+        def lum(h):
+            v = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            v = [x / 12.92 if x <= .03928 else ((x + .055) / 1.055) ** 2.4 for x in v]
+            return .2126 * v[0] + .7152 * v[1] + .0722 * v[2]
+
+        def con(a, b):
+            a, b = sorted((lum(a), lum(b)), reverse=True)
+            return (a + .05) / (b + .05)
+        for tema, p in theme.PALETTES.items():
+            for k in ("tx", "mut", "faint", "acc", "ok", "warn", "bad", "info"):
+                for f in ("bg", "side", "panel"):
+                    self.assertGreaterEqual(con(p[k], p[f]), 4.5, (tema, k, f))
+            self.assertGreaterEqual(con(p["on_acc"], p["acc"]), 4.5)
 
 
 if __name__ == "__main__":

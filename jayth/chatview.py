@@ -16,7 +16,7 @@ from PySide6.QtGui import (QPainter, QColor, QLinearGradient, QPen, QBrush, QTex
                            QTextDocument, QGuiApplication, QCursor)
 from PySide6.QtWidgets import QWidget, QLabel, QFrame, QHBoxLayout, QVBoxLayout, QToolButton, QMenu, QToolTip, QSizePolicy
 from . import core, osys
-from .theme import C, pix, icon
+from .theme import C, pix, icon, css as _scaled
 from .widgets import TextView, Collapsible
 from .i18n import tr
 
@@ -702,8 +702,8 @@ class CodeBlock(QFrame):
         v.addWidget(head)
         self.view = TextView("", "plain")
         self.view.document().setDocumentMargin(12)          # aire alrededor del código (también abajo)
-        self.view.setStyleSheet("QTextBrowser#textView { background: transparent; border: none; padding: 0; margin: 0; "
-                                "font-family: '%s'; font-size: 9.5pt; }" % osys.mono_font())
+        self.view.setStyleSheet(_scaled("QTextBrowser#textView { background: transparent; border: none; padding: 0; margin: 0; "
+                                        "font-family: '%s'; font-size: 9.5pt; }" % osys.mono_font()))
         self.fold = Collapsible(self.view, limit=420, fade=C["code"], slack=90)
         v.addWidget(self.fold)
 
@@ -752,8 +752,8 @@ class CommandRow(QFrame):
         g.setPixmap(pix("cod_terminal", C["acc"], 14))
         h.addWidget(g, 0, Qt.AlignVCenter)
         self.view = TextView("", "plain")
-        self.view.setStyleSheet("QTextBrowser#textView { background: transparent; border: none; padding: 0; margin: 0; "
-                                "font-family: '%s'; font-size: 9.5pt; color: %s; }" % (osys.mono_font(), C["tx"]))
+        self.view.setStyleSheet(_scaled("QTextBrowser#textView { background: transparent; border: none; padding: 0; margin: 0; "
+                                        "font-family: '%s'; font-size: 9.5pt; color: %s; }" % (osys.mono_font(), C["tx"])))
         h.addWidget(self.view, 1, Qt.AlignVCenter)
         self.b_copy = _small_btn("acc_copiar", "", tr("Copiar el comando"), self._copy)
         self.b_run = _small_btn("hub_lanzar", tr("Ejecutar"), tr("Ejecutar en una terminal"), self._run)

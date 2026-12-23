@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout, QGrid
                                QHeaderView, QCheckBox, QSpinBox, QDoubleSpinBox, QFileDialog, QProgressBar, QMessageBox, QPlainTextEdit,
                                QTabWidget, QScrollArea, QFrame)
 from . import core, paths, osys, hardware as HW, provision as P, agent as A, convert as CV
+from . import theme
 from .theme import C, restyle, icon
 from .widgets import fit_to_screen, scrollable
 from . import i18n
@@ -1237,7 +1238,7 @@ class SetupWizard(QDialog):
         hv = QVBoxLayout(head)
         hv.setContentsMargins(14, 10, 14, 10)
         self.ov_pct = QLabel("0 %")
-        self.ov_pct.setStyleSheet("font-size:20pt; font-weight:700")
+        self.ov_pct.setStyleSheet(theme.css("font-size:20pt; font-weight:700"))
         self.ov_bar = QProgressBar()
         self.ov_bar.setRange(0, 1000)
         self.ov_bar.setTextVisible(False)

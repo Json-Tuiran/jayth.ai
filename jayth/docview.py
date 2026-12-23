@@ -17,7 +17,7 @@ from PySide6.QtGui import QPixmap, QPainter, QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextBrowser, QScrollArea, QFrame, QToolButton, QTableWidget,
                                QTableWidgetItem, QHeaderView, QAbstractItemView, QSizePolicy, QSlider)
 from . import paths, osys
-from .theme import C, icon, pix
+from .theme import C, icon, pix, css as _scaled
 from .i18n import tr
 
 TEXT_PREVIEW = {".md", ".markdown", ".html", ".htm", ".svg", ".csv"}      # texto con vista previa (y «Código» para editarlo)
@@ -408,8 +408,8 @@ def pptx_html(path):
                                                                                       for p in tc.iter(A + "p")) or "&nbsp;") for tc in fila.findall(A + "tc")))
                     parts.append('<table border="1" cellspacing="0" cellpadding="5">%s</table>' % "".join(rows))
             out.append('<table width="100%%" cellspacing="0" cellpadding="18" border="1" style="margin-bottom:14px"><tr><td>'
-                       '<p style="color:%s; font-size:9pt">%s</p>%s%s</td></tr></table><p>&nbsp;</p>' % (
-                           C["faint"], tr("Diapositiva %d") % n, ("<h2>%s</h2>" % title) if title else "", "".join(parts) or tr("<p><i>(sin texto)</i></p>")))
+                       '<p style="color:%s; font-size:%s">%s</p>%s%s</td></tr></table><p>&nbsp;</p>' % (
+                           C["faint"], _scaled("9pt"), tr("Diapositiva %d") % n, ("<h2>%s</h2>" % title) if title else "", "".join(parts) or tr("<p><i>(sin texto)</i></p>")))
         return "".join(out) or tr("<p><i>(presentación vacía)</i></p>")
 
 
@@ -431,10 +431,18 @@ class Reader(QTextBrowser):
         self.document().setDocumentMargin(26)
         self.setSearchPaths([base_dir])
         self.document().setBaseUrl(QUrl.fromLocalFile(base_dir.rstrip("\\/") + "/"))
-        self.document().setDefaultStyleSheet(
+        self._look()
+        self.setStyleSheet(_scaled("QTextBrowser#reader { background: %s; border: none; font-size: 10.5pt; }" % C["bg"]))
+
+    def _look(self):
+        self.document().setDefaultStyleSheet(_scaled(
             "h1 { font-size: 20pt; margin-top: 6px; } h2 { font-size: 15pt; margin-top: 14px; } h3 { font-size: 12.5pt; } "
-            "p, li { line-height: 145%%; } a { color: %s; } th { background: %s; } table { border-color: %s; }" % (C["acc"], C["panel2"], C["line"]))
-        self.setStyleSheet("QTextBrowser#reader { background: %s; border: none; font-size: 10.5pt; }" % C["bg"])
+            "p, li { line-height: 145%%; } a { color: %s; } th { background: %s; } table { border-color: %s; }" % (C["acc"], C["panel2"], C["line"])))
+
+    def retheme(self):
+        self._look()
+        if getattr(self, "_last", None):
+            self._redo()
 
     def resizeEvent(self, e):
         w = self.width()

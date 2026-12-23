@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QTextBrowser, QFrame, QLayout, QSizePolicy, QHBox
                                QToolButton, QPushButton, QStyledItemDelegate, QScrollArea, QDialog)
 from PySide6.QtCore import QObject, QEvent, QRectF, QVariantAnimation
 from PySide6.QtWidgets import QCheckBox, QComboBox
-from .theme import C, pix
+from .theme import C, pix, css as _scaled
 from .i18n import tr
 
 
@@ -135,7 +135,7 @@ class TextView(QTextBrowser):
         else:
             self.document().setDocumentMargin(0)
             css = "QTextBrowser#textView { background: transparent; border: none; padding: 0; margin: 0;%s }" % extra
-        self.setStyleSheet(css)
+        self.setStyleSheet(_scaled(css))
         self._natural = None
         self.setText(text)
 
