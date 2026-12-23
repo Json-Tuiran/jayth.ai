@@ -703,6 +703,7 @@ class Ajustes(unittest.TestCase):
     def setUp(self):
         from jayth import settings_ui as S
         self.S = S
+        self.addCleanup(theme.apply, APP, "light", 100)               # la ventana de las demás pruebas está en claro
         theme.apply(APP, "dark", 100)
         x = mock.patch.object(core, "_HW", [{"cpu": "x", "cores": 4, "ram": 8 << 30, "vram": 0, "gpus": [], "engine": {}}])
         x.start()
