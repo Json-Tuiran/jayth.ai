@@ -5,9 +5,14 @@
   </picture>
 </h1>
 
-Aplicación de escritorio para **Windows, macOS y Linux** que convierte **cualquier modelo de IA** —uno local (formato
-GGUF) o uno **gratis en la nube**— en un agente que programa, crea archivos, ejecuta comandos y programas, usa la web y
-controla el ordenador. Las acciones ocurren en tu equipo y **tú apruebas cada una**.
+**Tu agente de IA gratis, en tu ordenador.** Le encargas algo y lo hace, no solo te lo explica:
+
+- «Analiza las ventas de estos Excel y hazme un informe en Word con gráficos.»
+- «Prepara un anuncio en vídeo para mi negocio, con mi voz y música de fondo.»
+- «Crea un programa que controle el inventario y comprueba que funciona.»
+
+Funciona en **Windows, macOS y Linux**, con una IA **en tu propio equipo** (sin internet y sin pagar) o con una **en la nube**,
+también gratis. Tú decides cuánta libertad le das, y lo delicado siempre te lo pregunta.
 
 Creado por **Ing. Jeison Tuiran** · Software libre con licencia [GPL-3.0](LICENSE) · [Política de marca](MARCA.md)
 
@@ -27,7 +32,7 @@ Creado por **Ing. Jeison Tuiran** · Software libre con licencia [GPL-3.0](LICEN
 | Sistema | Descarga directa (última versión) |
 |---|---|
 | **Windows 10/11** (64 bits) | **[Instalador (.exe)](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-Setup-x64.exe)** · [Versión portátil (.zip)](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-windows-x64-portable.zip) |
-| **macOS** con chip Apple (M1–M4) | **[Jayth para Apple Silicon (.dmg)](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-macos-arm64.dmg)** |
+| **macOS** con chip Apple (M1 o posterior) | **[Jayth para Apple Silicon (.dmg)](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-macos-arm64.dmg)** |
 | **macOS** con Intel | **[Jayth para Intel (.dmg)](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-macos-x64.dmg)** |
 | **Linux** (x86_64) | **[AppImage](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-linux-x86_64.AppImage)** · [Comprimido (.tar.gz)](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-linux-x86_64.tar.gz) |
 
@@ -37,57 +42,53 @@ Cada enlace baja directamente la última versión para ese sistema. Todas las ve
 
 ## Qué hace
 
-- **Ves cómo trabaja:** el agente cuenta lo que va a hacer, cada acción aparece con su icono y una animación mientras se
-  ejecuta, su razonamiento se despliega con un clic y las capturas de lo que comprueba se ven en el chat.
-- **Usa tus programas y la web:** lee los botones y campos de cualquier programa (accesibilidad del sistema), hace clic,
-  arrastra, escribe y maneja ventanas; tiene un **navegador integrado** que usa a la vista (buscar, pulsar, rellenar
-  formularios), con su propio puntero y un brillo en los bordes mientras tiene el control.
-- **Crea imágenes en tu equipo:** fotos, ilustraciones, logotipos o portadas cuando se lo pides o cuando una tarea las
-  necesita, con stable-diffusion.cpp y modelos de licencia libre (FLUX.2 [klein] 4B, Z-Image Turbo). Ves cómo se va
-  formando la imagen; se instala desde la propia app y después funciona sin internet.
-- **Tus servicios, si quieres:** conecta Gmail, Google Drive, Calendar, Notion, Canva, Higgsfield y más con tu propia
-  cuenta (inicias sesión en su página; Jayth no ve tu contraseña y guarda el permiso cifrado). Lo que cambie algo en tu
-  cuenta —enviar, publicar, gastar créditos— siempre te lo pregunta.
-- **Cualquier modelo:** descarga GGUF de Hugging Face desde la propia app (lista las cuantizaciones y marca cuáles caben
-  en tu equipo), usa un `.gguf` que ya tengas, o conéctate a un servidor compatible con OpenAI (Ollama, LM Studio, Magnitude, vLLM,
-  SGLang, llama.cpp; en tu red o por Tailscale). Con modelos enormes, como Kimi K3, reparte uno entre varios ordenadores.
-- **Audio, vídeo y voz:** el visor de archivos y el lienzo reproducen audio y vídeo, y te lee las respuestas en voz alta
-  con voces naturales que funcionan sin internet (Kokoro: de mujer y de hombre, en español e inglés) o con las de
-  Microsoft Azure usando tu clave.
-- **Se adapta al hardware:** detecta RAM, CPU y GPU; descarga la compilación oficial de llama.cpp adecuada
-  (Metal en Mac con Apple Silicon, CUDA para NVIDIA, Vulkan para AMD/Intel Arc, o CPU) y recomienda la cuantización.
-- **Sin nube, si quieres:** con un modelo local funciona sin internet (las herramientas web solo se usan si hay conexión).
-  En un equipo sin tarjeta gráfica, el asistente del primer arranque te ofrece una **IA gratis en la nube** (Gemini de
-  Google o Groq): consigues la clave en un minuto y va rápido en cualquier ordenador.
-- **Contexto automático:** usa toda la memoria de conversación que admite el modelo de fábrica, ajustada a la memoria de
-  tu equipo (también en modelos híbridos), sin que tengas que calcular nada.
-- **En tu idioma:** interfaz en español, inglés, portugués (Brasil), francés, alemán, italiano, japonés y chino
-  simplificado; el agente responde en el idioma en que le escribas.
-- **Conoce la propia app:** pregúntale dónde está un ajuste o cómo se hace algo en Jayth; consulta su guía integrada y
-  los datos de tu instalación en lugar de inventar.
-- **Control total:** modos de permiso, botones Permitir/Denegar por acción (con «Siempre en esta conversación» y
-  «Permitir siempre», para no responder lo mismo una y otra vez), botón Detener y failsafe del ratón. Tus
-  mensajes se pueden **editar y reenviar**, **reintentar**, **volver a ese punto** (deshaciendo o no los cambios de
-  archivos) o abrir en una **conversación nueva desde ahí**.
-- **Dos modos:** Chat para cualquier tarea y **Jayth Code** para proyectos (árbol de archivos, editor con guardado
-  automático, terminal y agente).
-- **Distribución a tu gusto:** arrastra los divisores para cambiar el ancho de cada panel; doble clic en un divisor lo
-  pliega. En Code puedes ocultar el explorador (Ctrl+B), la terminal (Ctrl+\`) o el agente (Ctrl+L), mover el agente a la
-  izquierda o a la derecha, poner la terminal debajo o al lado del editor y usar el modo enfoque (Ctrl+Shift+M).
-  Las secciones y grupos del historial se pliegan. Todo se recuerda al volver a abrir.
-- **Descargas claras:** porcentaje, tamaño descargado, velocidad, tiempo restante y transcurrido, por archivo y en total;
-  se reanudan donde se quedaron y se verifican con SHA-256.
-- **Un arnés pensado para sacar lo máximo de cada modelo, incluso local:**
-  - lista de tareas visible (`update_plan`), preguntas con opciones (`ask_user`) y modo **Planificar** (propone, tú apruebas, ejecuta);
-  - lee `AGENTS.md` / `JAYTH.md` / `CLAUDE.md` del proyecto, conoce su estructura y recuerda tus preferencias (memoria);
-  - ediciones precisas y tolerantes (`edit_file`, `multi_edit`), mover y papelera, comandos en segundo plano, Word/Excel/PowerPoint/PDF e imágenes;
-  - **Deshacer** cualquier cambio de archivos (por acción o por respuesta completa);
-  - repara JSON mal formado, frena acciones repetidas, resume el contexto al llenarse y cuenta los tokens reales;
-  - muestreo recomendado por familia de modelo (Qwen, Gemma, Llama, Mistral, DeepSeek…) y precalentamiento de la caché;
-  - **conectores MCP** (Model Context Protocol) para añadir herramientas externas.
-- **Siempre al día, sin interrupciones:** las versiones nuevas de Jayth se descargan en segundo plano y se instalan al
-  cerrar la app o cuando pulses «Reiniciar para actualizar»; también avisa de versiones nuevas de tus modelos.
-- **Comentarios:** informa de errores o sugiere mejoras desde la app; revisas el texto antes de enviarlo.
+**Crea cosas terminadas, no solo texto**
+
+- **Documentos y webs:** Word, Excel, PowerPoint, PDF y páginas web, que ves y editas en el lienzo junto a la conversación.
+- **Imágenes:** fotos, ilustraciones, logotipos o portadas, con modelos de licencia libre en tu equipo.
+- **Voz:** te lee las respuestas y crea locuciones en 8 idiomas. También con **tu propia voz**, a partir de una grabación corta.
+- **Música:** canciones con letra o fondos instrumentales, generados en tu equipo.
+- **Vídeo:** monta un MP4 con sus imágenes, su voz, su música y sus subtítulos, en horizontal, vertical o cuadrado.
+- **Transcripción:** convierte reuniones, entrevistas y notas de voz en texto con marcas de tiempo o subtítulos.
+- **Programas:** escribe el código, lo ejecuta, lee los errores y lo corrige. Para proyectos tienes **Jayth Code**: explorador,
+  editor, terminal y cambios de Git.
+
+**Trabaja como tú, a la vista**
+
+- **Usa tus programas:** lee los botones y campos de cualquier programa, hace clic, escribe y maneja ventanas.
+- **Usa la web:** tiene un navegador propio que ves en todo momento; puedes intervenir cuando quieras.
+- **Lee tus documentos,** también los PDF escaneados, y busca por significado en las carpetas que elijas.
+- **Tus servicios, si quieres:** Gmail, Google Drive, Calendar, Notion, Canva y más, con tu cuenta (inicias sesión en su
+  página; Jayth no ve tu contraseña). Enviar, publicar o gastar créditos siempre te lo pregunta.
+- **Dictado y tareas programadas:** háblale en vez de escribir, o encárgale algo para cada mañana.
+
+**Con el modelo que quieras**
+
+- **En tu equipo:** descarga modelos desde la app (marca los que caben), sin internet después y sin coste.
+- **En la nube:** gratis con Gemini o Groq, o con tu clave de Claude, OpenAI, OpenRouter y otros.
+- **En tu propio servidor:** Ollama, LM Studio, Magnitude, vLLM, SGLang o llama.cpp, en tu red o por Tailscale.
+- **Del portátil al servidor:** detecta la RAM, el procesador y la gráfica (NVIDIA, AMD, Intel Arc o Apple Silicon) y elige la
+  configuración. Los modelos enormes se reparten entre varios ordenadores.
+- **Uno para toda la oficina:** un PC potente puede atender a otros Jayth de tu red, protegido con una clave.
+
+**Tú mandas**
+
+- **Eliges cuánta libertad le das:** solo leer, planificar, preguntar o automático. Lo delicado pregunta también en automático.
+- **Deshacer:** cualquier cambio de archivos, por acción o por respuesta completa.
+- **Nada escondido:** ves cada paso, su razonamiento y las capturas de lo que comprueba, y puedes detenerlo cuando quieras.
+- **En tu idioma:** español, inglés, portugués, francés, alemán, italiano, japonés y chino.
+
+<details><summary><b>Detalles técnicos</b></summary>
+
+- **Motores:** llama.cpp (texto, voz y música), stable-diffusion.cpp (imágenes) y faster-whisper (dictado y transcripción), en
+  sus compilaciones oficiales para tu equipo (Metal, CUDA, Vulkan o CPU). Las descargas se reanudan y se verifican con SHA-256.
+- **Arnés del agente:** herramientas según la tarea, acciones de lectura en paralelo, ayudantes para subtareas, detección de
+  bucles, resumen del contexto al llenarse y reparación de llamadas mal formadas. Los límites se deducen de cada modelo.
+- **Proyectos:** lee `AGENTS.md`, `JAYTH.md` y `CLAUDE.md`, y recuerda tus preferencias. Añade habilidades `SKILL.md` y
+  conectores MCP.
+- **Siempre al día:** Jayth, sus motores y sus modelos se actualizan en segundo plano, con vuelta atrás si algo falla.
+
+</details>
 
 ## Así se ve
 
@@ -112,7 +113,7 @@ No hace falta instalar Python ni nada más.
 |---|---|---|
 | Windows 10/11 (64 bits) | [Jayth-Setup-x64.exe](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-Setup-x64.exe) | Ábrelo y sigue el asistente. Se instala para tu usuario, sin permisos de administrador. |
 | Windows, sin instalar | [Jayth-windows-x64-portable.zip](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-windows-x64-portable.zip) | Descomprime y abre `Jayth.exe`. Guarda los datos junto al programa (ideal para un USB). |
-| macOS Apple Silicon (M1–M4) | [Jayth-macos-arm64.dmg](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-macos-arm64.dmg) | Abre el `.dmg` y arrastra Jayth a Aplicaciones. |
+| macOS Apple Silicon (M1 o posterior) | [Jayth-macos-arm64.dmg](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-macos-arm64.dmg) | Abre el `.dmg` y arrastra Jayth a Aplicaciones. |
 | macOS Intel | [Jayth-macos-x64.dmg](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-macos-x64.dmg) | Igual que el anterior. |
 | Linux x86_64 | [Jayth-linux-x86_64.AppImage](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-linux-x86_64.AppImage) | `chmod +x Jayth-*.AppImage` y ábrelo. También hay un [`.tar.gz`](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-linux-x86_64.tar.gz). |
 
@@ -187,7 +188,7 @@ irm https://raw.githubusercontent.com/Json-Tuiran/jayth.ai/main/install.ps1 | ie
 |---|---|
 | Conversaciones (panel izquierdo) | Historial guardado; clic derecho para renombrar o borrar |
 | Modelo | Encender/apagar el motor; **Gestionar modelos…** para añadir, cambiar o borrar modelos |
-| Permisos | Solo lectura · Planificar · Preguntar (por defecto) · Editar archivos · Automático |
+| Permisos | Solo lectura · Planificar · Preguntar · Editar archivos · Automático (de fábrica) |
 | Chat | El agente cuenta lo que va haciendo; cada acción es una línea con su icono que se despliega para ver el comando o el cambio exacto y su resultado |
 | Navegador de Jayth (botón del globo) | Webs que el agente usa a la vista: buscar, pulsar, rellenar formularios (las contraseñas las escribes tú) |
 
@@ -204,7 +205,8 @@ Archivos (leer, escribir, editar, mover, papelera, buscar) · terminal del siste
 macOS y Linux) y procesos en segundo plano · abrir programas/archivos/URLs · documentos e imágenes · web (buscar, leer
 páginas, descargar) y navegador integrado · control del PC (capturas de la pantalla o de una ventana, leer los botones y
 campos de cualquier programa por accesibilidad, clic, arrastrar, teclado, ventanas, portapapeles) · crear y modificar
-imágenes en el propio equipo · conectores MCP.
+imágenes en el propio equipo · voz, música y vídeo · transcribir audio · tareas programadas · ayudantes para subtareas ·
+conectores MCP.
 
 La búsqueda web usa DuckDuckGo. Si este pide un captcha, la app no lo salta y cae a Wikipedia. Para una búsqueda web
 completa añade una clave de Brave Search o tu propio SearXNG en Ajustes.
@@ -325,7 +327,6 @@ compile GitHub Actions y cada versión la aprobará a mano el autor. Detalles, e
 
 ```
 app.py                  entrada de la app de escritorio
-server.py               interfaz web opcional (python server.py --open)
 jayth/
   desktop.py            ventana principal
   chatview.py           cómo se ve el trabajo del agente (actividad, código, comandos y rutas)
