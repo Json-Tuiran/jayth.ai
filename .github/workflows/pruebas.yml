@@ -45,4 +45,4 @@ jobs:
 
       - name: Pruebas
         shell: bash
-        run: python -m unittest discover -s tests
+        run: python tests/correr.py
