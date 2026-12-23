@@ -1244,6 +1244,8 @@ class SetupWizard(QDialog):
             return QMessageBox.warning(self, tr("Falta la clave"), tr("Pega la clave del servicio (paso 2)."))
         if not self.c_ok or not self.c_model.currentText():
             return QMessageBox.warning(self, tr("Prueba la clave"), tr("Pulsa «Probar» para comprobar que la clave funciona."))
+        if core.SET.snapshot()["llm_mode"] != "external" and not ok_to_cut(self, tr("Cambiar de modelo")):
+            return                                       # el modelo local se apaga: el agente podía estar trabajando con él
         import uuid
         from . import providers as PV
         kind, name, url = self._cloud_svc()[:3]

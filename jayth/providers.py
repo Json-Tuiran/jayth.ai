@@ -11,7 +11,7 @@ from . import APP_NAME, core
 from .theme import C
 from .wizard import btn, lbl, run_bg
 from .i18n import tr
-from .widgets import scrollable
+from .widgets import named, scrollable
 
 # (nombre, URL base, dónde se consigue la clave, modelos sugeridos por si el servicio no deja listar)
 TEMPLATES = [
@@ -293,21 +293,21 @@ class ProvidersDialog(QDialog):
         rv.addWidget(scrollable(form), 1)
         v.addWidget(lbl(tr("Usa modelos de servicios en la nube o de tu propio servidor con tu clave de API. La clave se guarda solo en este "
                            "equipo. Las suscripciones de usuario (ChatGPT Plus, Claude Pro…) no sirven aquí: hace falta una clave de API."), "faint"))
-        v.addWidget(QLabel(tr("Servicio")))
         self.tpl = QComboBox()
+        v.addWidget(named(self.tpl, tr("Servicio")))
         for n, u, where, _ in TEMPLATES:
             self.tpl.addItem(n, (u, where))
         self.tpl.activated.connect(self._template)
         v.addWidget(self.tpl)
-        v.addWidget(QLabel(tr("Nombre")))
         self.e_name = QLineEdit()
+        v.addWidget(named(self.e_name, tr("Nombre")))
         v.addWidget(self.e_name)
-        v.addWidget(QLabel(tr("Dirección (termina en /v1)")))
         self.e_url = QLineEdit()
+        v.addWidget(named(self.e_url, tr("Dirección (termina en /v1)")))
         self.e_url.setPlaceholderText("https://…/v1")
         v.addWidget(self.e_url)
-        v.addWidget(QLabel(tr("Clave de API")))
         self.e_key = QLineEdit()
+        v.addWidget(named(self.e_key, tr("Clave de API")))
         self.e_key.setEchoMode(QLineEdit.Password)
         v.addWidget(self.e_key)
         self.where = lbl("", "faint")
@@ -317,11 +317,13 @@ class ProvidersDialog(QDialog):
         row.addWidget(btn(tr("Ver modelos disponibles"), None, self._fetch, "acc_refrescar"))
         v.addLayout(row)
         self.filter = QLineEdit()
+        self.filter.setAccessibleName(tr("Modelos que quieres usar"))
         self.filter.setPlaceholderText(tr("Filtrar o escribir un nombre de modelo y pulsar Enter para añadirlo…"))
         self.filter.textChanged.connect(self._apply_filter)
         self.filter.returnPressed.connect(self._add_typed)
         v.addWidget(self.filter)
         self.models = QListWidget()
+        self.models.setAccessibleName(tr("Modelos que quieres usar"))
         self.models.setObjectName("history")
         self.models.setMinimumHeight(110)
         v.addWidget(self.models, 1)
