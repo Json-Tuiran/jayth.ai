@@ -8,7 +8,7 @@ proyectos) sin tener que leerlas enteras, algo clave con los contextos pequeños
 - Índice en SQLite (biblioteca estándar) dentro de la carpeta de datos: fragmentos de ~1200 caracteres con su archivo y
   línea, y su vector (los primeros 384 valores, renormalizados: el modelo los admite, MRL) para buscar rápido sin numpy.
 - Al actualizar solo se vuelven a leer los archivos que cambiaron."""
-import os, re, json, time, math, array, socket, sqlite3, threading, subprocess, urllib.request
+import os, json, time, math, array, heapq, locale, socket, sqlite3, threading, subprocess, urllib.request
 from . import osys, paths, core, provision as P
 from .i18n import tr
 
@@ -81,12 +81,16 @@ def install(cfg=None):
 
 # ---------------------------------------------------------------- motor de embeddings (llama-server aparte)
 class Engine:
+    IDLE, STEP = 180, 10          # se apaga solo tras 3 minutos sin usarse (libera ~1 GB); cada cuánto lo mira
+
     def __init__(self):
         self.proc, self.port, self.last = None, 0, 0.0
+        self.busy = 0             # peticiones en marcha: mientras haya alguna no se apaga, tarde lo que tarde
         self.lock = threading.Lock()
 
     def alive(self):
-        return self.proc is not None and self.proc.poll() is None
+        proc = self.proc
+        return proc is not None and proc.poll() is None
 
     def start(self, cfg):
         if self.alive():
@@ -98,7 +102,9 @@ class Engine:
         s.bind(("127.0.0.1", 0))
         self.port = s.getsockname()[1]
         s.close()
-        threads = str(max(1, int(cfg.get("threads") or 2) // 2))       # que no le quite todo el procesador al modelo principal
+        n = int(cfg.get("threads") or 2)
+        # que no le quite todo el procesador al modelo principal; con un modelo por API no hay a quién quitárselo
+        threads = str(max(1, n if cfg.get("llm_mode") == "external" else n // 2))
         cmd = [exe, "-m", model_path(cfg), "--embedding", "--pooling", "last", "--host", "127.0.0.1", "--port", str(self.port),
                "-c", "8192", "-b", "8192", "-ub", "8192", "-t", threads, "--no-warmup", "-np", "1"]
         env = dict(os.environ)
@@ -106,40 +112,57 @@ class Engine:
             env["LD_LIBRARY_PATH"] = os.path.dirname(exe) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
         elif osys.MAC:
             env["DYLD_LIBRARY_PATH"] = os.path.dirname(exe) + os.pathsep + env.get("DYLD_LIBRARY_PATH", "")
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                                     cwd=os.path.dirname(exe), env=env, **osys.popen_kwargs())
-        t0 = time.time()
-        while time.time() - t0 < 120:
-            if self.proc.poll() is not None:
-                raise RuntimeError(tr("El buscador por significado no arrancó (código %s).") % self.proc.returncode)
+        proc = self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                            cwd=os.path.dirname(exe), env=env, **osys.popen_kwargs())
+        end = time.time() + max(120, emb(cfg)["size"] / 10e6)          # un disco lento lee unos 10 MB/s
+        while True:
+            if proc.poll() is not None or self.proc is not proc:
+                raise RuntimeError(tr("El buscador por significado no arrancó (código %s).") % proc.returncode)
             try:
                 with urllib.request.urlopen("http://127.0.0.1:%d/health" % self.port, timeout=2) as r:
                     if json.loads(r.read().decode()).get("status") == "ok":
                         break
             except Exception:
                 time.sleep(0.4)
-        threading.Thread(target=self._idle, daemon=True).start()
-
-    def _idle(self):
-        while self.alive():                       # se apaga solo tras 3 minutos sin usarse (libera ~1 GB)
-            time.sleep(10)
-            if time.time() - self.last > 180:
+            if time.time() > end:
                 self.stop()
+                raise RuntimeError(tr("El buscador por significado no respondió a tiempo."))
+        self.last = time.time()
+        threading.Thread(target=self._idle, args=(proc,), daemon=True).start()
+
+    def _idle(self, proc):
+        while self.proc is proc and proc.poll() is None:
+            time.sleep(self.STEP)
+            if self.busy == 0 and time.time() - self.last > self.IDLE and self.lock.acquire(blocking=False):
+                try:
+                    if self.proc is proc and self.busy == 0:
+                        self.stop()
+                finally:
+                    self.lock.release()
 
     def stop(self):
-        if self.alive():
-            osys.kill_tree(self.proc.pid)
-        self.proc = None
+        """Cierra el buscador (solo el proceso que abrió). No espera a la petición en marcha: esa termina con error."""
+        proc, self.proc = self.proc, None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()                       # llama-server no abre otros procesos: no hace falta taskkill, que tarda más
+                proc.wait(3)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
     def embed(self, cfg, texts):
         """Vectores (DIMS valores, longitud 1) de cada texto."""
-        with self.lock:
-            self.start(cfg)
-            self.last = time.time()
-            body = json.dumps({"input": texts, "model": "emb"}).encode()
-            req = urllib.request.Request("http://127.0.0.1:%d/v1/embeddings" % self.port, data=body, headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=600) as r:
-                data = json.loads(r.read().decode())["data"]
+        self.busy += 1
+        try:
+            with self.lock:
+                self.start(cfg)
+                body = json.dumps({"input": texts, "model": "emb"}).encode()
+                req = urllib.request.Request("http://127.0.0.1:%d/v1/embeddings" % self.port, data=body,
+                                             headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=1800) as r:
+                    data = json.loads(r.read().decode())["data"]
+        finally:
+            self.busy -= 1
             self.last = time.time()
         out = []
         for d in sorted(data, key=lambda x: x.get("index", 0)):
@@ -150,6 +173,15 @@ class Engine:
 
 
 ENGINE = Engine()
+
+
+def stop():
+    """Para la actualización del índice (lo ya leído queda guardado y sigue la próxima vez) y cierra el buscador. Rápido y
+    sin efectos si no estaba en marcha: es lo que se llama al cerrar Jayth."""
+    job = INDEX_JOB
+    if job is not None and job.get("running"):
+        job["stop"].set()
+    ENGINE.stop()
 
 
 # ---------------------------------------------------------------- índice
@@ -196,9 +228,39 @@ def read_text(path):
         return harness.read_document(path, 400_000)
     with open(path, "rb") as f:
         raw = f.read(MAX_TEXT + 1)
-    if len(raw) > MAX_TEXT or b"\0" in raw[:4096]:
+    if len(raw) > MAX_TEXT:
         return ""
-    return raw.decode("utf-8", "replace")
+    return decode(raw)
+
+
+def decode(raw):
+    """El texto de un archivo en la codificación en que esté: UTF-8, UTF-16 (lo escriben PowerShell y el Bloc de notas) o
+    la antigua de Windows (Excel aún guarda así sus CSV). Vacío si no es texto."""
+    if raw[:3] == b"\xef\xbb\xbf":
+        return raw[3:].decode("utf-8", "replace")
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16", "replace")
+    head = raw[:4096]
+    if b"\0" in head:                             # ¿UTF-16 sin marca, o un binario con extensión de texto?
+        half = max(1, len(head) // 2)
+        low, high = head[1::2].count(0) / half, head[0::2].count(0) / half
+        if max(low, high) > 0.4 and min(low, high) < 0.05:
+            return raw.decode("utf-16-le" if low > high else "utf-16-be", "replace")
+        return ""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    enc = locale.getpreferredencoding(False)      # la del equipo: en uno japonés o chino no es la occidental
+    if osys.WIN and enc.lower().replace("-", "") not in ("utf8", "cp1252"):
+        try:
+            return raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            pass
+    # un archivo UTF-8 con algún byte suelto se lee como UTF-8: solo se pierde ese byte, no todos los acentos
+    kept = raw.decode("utf-8", "ignore")
+    broken, accents = len(raw) - len(kept.encode("utf-8")), sum(1 for ch in kept if ord(ch) > 127)
+    return raw.decode("utf-8", "replace") if accents > broken else raw.decode("cp1252", "replace")
 
 
 def chunks_of(text):
@@ -218,10 +280,11 @@ def chunks_of(text):
     return out
 
 
-def walk(cfg=None):
-    """Archivos que entran en el índice."""
+def walk(cfg=None, unread=None):
+    """Archivos que entran en el índice. `unread` recibe las carpetas que no se pudieron leer."""
+    fail = (lambda e: unread.append(e.filename)) if unread is not None else None
     for root_dir in folders(cfg):
-        for root, dirs, files in os.walk(root_dir):
+        for root, dirs, files in os.walk(root_dir, onerror=fail):
             dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
             for f in files:
                 ext = os.path.splitext(f)[1].lower()
@@ -233,15 +296,48 @@ class Cancelled(Exception):
     pass
 
 
+def _under(path, dirs):
+    p = os.path.normcase(os.path.abspath(path))
+    return any(p == d or p.startswith(d.rstrip(os.sep) + os.sep) for d in (os.path.normcase(os.path.abspath(x)) for x in dirs))
+
+
+def _unmounted(c, root):
+    """En Linux y Mac el punto de montaje de una unidad desconectada puede seguir ahí, vacío: se nota porque ya no es el
+    mismo dispositivo que la última vez."""
+    try:
+        dev = str(os.stat(root).st_dev)
+        with os.scandir(root) as it:
+            empty = next(it, None) is None
+    except OSError:
+        return True
+    row = c.execute("SELECT v FROM meta WHERE k=?", ("unidad:" + root,)).fetchone()
+    if empty and row is not None and row[0] != dev:
+        return True
+    if not empty and (row is None or row[0] != dev):
+        c.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", ("unidad:" + root, dev))
+    return False
+
+
 def index(cfg=None, progress=None, stop=None):
-    """Actualiza el índice: lee solo lo nuevo o cambiado y olvida lo que ya no existe. Devuelve el resumen."""
+    """Actualiza el índice: lee solo lo nuevo o cambiado y olvida lo que ya no existe. Lo que está en una unidad
+    desconectada se conserva («offline» en el resumen): volver a leerlo todo puede costar horas."""
     cfg = cfg or core.SET.snapshot()
     if not installed(cfg):
         raise RuntimeError(tr("Primero instala el buscador por significado."))
     c = _db()
+    try:
+        return _index(c, cfg, progress, stop)
+    finally:
+        c.close()
+
+
+def _index(c, cfg, progress, stop):
     _same_model(c, cfg)
     known = {p: (m, s) for p, m, s in c.execute("SELECT path, mtime, size FROM files")}
-    files = list(walk(cfg))
+    unread = []
+    files = list(walk(cfg, unread))
+    offline = [r for r in folders(cfg) if _unmounted(c, r)]
+    unread += offline
     seen, todo = set(files), []
     for p in files:
         try:
@@ -250,36 +346,45 @@ def index(cfg=None, progress=None, stop=None):
             continue
         if known.get(p) != (st.st_mtime, st.st_size):
             todo.append((p, st.st_mtime, st.st_size))
-    gone = [p for p in known if p not in seen]
+    gone = [p for p in known if p not in seen and not _under(p, unread)]
     for p in gone:
         c.execute("DELETE FROM chunks WHERE path=?", (p,))
         c.execute("DELETE FROM files WHERE path=?", (p,))
     c.commit()
-    added = 0
+    added, failed = 0, []
+    halted = lambda: stop is not None and stop.is_set()
     for k, (p, mt, sz) in enumerate(todo):
-        if stop is not None and stop.is_set():
-            c.close()
+        if halted():
             raise Cancelled()
         if progress:
             progress(k, len(todo), os.path.basename(p))
         try:
             parts = chunks_of(read_text(p))
-        except Exception:
+        except OSError:                           # abierto por otro programa o la unidad se fue: se conserva lo que había
+            failed.append(p)                      # y se vuelve a intentar la próxima vez
+            continue
+        except Exception:                         # dañado: no se reintenta hasta que cambie
             parts = []
         vecs = []
         for b in range(0, len(parts), 16):
-            vecs += ENGINE.embed(cfg, [t for _, t in parts[b:b + 16]])
+            if halted():
+                raise Cancelled()
+            try:
+                vecs += ENGINE.embed(cfg, [t for _, t in parts[b:b + 16]])
+            except Exception:
+                if halted():                      # stop() cerró el buscador con la petición a medias
+                    raise Cancelled()
+                raise
         c.execute("DELETE FROM chunks WHERE path=?", (p,))
         c.executemany("INSERT INTO chunks (path, line, text, vec) VALUES (?,?,?,?)",
                       [(p, ln, t, v.tobytes()) for (ln, t), v in zip(parts, vecs)])
         c.execute("INSERT OR REPLACE INTO files (path, mtime, size, chunks) VALUES (?,?,?,?)", (p, mt, sz, len(parts)))
         c.commit()
         added += len(parts)
-    c.close()
     _CACHE.clear()
     s = stats()
     core.SET.update({"knowledge_indexed": time.strftime("%Y-%m-%d %H:%M")})
-    return dict(s, updated=len(todo), removed=len(gone), added=added)
+    return dict(s, updated=len(todo) - len(failed), removed=len(gone), added=added, offline=offline, failed=len(failed))
 
 
 _CACHE = {}
@@ -298,6 +403,10 @@ def _vectors():
     return _CACHE["rows"]
 
 
+# producto de dos vectores: en Python 3.12 y posteriores hay uno en C, unas diez veces más rápido
+_dot = getattr(math, "sumprod", None) or (lambda a, b: sum(x * y for x, y in zip(a, b)))
+
+
 def search(query, k=6, cfg=None):
     """Los k fragmentos más parecidos: [{'path', 'line', 'text', 'score'}]."""
     cfg = cfg or core.SET.snapshot()
@@ -305,16 +414,17 @@ def search(query, k=6, cfg=None):
     _same_model(c0, cfg)
     c0.close()
     q = ENGINE.embed(cfg, ["Instruct: %s\nQuery:%s" % (TASK, query)])[0]
-    scored = []
-    for i, path, line, v in _vectors():
-        scored.append((sum(a * b for a, b in zip(q, v)), i, path, line))
-    scored.sort(reverse=True)
-    best = scored[:max(1, int(k))]
+    k = max(1, int(k))
+    # alguno de más: si el índice se está actualizando, un fragmento puede haber desaparecido desde que se leyó
+    best = heapq.nlargest(k * 2 + 8, ((_dot(q, v), i, path, line) for i, path, line, v in _vectors()))
     c = _db()
     out = []
     for sc, i, path, line in best:
         t = c.execute("SELECT text FROM chunks WHERE id=?", (i,)).fetchone()
-        out.append({"path": path, "line": line, "text": t[0] if t else "", "score": round(sc, 3)})
+        if t:
+            out.append({"path": path, "line": line, "text": t[0], "score": round(sc, 3)})
+        if len(out) >= k:
+            break
     c.close()
     return out
 
@@ -325,8 +435,9 @@ INDEX_JOB = None
 def start_index(cfg=None, done=None):
     """Actualiza el índice en segundo plano (INDEX_JOB guarda el avance para la interfaz)."""
     global INDEX_JOB
-    if INDEX_JOB is not None and INDEX_JOB.get("running"):
-        return INDEX_JOB
+    before = INDEX_JOB
+    if before is not None and before.get("running") and not before["stop"].is_set():
+        return before
     job = {"running": True, "text": tr("Buscando archivos…"), "error": "", "result": None, "stop": threading.Event()}
     INDEX_JOB = job
 
@@ -335,6 +446,8 @@ def start_index(cfg=None, done=None):
 
     def run():
         try:
+            while before is not None and before.get("running"):       # la anterior se está parando: después, esta
+                time.sleep(0.05)
             job["result"] = index(cfg, prog, job["stop"])
         except Cancelled:
             job["error"] = tr("Cancelado.")

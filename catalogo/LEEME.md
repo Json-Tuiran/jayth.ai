@@ -16,6 +16,8 @@ las que no entiende.
   - `sha256`: huella del archivo.
 
   Una descarga que no coincide con el tamaño y la huella se rechaza.
+- `musica` y `dictado`: igual, con el `repo` una sola vez. En `musica`, `max_seconds` es la canción más larga que admite el
+  modelo (si falta, 360 s); en `imagen`, `max_side` es el lado mayor en píxeles.
 - `min_app`: la versión mínima de Jayth que sabe usar ese modelo. Las versiones anteriores lo ignoran.
 - `paquetes`: versiones probadas de los entornos de Python. Los nombres son `faster-whisper`, `kokoro-onnx`, `pandas`
   y los demás paquetes de esos entornos. Jayth solo ofrece actualizar un entorno a la versión que fija aquí.

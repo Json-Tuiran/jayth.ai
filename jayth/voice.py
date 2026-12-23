@@ -6,8 +6,8 @@
 - Dictar: se graba con el micrófono (Qt Multimedia) y se transcribe con Whisper (faster-whisper) en un Python aislado
   que Jayth prepara una sola vez con uv, igual que el entorno de análisis. El modelo de voz se descarga la primera vez.
 """
-import os, re, sys, json, time, wave, struct, subprocess, tempfile
-from . import paths, osys
+import os, re, sys, json, time, wave, html, struct, subprocess, tempfile
+from . import paths, osys, habla
 from .i18n import tr
 
 HOME = os.path.join(paths.RUNTIME_DIR, "voice")
@@ -32,8 +32,17 @@ MODELS = _models_text()
 
 
 def auto_model(hw=None):
-    """El modelo del dictado que mejor va en este equipo (el dictado usa el procesador): más núcleos y memoria, más
-    precisión sin que la espera tras hablar se alargue."""
+    """El modelo del dictado que mejor va en este equipo: más núcleos y memoria, más precisión sin que la espera tras
+    hablar se alargue. Con una gráfica que lo pueda llevar, Turbo; pero si el del procesador ya está descargado se sigue
+    con él (cambiar solo sería otra descarga grande sin haberla pedido)."""
+    best = _auto_cpu(hw)
+    if best == "medium" and hw is None and _gpu_dirs() is not None and \
+            (model_ready("large-v3-turbo") or not model_ready("medium")):
+        return "large-v3-turbo"                    # (si la gráfica está llena, en el procesador va como Medium)
+    return best
+
+
+def _auto_cpu(hw=None):
     if hw is None:
         try:
             from . import core
@@ -76,61 +85,141 @@ def dictation_lang(setting):
     return i18n.LANG if i18n.LANG in PROMPTS else ""
 
 
-TRANSCRIBE = r'''
-import sys, json, wave
-import numpy as np
-from faster_whisper import WhisperModel
-wav, size, root, lang = sys.argv[1], sys.argv[2], sys.argv[3], (sys.argv[4] if len(sys.argv) > 4 else "")
-prompt = sys.argv[5] if len(sys.argv) > 5 else "Jayth."
-# el WAV (PCM de 16 bits) se lee aquí mismo y se pasa a 16 kHz mono: así no depende del decodificador de audio
-with wave.open(wav, "rb") as w:
-    ch, rate, n = w.getnchannels(), w.getframerate(), w.getnframes()
-    audio = np.frombuffer(w.readframes(n), dtype=np.int16).astype(np.float32) / 32768.0
-if ch > 1:
-    audio = audio.reshape(-1, ch).mean(axis=1)
-if rate != 16000 and len(audio):
-    audio = np.interp(np.linspace(0, len(audio) - 1, int(len(audio) * 16000 / rate)), np.arange(len(audio)), audio).astype(np.float32)
-from faster_whisper.utils import download_model
-path = download_model(size, cache_dir=root, local_files_only=True)     # ya descargado al preparar el dictado
-model = WhisperModel(path, device="cpu", compute_type="int8")
-segments, info = model.transcribe(audio, language=lang or None, vad_filter=True, beam_size=5, initial_prompt=prompt,
-                                  condition_on_previous_text=False)
-text = " ".join(s.text.strip() for s in segments).strip()
-print("JAYTH_JSON " + json.dumps({"text": text, "language": info.language}, ensure_ascii=False))
-'''
-
-# el dictado encendido: recibe por la entrada una línea JSON por grabación y responde con el texto. El modelo se carga
-# una vez (o cuando se elige otro) y se queda en memoria mientras se use.
-DICTATE_SERVER = r'''
+# El reconocimiento encendido: recibe por la entrada una línea JSON por petición y responde con el texto. El modelo se
+# carga una vez (o cuando se elige otro) y se queda en memoria mientras se use. Un audio largo se lee y se transcribe por
+# tramos, cortando donde hay silencio, así que una reunión de horas ocupa lo mismo que una de cinco minutos.
+#   JAYTH_READY · JAYTH_SEG {start, end, text} por frase · JAYTH_POS {pos, total} · JAYTH_JSON {…} al acabar · JAYTH_ERR
+WHISPER = r'''
 import sys, json, wave
 import numpy as np
 from faster_whisper import WhisperModel
 from faster_whisper.utils import download_model
-root = sys.argv[1]
+root, device, threads, index = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+RATE, PIECE = 16000, 300
 loaded, model = None, None
+
+def say(kind, data):
+    print("JAYTH_%s %s" % (kind, json.dumps(data, ensure_ascii=False)), flush=True)
+
+def load(repo):
+    global loaded, model
+    if repo == loaded:
+        return
+    loaded = model = None                             # suelta el anterior antes de cargar otro
+    path = download_model(repo, cache_dir=root, local_files_only=True)
+    if device == "cuda":
+        model = WhisperModel(path, device="cuda", device_index=index, compute_type="auto")
+        list(model.transcribe(np.zeros(RATE, np.float32), language="en")[0])      # si falta algo de CUDA, se nota aqui
+    else:
+        model = WhisperModel(path, device="cpu", compute_type="int8", cpu_threads=threads)
+    loaded = repo
+
+def wav_blocks(path, info):
+    with wave.open(path, "rb") as w:
+        ch, rate, n = w.getnchannels(), w.getframerate(), w.getnframes()
+        if w.getsampwidth() != 2:
+            raise wave.Error("bits")
+        info["total"] = n / float(rate or 1)
+        while True:
+            a = np.frombuffer(w.readframes(rate * 30), dtype=np.int16).astype(np.float32) / 32768.0
+            if not len(a):
+                return
+            if ch > 1:
+                a = a[:len(a) // ch * ch].reshape(-1, ch).mean(axis=1)
+            if rate != RATE:
+                a = np.interp(np.linspace(0, len(a) - 1, max(1, int(len(a) * RATE / rate))), np.arange(len(a)), a)
+            yield a.astype(np.float32)
+
+def av_blocks(path, info):
+    import av
+    try:
+        box = av.open(path, mode="r", metadata_errors="ignore")
+    except TypeError:                                     # las versiones nuevas ya no tienen esa opcion
+        box = av.open(path, mode="r")
+    with box:
+        if not box.streams.audio:
+            raise ValueError("JAYTH_NO_AUDIO")
+        st = box.streams.audio[0]
+        info["total"] = float(st.duration * st.time_base) if st.duration else (box.duration or 0) / 1e6
+        rs = av.audio.resampler.AudioResampler(format="s16", layout="mono", rate=RATE)
+        frames, bad = box.decode(st), 0
+        while True:
+            try:
+                f = next(frames)
+            except StopIteration:
+                f = None
+            except av.error.InvalidDataError:             # un trozo estropeado no impide leer el resto
+                bad += 1
+                if bad > 5000:
+                    raise
+                continue
+            if f is not None:
+                f.pts = None
+            for r in rs.resample(f):
+                yield r.to_ndarray().reshape(-1).astype(np.float32) / 32768.0
+            if f is None:
+                return
+
+def quiet(x):
+    # donde cortar: el medio segundo mas callado del ultimo tercio, para no partir una palabra
+    w, lo = RATE // 10, len(x) * 2 // 3
+    e = np.square(x[lo:lo + (len(x) - lo) // w * w]).reshape(-1, w).mean(axis=1)
+    if len(e) < 5:
+        return len(x)
+    m = np.convolve(e, np.ones(5), "valid")[::-1]         # (si hay varios iguales, el ultimo)
+    return lo + (len(m) - 1 - int(np.argmin(m)) + 2) * w + w // 2
+
+def pieces(blocks):
+    buf, n, at = [], 0, 0
+    for b in blocks:
+        buf.append(b)
+        n += len(b)
+        if n >= PIECE * RATE:
+            x = np.concatenate(buf)
+            k = quiet(x)
+            yield at / RATE, x[:k]
+            at, buf, n = at + k, [x[k:]], len(x) - k
+    if n:
+        yield at / RATE, np.concatenate(buf)
+
+def blocks(q, info):
+    if q["path"].lower().endswith(".wav"):
+        try:                                              # un WAV normal no necesita el decodificador
+            with wave.open(q["path"], "rb") as w:
+                plain = w.getsampwidth() == 2
+        except Exception:
+            plain = False
+            if q.get("own"):
+                raise
+        if plain:
+            return wav_blocks(q["path"], info)
+    return av_blocks(q["path"], info)
+
+def answer(q):
+    load(q["repo"])
+    info, lang, sure, end, tail = {"total": 0}, q.get("lang") or "", 1.0, 0.0, ""
+    if q.get("path"):
+        for at, x in pieces(blocks(q, info)):
+            segs, about = model.transcribe(x, language=(lang if sure > 0.7 else "") or None, vad_filter=True, beam_size=5,
+                                           initial_prompt=tail or q.get("prompt") or None, condition_on_previous_text=False)
+            if not lang:
+                lang, sure = about.language, about.language_probability
+            for g in segs:
+                t = g.text.strip()
+                if t:
+                    say("SEG", {"start": round(at + g.start, 2), "end": round(at + g.end, 2), "text": t})
+                    tail = (tail + " " + t)[-200:].split(" ", 1)[-1] if q.get("follow") else ""
+                say("POS", {"pos": at + g.end, "total": info["total"]})
+            end = at + len(x) / RATE
+            say("POS", {"pos": end, "total": max(end, info["total"])})
+    say("JSON", {"language": lang, "seconds": round(end, 2)})
+
 print("JAYTH_READY", flush=True)
 for line in sys.stdin:
     try:
-        q = json.loads(line)
-        if q["repo"] != loaded:
-            model = WhisperModel(download_model(q["repo"], cache_dir=root, local_files_only=True), device="cpu", compute_type="int8")
-            loaded = q["repo"]
-        if q.get("wav"):
-            with wave.open(q["wav"], "rb") as w:
-                ch, rate, n = w.getnchannels(), w.getframerate(), w.getnframes()
-                audio = np.frombuffer(w.readframes(n), dtype=np.int16).astype(np.float32) / 32768.0
-            if ch > 1:
-                audio = audio.reshape(-1, ch).mean(axis=1)
-            if rate != 16000 and len(audio):
-                audio = np.interp(np.linspace(0, len(audio) - 1, int(len(audio) * 16000 / rate)), np.arange(len(audio)), audio).astype(np.float32)
-            segments, info = model.transcribe(audio, language=q.get("lang") or None, vad_filter=True, beam_size=5,
-                                              initial_prompt=q.get("prompt") or "Jayth.", condition_on_previous_text=False)
-            text = " ".join(x.text.strip() for x in segments).strip()
-            print("JAYTH_JSON " + json.dumps({"text": text, "language": info.language}, ensure_ascii=False), flush=True)
-        else:
-            print("JAYTH_JSON " + json.dumps({"text": ""}), flush=True)      # solo cargar el modelo (calentar)
+        answer(json.loads(line))
     except Exception as e:
-        print("JAYTH_ERR " + str(e).replace("\n", " ")[:400], flush=True)
+        print("JAYTH_ERR " + (type(e).__name__ + ": " + str(e)).replace("\n", " ")[:400], flush=True)
 '''
 
 DOWNLOAD = r'''
@@ -164,6 +253,10 @@ def _explain(stderr, what):
     key = next((l for l in reversed(lines) if re.search(r"(?i)error|exception|refused|timed? ?out|not found|denied", l)), lines[-1] if lines else "")
     if re.search(r"(?i)connection|resolve|timed? ?out|getaddrinfo|ssl|certificate|offline|LocalEntryNotFound|internet", text):
         return tr("%s: no se pudo descargar el modelo de voz (¿sin internet?). Inténtalo de nuevo con conexión.") % what
+    if "JAYTH_NO_AUDIO" in text:
+        return tr("%s: este archivo no tiene sonido.") % what
+    if re.search(r"InvalidDataError|av\.error|FFmpegError|UnicodeDecodeError: .*av", text):
+        return tr("%s: no se pudo leer el sonido (formato no admitido o archivo dañado).") % what
     if re.search(r"RIFF|wave\.Error|EOFError|unpack requires", text):
         return tr("%s: la grabación está vacía o dañada. Vuelve a intentarlo.") % what
     if re.search(r"(?i)MemoryError|bad allocation|out of memory", text):
@@ -182,21 +275,51 @@ def model_ready(model="base"):
         os.path.isfile(os.path.join(root, "snapshots", d, "model.bin")) for d in os.listdir(os.path.join(root, "snapshots")))
 
 
-def ensure_model(model="base", tries=3):
-    """Descarga (una vez) el modelo de voz elegido, con reintentos."""
+def _folder_size(d):
+    n = 0
+    for r, _, fs in os.walk(d):
+        for f in fs:
+            try:
+                n += os.lstat(os.path.join(r, f)).st_size
+            except OSError:
+                pass
+    return n
+
+
+def ensure_model(model="base", tries=3, progress=None, stop=None):
+    """Descarga (una vez) el modelo de voz elegido, con reintentos. No tiene plazo: en una conexión lenta, uno de 3 GB
+    tarda horas; se reintenta si pasan cinco minutos sin que llegue nada (sigue por donde iba)."""
+    from .provision import Cancelled
     model = resolve_model(model)
     if model_ready(model):
         return
-    script = os.path.join(HOME, "descargar_modelo.py")
+    script, log = os.path.join(HOME, "descargar_modelo.py"), os.path.join(HOME, "descarga_modelo.txt")
     with open(script, "w", encoding="utf-8") as f:
         f.write(DOWNLOAD)
-    err = b""
+    total, d, err = DICT_MODELS[model]["mb"] * 1000 * 1000, model_dir(model), ""
     for _ in range(tries):
-        r = subprocess.run([env_python(), script, DICT_MODELS[model]["repo"], os.path.join(HOME, "models")], capture_output=True, timeout=3600,
-                           env=_env(), **osys.popen_kwargs())
-        if r.returncode == 0 and model_ready(model):
+        with open(log, "w", encoding="utf-8") as out:
+            p = subprocess.Popen([env_python(), script, DICT_MODELS[model]["repo"], os.path.join(HOME, "models")], stdout=out,
+                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=_env(), **osys.popen_kwargs())
+        got, moved = -1, time.time()
+        while p.poll() is None:
+            if stop is not None and stop.is_set():
+                osys.kill_tree(p.pid)
+                raise Cancelled()
+            n = _folder_size(d)
+            if n != got:
+                got, moved = n, time.time()
+                if progress:
+                    progress(min(n, total), total, "")
+            elif time.time() - moved > 300:
+                osys.kill_tree(p.pid)
+                p.wait(10)
+                break
+            time.sleep(0.4)
+        if p.returncode == 0 and model_ready(model):
             return
-        err = r.stderr or r.stdout
+        with open(log, encoding="utf-8", errors="replace") as f:
+            err = f.read() or "timed out"
     raise RuntimeError(_explain(err, tr("No se pudo preparar el dictado")))
 
 
@@ -209,6 +332,19 @@ def stt_ready():
     return os.path.isfile(env_python()) and os.path.isfile(os.path.join(HOME, "ready.json"))
 
 
+ENV_MB = 130 if osys.WIN else 140          # el Python aislado y sus paquetes (tamaños de PyPI, sin contar el modelo)
+
+
+def dictation_size(cfg=None):
+    """Megas (de un millón de bytes) que bajará de verdad preparar el dictado con los ajustes de `cfg`: solo lo que falte.
+    0 si ya está todo."""
+    if cfg is None:
+        from . import core
+        cfg = core.SET.snapshot()
+    model = resolve_model(cfg.get("voice_model") or "auto")
+    return (0 if stt_ready() else ENV_MB) + (0 if model_ready(model) else DICT_MODELS[model]["mb"])
+
+
 def ensure_stt(progress=None, stop=None, model="base"):
     """Prepara (una vez) el Python aislado con faster-whisper y descarga el modelo de voz."""
     from . import analysis
@@ -216,36 +352,93 @@ def ensure_stt(progress=None, stop=None, model="base"):
         analysis.make_env(HOME, ["faster-whisper"], progress, stop)
         with open(os.path.join(HOME, "ready.json"), "w") as f:
             json.dump({"ok": True}, f)
-    ensure_model(model if model in MODELS else "base")
+    ensure_model(model, progress=progress, stop=stop)
     return env_python()
 
 
-class DictationWorker:
-    """El dictado encendido con el modelo cargado: el primer dictado lo arranca (unos segundos) y los siguientes van
-    directos. Se apaga solo tras IDLE segundos sin usarse, para devolver la memoria (Medium ocupa ~1 GB)."""
-    IDLE = 300
+# --- con qué se reconoce: la gráfica si es NVIDIA, tiene sitio y están sus bibliotecas; si no, el procesador entero
+_GPU = {"bad": False}                      # falló con la gráfica: en esta sesión, con el procesador
 
-    def __init__(self):
+
+def _gpu_dirs():
+    """Carpetas con las bibliotecas de CUDA 12 que pide faster-whisper (las trae el motor de Jayth para NVIDIA), una lista
+    vacía si están en el sistema, o None si aquí no se puede usar la gráfica."""
+    import glob
+    from . import core, hardware
+    if osys.MAC or _GPU["bad"] or not hardware._nvidia_smi():
+        return None
+    cfg = core.SET.snapshot()
+    if cfg.get("backend") != "cuda" and cfg.get("llm_mode") != "external":
+        return None                        # el usuario (o la medición) prefirió no usarla
+    lib = "cublas64_12.dll" if osys.WIN else "libcublas.so.12"
+    dirs = [os.path.dirname(cfg["llama_exe"])] if cfg.get("llama_exe") else []
+    dirs += glob.glob(os.path.join(paths.RUNTIME_DIR, "llama-*cuda*")) + glob.glob(os.path.join(paths.RUNTIME_DIR, "imagen", "cuda*"))
+    dirs = [d for d in dirs if os.path.isfile(os.path.join(d, lib)) or os.path.isfile(os.path.join(d, "bin", lib))]
+    if dirs:
+        return [x for d in dirs[:1] for x in (d, os.path.join(d, "bin")) if os.path.isdir(x)]
+    var = os.environ.get("PATH" if osys.WIN else "LD_LIBRARY_PATH") or ""
+    seen = var.split(os.pathsep) + ([] if osys.WIN else ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/local/cuda/lib64"])
+    return [] if any(d and os.path.isfile(os.path.join(d, lib)) for d in seen) else None
+
+
+def _gpu_free():
+    """(memoria libre en bytes, número) de la gráfica NVIDIA con más sitio ahora mismo."""
+    from . import hardware
+    out = hardware._run([hardware._nvidia_smi(), "--query-gpu=memory.free", "--format=csv,noheader,nounits"], 8)
+    free = [int(x) for x in re.findall(r"^\s*(\d+)\s*$", out, re.M)]
+    return max(((n << 20, i) for i, n in enumerate(free)), default=(0, 0))
+
+
+def device_for(mb):
+    """Dónde reconocer con un modelo de `mb` megas: {device, threads, index, dirs}."""
+    from . import core
+    cfg = core.SET.snapshot()
+    d = {"device": "cpu", "index": 0, "dirs": [],
+         "threads": int(cfg.get("threads") or core._hardware().get("cores") or os.cpu_count() or 4)}
+    dirs = _gpu_dirs()
+    if dirs is not None:
+        free, i = _gpu_free()
+        if free > (mb * 1.3 + 700) * 1e6:   # si el modelo de texto ya la llena, apretarlo lo haría más lento a él
+            d.update(device="cuda", index=i, dirs=dirs)
+    return d
+
+
+class _Failed(RuntimeError):
+    """Un fallo del reconocimiento. `content`: la culpa es del archivo (sin sonido, dañado…), no del motor."""
+    def __init__(self, raw, what):
+        super().__init__(_explain(raw, what))
+        self.content = bool(re.search(r"JAYTH_NO_AUDIO|InvalidDataError|wave\.Error|EOFError|valid language|^Error: ", raw))
+
+
+class DictationWorker:
+    """El reconocimiento encendido con el modelo cargado: la primera petición lo arranca (unos segundos) y las siguientes
+    van directas. Se apaga solo tras `idle` segundos sin usarse, para devolver la memoria (Medium ocupa ~1 GB)."""
+
+    def __init__(self, idle=300, helper=None):
         import threading
-        self.proc, self.last = None, 0.0
+        self.idle, self.helper = idle, helper
+        self.proc, self.last, self.gpu = None, 0.0, False
         self.lock = threading.Lock()
 
-    def _start(self):
+    def _start(self, dev):
         import threading
-        if self.proc is not None and self.proc.poll() is None:
-            return
         script = os.path.join(HOME, "dictar.py")
         with open(script, "w", encoding="utf-8") as f:
-            f.write(DICTATE_SERVER)
-        self.errlog = os.path.join(HOME, "ultimo_error.txt")
+            f.write(WHISPER)
+        self.errlog = os.path.join(HOME, "error_%s.txt" % ("dictado" if self.helper else "transcribir"))
+        env = _env()
+        if dev["dirs"]:
+            var = "PATH" if osys.WIN else "LD_LIBRARY_PATH"
+            env[var] = os.pathsep.join(dev["dirs"] + [env.get(var) or ""])
         err = open(self.errlog, "w", encoding="utf-8")
         try:
-            self.proc = subprocess.Popen([env_python(), script, os.path.join(HOME, "models")], stdin=subprocess.PIPE,
-                                         stdout=subprocess.PIPE, stderr=err, env=_env(), cwd=HOME, text=True, encoding="utf-8",
-                                         bufsize=1, **osys.popen_kwargs(interactive=True))
+            self.proc = subprocess.Popen([env_python(), script, os.path.join(HOME, "models"), dev["device"], str(dev["threads"]),
+                                          str(dev["index"])], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=env,
+                                         cwd=HOME, text=True, encoding="utf-8", bufsize=1, **osys.popen_kwargs(interactive=True))
         finally:
             err.close()
-        guard = threading.Timer(120, self.close)          # si se queda colgado al arrancar, se cierra (readline termina)
+        self.gpu = dev["device"] == "cuda"
+        guard = threading.Timer(120, self._close)         # si se queda colgado al arrancar, se cierra (readline termina)
         guard.daemon = True
         guard.start()
         try:
@@ -253,47 +446,108 @@ class DictationWorker:
         finally:
             guard.cancel()
         if not line.startswith("JAYTH_READY"):
-            self.close()
-            raise RuntimeError(_explain(open(self.errlog, encoding="utf-8", errors="replace").read(), tr("No se pudo preparar el dictado")))
-        threading.Thread(target=self._idle, daemon=True).start()
+            self._close()
+            raise RuntimeError(_explain(self._errors(), tr("No se pudo preparar el dictado")))
+        self.last = time.time()
+        threading.Thread(target=self._idle, args=(self.proc,), daemon=True).start()
 
-    def _idle(self):
-        while self.proc is not None and self.proc.poll() is None:
-            time.sleep(15)
-            if time.time() - self.last > self.IDLE and not self.lock.locked():
-                self.close()
+    def _errors(self):
+        try:
+            with open(self.errlog, encoding="utf-8", errors="replace") as f:
+                return f.read()[-8000:]
+        except OSError:
+            return ""
 
-    def ask(self, q, timeout=600):
-        """Manda una petición y espera su respuesta: {'text', 'language'}."""
+    def _idle(self, proc):
+        while self.proc is proc and proc.poll() is None:
+            time.sleep(min(15, self.idle))
+            if time.time() - self.last > self.idle and self.lock.acquire(blocking=False):
+                try:
+                    if self.proc is proc:
+                        self._close()
+                finally:
+                    self.lock.release()
+
+    def ask(self, q, timeout=600, on=None, cut=None):
+        """Manda una petición y espera su respuesta: {'text', 'segments', 'language', 'seconds'}. `on(pos, total, frase)`
+        recibe el avance; `timeout`: segundos sin ninguna noticia; `cut` (Cut) la corta. Con la gráfica, si falla se repite
+        con el procesador."""
+        mb = next((m["mb"] for m in DICT_MODELS.values() if m["repo"] == q.get("repo")), 1000)
+        while not self.lock.acquire(timeout=0.2):          # hay otra en marcha: se espera, salvo que se cancele
+            if cut is not None and cut.off:
+                raise RuntimeError(tr("Cancelado."))
+        try:
+            try:
+                return self._ask(q, mb, timeout, on, cut)
+            except RuntimeError as e:
+                if not self.gpu or getattr(e, "content", False) or cut is not None and cut.off:
+                    raise
+                _GPU["bad"] = True
+                self._close()
+                return self._ask(q, mb, timeout, on, cut)
+        finally:
+            self.lock.release()
+
+    def _ask(self, q, mb, timeout, on, cut):
         import threading
-        with self.lock:
-            self._start()
-            self.last = time.time()
-            self.proc.stdin.write(json.dumps(q, ensure_ascii=False) + "\n")
-            self.proc.stdin.flush()
-            guard = threading.Timer(timeout, self.close)
-            guard.daemon = True
-            guard.start()
-            try:
-                line = self.proc.stdout.readline() if self.proc is not None else ""
-            finally:
-                guard.cancel()
-            self.last = time.time()
-        if line.startswith("JAYTH_JSON "):
-            return json.loads(line[11:])
-        self.close()
-        raise RuntimeError(_explain(line[10:] if line.startswith("JAYTH_ERR") else "", tr("No se pudo transcribir")))
+        if self.proc is None or self.proc.poll() is not None:
+            self._start(device_for(mb))
+        proc, over, segs = self.proc, threading.Event(), []
+        if cut is not None:
+            cut.bind(self._close)
 
-    def close(self):
-        if self.proc is not None and self.proc.poll() is None:
+        def watch():                                       # colgado: ni una frase ni un avance en todo el plazo
+            while not over.wait(1):
+                if time.time() - self.last > timeout:
+                    return self._close()
+        self.last = time.time()
+        threading.Thread(target=watch, daemon=True).start()
+        line = ""
+        try:
+            proc.stdin.write(json.dumps(q, ensure_ascii=False) + "\n")
+            proc.stdin.flush()
+            for line in iter(proc.stdout.readline, ""):
+                self.last = time.time()
+                if line.startswith("JAYTH_SEG "):
+                    segs.append(json.loads(line[10:]))
+                elif line.startswith("JAYTH_POS "):
+                    d = json.loads(line[10:])
+                    if on is not None:
+                        on(d["pos"], d["total"], segs[-1]["text"] if segs else "")
+                elif line.startswith("JAYTH_JSON "):
+                    return dict(json.loads(line[11:]), segments=segs, text=" ".join(x["text"] for x in segs))
+                elif line.startswith("JAYTH_ERR"):
+                    break
+        except (OSError, ValueError):
+            line = ""
+        finally:
+            over.set()
+            if cut is not None:
+                cut.undo = None
+        if cut is not None and cut.off:
+            raise RuntimeError(tr("Cancelado."))
+        e = _Failed(line[10:] if line.startswith("JAYTH_ERR") else self._errors(), tr("No se pudo transcribir"))
+        if not e.content:                                  # (con un archivo malo, el modelo sigue cargado y sano)
+            self._close()
+        raise e
+
+    def _close(self):
+        proc, self.proc = self.proc, None
+        if proc is not None and proc.poll() is None:
             try:
-                osys.kill_tree(self.proc.pid)
+                osys.kill_tree(proc.pid)
             except Exception:
                 pass
-        self.proc = None
+
+    def close(self):
+        """Cierra este proceso (y el de los archivos, si lo lleva)."""
+        self._close()
+        if self.helper is not None:
+            self.helper.close()
 
 
-DICTATION = DictationWorker()
+FILES = DictationWorker(idle=60)                  # los archivos van aparte: una reunión de una hora no bloquea el micrófono
+DICTATION = DictationWorker(helper=FILES)
 
 
 def warm_dictation(model="auto"):
@@ -315,27 +569,102 @@ def warm_dictation(model="auto"):
 
 def transcribe(wav_path, model="base", lang="", timeout=600):
     """Texto de una grabación (si falta el modelo elegido, lo descarga antes). `lang`: el ajuste «Idioma del dictado»
-    ('' = el de la interfaz, 'auto' = detectarlo, o un código)."""
-    if not stt_ready():
-        raise RuntimeError(tr("El dictado aún no está preparado."))
-    model = resolve_model(model)
-    ensure_model(model)
-    lang = dictation_lang(lang)
+    ('' = el de la interfaz, 'auto' = detectarlo, o un código). Una grabación hecha por Recorder se borra al terminar."""
     try:
-        return DICTATION.ask({"repo": DICT_MODELS[model]["repo"], "wav": os.path.abspath(wav_path), "lang": lang,
-                              "prompt": PROMPTS.get(lang, "Jayth.")}, timeout)["text"]
-    except RuntimeError:
-        pass                                            # si el dictado encendido falla, como antes: un proceso para esta grabación
-    script = os.path.join(HOME, "transcribir.py")
-    with open(script, "w", encoding="utf-8") as f:
-        f.write(TRANSCRIBE)
-    r = subprocess.run([env_python(), script, wav_path, DICT_MODELS[model]["repo"], os.path.join(HOME, "models"), lang, PROMPTS.get(lang, "Jayth.")],
-                       capture_output=True, timeout=timeout, env=_env(), **osys.popen_kwargs())
-    out = r.stdout.decode("utf-8", "replace")
-    for line in out.splitlines():
-        if line.startswith("JAYTH_JSON "):
-            return json.loads(line[11:])["text"]
-    raise RuntimeError(_explain(r.stderr or r.stdout, tr("No se pudo transcribir")))
+        if not stt_ready():
+            raise RuntimeError(tr("El dictado aún no está preparado."))
+        model = resolve_model(model)
+        ensure_model(model)
+        lang = dictation_lang(lang)
+        q = {"repo": DICT_MODELS[model]["repo"], "path": os.path.abspath(wav_path), "own": True, "lang": lang,
+             "prompt": PROMPTS.get(lang, "Jayth.")}
+        try:
+            return DICTATION.ask(q, timeout)["text"]
+        except RuntimeError as e:
+            if getattr(e, "content", False):
+                raise
+            return DICTATION.ask(q, timeout)["text"]       # un tropiezo del proceso encendido: otra vez, con uno nuevo
+    finally:
+        if wav_path in _OWN:                               # es la voz del usuario: no se queda en la carpeta temporal
+            _OWN.discard(wav_path)
+            try:
+                os.remove(wav_path)
+            except OSError:
+                pass
+
+
+MEDIA_EXT = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".flac", ".wma", ".amr", ".aiff", ".aif", ".mka",
+             ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".mpg", ".mpeg", ".3gp", ".ts"}
+
+
+def transcribe_file(path, lang="", stamps=True, progress=None, stop=None):
+    """El texto de un audio o un vídeo, dure lo que dure: {"text", "segments": [{"start", "end", "text"}], "lang",
+    "seconds"}. Con `stamps`, cada párrafo del texto empieza por su momento ([12:05]). `lang`: código del idioma ('' = lo
+    detecta). `progress(segundos, total, última frase)`; `stop` (Event) lo cancela. No descarga nada: si falta el modelo
+    del dictado, lo dice."""
+    from . import core, i18n
+    if not os.path.isfile(path):
+        raise RuntimeError(tr("No existe el archivo %s.") % path)
+    model = resolve_model(core.SET.snapshot().get("voice_model") or "auto")
+    have = sorted((k for k in DICT_MODELS if model_ready(k)), key=lambda k: DICT_MODELS[k]["mb"])
+    if not stt_ready() or not have:
+        raise RuntimeError(tr("Para transcribir hace falta el dictado, que aún no está preparado: pulsa el micrófono del chat "
+                              "y se descarga una sola vez (%s).") % i18n.size(dictation_size() * 1000 * 1000))
+    model = model if model in have else have[-1]
+    lang = "" if str(lang or "").lower() == "auto" else str(lang or "").strip().lower()
+    q = {"repo": DICT_MODELS[model]["repo"], "path": os.path.abspath(path), "lang": lang, "follow": True}
+    if lang in PROMPTS:
+        q["prompt"] = PROMPTS[lang].split("Jayth", 1)[1].lstrip(".。，, ")
+    with Cut(stop) as cut:
+        r = FILES.ask(q, 900, progress, cut)
+    return {"text": transcript(r["segments"], stamps), "segments": r["segments"], "lang": r["language"], "seconds": r["seconds"]}
+
+
+def clock(s):
+    s = int(s)
+    return "%d:%02d:%02d" % (s // 3600, s // 60 % 60, s % 60) if s >= 3600 else "%02d:%02d" % (s // 60, s % 60)
+
+
+def transcript(segments, stamps=True):
+    """Las frases, en párrafos: uno nuevo tras una pausa o cuando el anterior ya es largo."""
+    out, cur, at, end = [], "", 0.0, 0.0
+    for g in segments:
+        if cur and (g["start"] - end >= 1.5 or len(cur) > 600) and (cur[-1] in _ENDS or len(cur) > 1200):
+            out.append((at, cur))
+            cur = ""
+        if not cur:
+            at = g["start"]
+        cur = (cur + " " + g["text"]).strip()
+        end = g["end"]
+    if cur:
+        out.append((at, cur))
+    return "\n\n".join(("[%s] " % clock(a) if stamps else "") + t for a, t in out)
+
+
+def srt(segments, width=84):
+    """Subtítulos .srt: las frases largas se reparten en varios, cada uno el tiempo que le toca por su longitud."""
+    def ms(s):
+        n = max(0, int(round(s * 1000)))
+        return "%02d:%02d:%02d,%03d" % (n // 3600000, n // 60000 % 60, n // 1000 % 60, n % 1000)
+    out = []
+    for g in segments:
+        lines, cjk = [""], bool(re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", g["text"]))
+        wide = width // 2 if cjk else width                # en japonés y chino cada letra ocupa el doble y no hay espacios
+        for w in (list(g["text"]) if cjk else g["text"].split()):
+            sep = "" if cjk or not lines[-1] else " "
+            if lines[-1] and len(lines[-1]) + len(w) + 1 > wide:
+                lines.append(w)
+            else:
+                lines[-1] += sep + w
+        n, t = sum(len(x) for x in lines) or 1, g["start"]
+        for x in lines:
+            d = (g["end"] - g["start"]) * len(x) / n
+            out.append("%d\n%s --> %s\n%s\n" % (len(out) + 1, ms(t), ms(t + d), x))
+            t += d
+    return "\n".join(out)
+
+
+_OWN = set()                               # grabaciones del dictado hechas por Recorder: se borran al transcribirlas
 
 
 class Recorder:
@@ -425,7 +754,14 @@ class Recorder:
             pcm = raw
         if len(pcm) < rate * ch * 2 * 0.3:           # menos de 0,3 s: nada que transcribir
             return None
-        path = path or os.path.join(tempfile.gettempdir(), "jayth_dictado.wav")
+        if not path:                                 # (una por dictado: dos ventanas no se pisan)
+            fd, path = tempfile.mkstemp(prefix="jayth_dictado_", suffix=".wav")
+            os.close(fd)
+            _OWN.add(path)
+            try:                                     # la que dejaban las versiones anteriores
+                os.remove(os.path.join(tempfile.gettempdir(), "jayth_dictado.wav"))
+            except OSError:
+                pass
         with wave.open(path, "wb") as w:
             w.setnchannels(ch)
             w.setsampwidth(2)
@@ -438,12 +774,29 @@ class Recorder:
 # Lo que se ve en el chat no es lo que hay que decir: una respuesta trae Markdown, código, rutas, comandos, tablas,
 # enlaces, emojis, comillas y abreviaturas. speakable() lo convierte en prosa (estructura, igual en todos los idiomas)
 # y spoken() lo ajusta al idioma de la voz (abreviaturas, símbolos, unidades y cómo se pronuncian algunas palabras).
-_EMOJI = re.compile("[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U00002B00-\U00002BFF️‍⃣]")
-_PATH = re.compile(r"(?<![\w/\\])(?!\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b)(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{1,2}[\\/]|/(?=[\w.-]+/))[^\s`\"'«»“”<>|,;)]+"
-                   r"|(?<![\w/\\])(?!\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b)(?:[\w.-]+[\\/]){2,}[\w.-]+")
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U00002B00-\U00002BFF\u23E9-\u23FA\u231A\u231B️‍⃣]")
+_PATH = re.compile(r"(?<![\w/\\€$£%)])(?!\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b)(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{1,2}[\\/]|/(?=[\w.-]+/))[^\s`\"'«»“”<>|,;)]+"
+                   r"|(?<![\w./\\-])(?!\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b)(?:[\w.-]+[\\/]){2,}[\w.-]+")
+# «src/jayth/voice.py» es una ruta y «inglés/francés/alemán» una lista: de una ruta se dice solo el nombre, así que hay
+# que estar seguro. Lo delatan la barra invertida, una extensión, un guion bajo o una carpeta de las de siempre
+_PATH_SIGN = re.compile(r"(?i)\\|\.[a-z]\w{0,5}$|_|(?:^|/)(?:src|usr|etc|var|bin|lib|home|opt|tmp|mnt|dev|app|apps|docs?|tests?|dist|build|"
+                        r"public|assets|static|packages|components|node_modules|scripts|config|data|models|images|users|downloads)/|/\.")
+_HTML = re.compile(r"</?(?:a|abbr|article|aside|audio|b|big|blockquote|body|br|button|center|code|dd|del|details|div|dl|dt|em|embed|figcaption|"
+                   r"figure|font|footer|form|h[1-6]|head|header|hr|html|i|iframe|img|input|ins|kbd|label|li|link|main|mark|meta|nav|object|ol|"
+                   r"option|p|picture|pre|q|s|samp|script|section|select|small|source|span|strike|strong|style|sub|summary|sup|svg|table|"
+                   r"tbody|td|textarea|tfoot|th|thead|title|tr|tt|u|ul|var|video)(?:\s+[\w:-]+(?:\s*=\s*(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"'<>]+))?)*"
+                   r"\s*/?>|<!--.*?-->|<!doctype[^>]*>", re.I | re.S)
 _URL = re.compile(r"\b(?:https?://|www\.)([^\s/)>\]]+)[^\s)>\]]*")
 _CODE_LANGS_SHELL = {"bash", "sh", "shell", "zsh", "powershell", "ps1", "pwsh", "cmd", "bat", "console", "terminal"}
 _ENDS = ".!?…:;,。！？，；：、"
+
+
+def _path_words(m):
+    """Una ruta, por su último nombre; una lista de palabras con barras, entera."""
+    p = m.group(0)
+    if re.match(r"[A-Za-z]:|[\\/~.]", p) or _PATH_SIGN.search(p.rstrip(".,:;")):
+        return _base(p)
+    return p.replace("/", ", ")
 
 
 def _base(path):
@@ -498,7 +851,7 @@ def _mark(kind, text):
 
 def plain(txt):
     """El texto sin las marcas de idioma (para la voz del sistema, Azure, un servidor por API o para mostrarlo)."""
-    return re.sub("\x04(\\w+)\x05", r"\1.", _MARK.sub(lambda m: m.group(2), txt or ""))
+    return re.sub("[\x06\x07\x0e\x0f]", "", re.sub("\x04(\\w+)\x05", r"\1.", _MARK.sub(lambda m: m.group(2), txt or "")))
 
 
 def runs(txt, lang):
@@ -526,7 +879,8 @@ def runs(txt, lang):
 
 def _table(rows):
     """Una tabla Markdown leída por filas: «celda, celda, celda.»; las muy largas, las primeras y cuántas faltan."""
-    cells = [[c.strip() for c in r.strip().strip("|").split("|")] for r in rows]
+    flag = lambda c: "\x06" if re.fullmatch("[✅✔✓☑]\ufe0f?", c) else "\x07" if re.fullmatch("[❌✖✗✘]\ufe0f?", c) else c    # sí y no
+    cells = [[flag(c.strip()) for c in r.strip().strip("|").split("|")] for r in rows]
     cells = [r for r in cells if not all(re.fullmatch(r":?-{2,}:?", c or "-") for c in r)]
     out = [", ".join(c for c in r if c) + "." for r in cells[:7] if any(r)]
     if len(cells) > 7:
@@ -546,6 +900,8 @@ def speakable(md):
         return "\n\n\x00%s\x00\n\n" % tr("bloque de código")
     t = re.sub(r"^[ \t]*(```|~~~)[^\n]*\n.*?(?:^[ \t]*\1[ \t]*$|\Z)", code_block, t, flags=re.S | re.M)
     t = re.sub(r"<think>.*?</think>", " ", t, flags=re.S)
+    if "&" in t:
+        t = html.unescape(t).replace("\xa0", " ")                                 # &amp; &nbsp; &lt;
     lines, out, tab = t.split("\n"), [], []
     for ln in lines + [""]:
         if re.match(r"^\s*\|.*\|\s*$", ln):
@@ -558,20 +914,28 @@ def speakable(md):
     t = "\n".join(out)
     t = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", t)                                  # imágenes
     t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)                               # enlaces: su texto
+    t = re.sub(r"\[\^[\w-]+\]:?", "", t)                                          # llamadas a notas al pie
+    t = re.sub(r"(?m)^(\s*[-*+]\s+)\[([ xX])\]\s+", lambda m: m.group(1) + ("\x0f: " if m.group(2) == " " else "\x0e: "), t)
     t = re.sub(r"`([^`\n]+)`", lambda m: _mark("c", _inline_code(m.group(1))), t)
     t = _URL.sub(lambda m: re.sub(r"^www\.", "", m.group(1)).rstrip(".,:;!?") + (m.group(0)[-1] if m.group(0)[-1] in ".,:;!?" else ""),
                t)                                                                # direcciones: solo el sitio
-    t = _PATH.sub(lambda m: _base(m.group(0)), t)
+    t = _HTML.sub(" ", t)                                                        # etiquetas HTML sueltas
+    t = _PATH.sub(_path_words, t)
+    t = re.sub(r"\s*(?:→|⟶|=>|->|⇒|➜|➔|➡️?|›)\s*", ", ", t)
     t = _EMOJI.sub("", t)
-    t = re.sub(r"<[^>\n]{1,40}>", " ", t)                                        # etiquetas HTML sueltas
+    t = re.sub(r"<([^\W\d][\w .-]{0,38})>", r"\1", t)                              # «<tu nombre>»: un hueco para rellenar, se lee
+    t = re.sub(r"(?<!\w)[:;]-?[)(DPp](?!\w)", "", t)                              # :) ;-)
     t = re.sub(r"[\[\]]", "", t)                                                  # corchetes que no eran un enlace
     t = re.sub(r"\\+", " ", t)                                                     # barras invertidas de rutas a medias
-    t = re.sub(r"\s*(?:→|⟶|=>|->|⇒|➜|➔|›)\s*", ", ", t)
-    t = re.sub(r"\s+[—–]\s+", ", ", t)
+    t = re.sub(r"(?m)^\s*[—–]\s*(?=\S)", "", t)                                   # raya de diálogo
+    t = re.sub(r"\s+(?:[—–]|--)\s+|\s*—\s*|(?<=[^\s\d])[ \t]+-[ \t]+(?=\S)", ", ", t)
+    t = re.sub(r"[ \t]+[·•|][ \t]+", ", ", t)
     t = re.sub(r"«([^«»\n]{1,200})»|“([^“”\n]{1,200})”|„([^„“\n]{1,200})“|\"([^\"\n]{1,200})\"|「([^「」\n]{1,200})」",
                lambda m: _mark("q", next(g for g in m.groups() if g is not None)), t)
     t = re.sub(r"[«»“”„\"「」『』]", "", t)
     t = re.sub(r"(?<![\w])'|'(?![\w])", "", t)                                    # comillas simples, no apóstrofos
+    # «A. Pérez» al principio de una línea es un nombre; «A.» y debajo «B.», dos opciones
+    letters = {m.group(1).upper() for m in re.finditer(r"(?m)^\s*(?:[-*+•]\s+)?(?:\*\*|__)?([A-Za-z])\.(?:\*\*|__)?\s", t)}
     paras, cur = [], []
     for ln in t.split("\n"):
         s = ln.strip()
@@ -583,16 +947,19 @@ def speakable(md):
         head = re.match(r"^#{1,6}\s+", s)
         s = re.sub(r"^((?:#{1,6}|[-*+•])\s+)?(\*\*|__)(?=\S)", r"\1", s)        # «**B) …**»: la negrita no tapa la opción
         lab = re.match(r"^(?:[-*+•]\s+)?(\d{1,3}|[A-Za-z])[.)](?:\*\*|__)?\s+(?=\S)", s)                  # 1. / 2) / a) / B.: una opción o un paso
+        if lab and lab.group(1).isalpha() and "." in lab.group(0) and len(letters) < 2:
+            lab = None
         if lab:                                  # su letra o número, con pausa: «Opción B. …», «2. …» (ver _label)
             s = "\x04%s\x05 %s" % (lab.group(1).upper(), s[lab.end():])
         s = re.sub(r"^(?:#{1,6}|>+|[-*+•])\s+", "", s)
-        s = re.sub(r"(?<!\w)[*_~]{1,3}(?=\S)|(?<=\S)[*_~]{1,3}(?!\w)", "", s)      # negritas y cursivas
+        s = re.sub(r"(?<!\w)(?:[*_]{1,3}|~~)(?=\S)|(?<=\S)(?:[*_]{1,3}|~~)(?!\w)", "", s)      # negritas, cursivas y tachado
         s = re.sub(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])", " ", s)
         s = re.sub(r"[ \t]+", " ", s).strip()
         if not s:
             continue
         if s[-1] not in _ENDS:
-            s += "."                     # cada línea es una frase (títulos, opciones, líneas sin punto final)
+            # cada línea es una frase (títulos, opciones, líneas sin punto final)
+            s += "。" if re.search("[\u3040-\u30ff\u4e00-\u9fff][\"'」』)）\x03]*$", s) else "."
         if head:                                                                 # un título abre su propio párrafo
             if cur:
                 paras.append(" ".join(cur))
@@ -612,45 +979,6 @@ def speakable(md):
     return "\n\n".join(res).strip()
 
 
-# abreviaturas, símbolos y unidades por idioma (lo que el motor de voz leería mal o letra a letra)
-_ABBR = {
-    "es": {"p. ej.": "por ejemplo", "p.ej.": "por ejemplo", "etc.": "etcétera", "aprox.": "aproximadamente", "Sr.": "señor",
-           "Sra.": "señora", "Dr.": "doctor", "Dra.": "doctora", "núm.": "número", "pág.": "página", "tel.": "teléfono",
-           "máx.": "máximo", "mín.": "mínimo", "vs.": "contra", "EE. UU.": "Estados Unidos", "Ud.": "usted", "Uds.": "ustedes"},
-    "en": {"e.g.": "for example", "i.e.": "that is", "etc.": "et cetera", "vs.": "versus", "approx.": "approximately",
-           "Mr.": "Mister", "Mrs.": "Missus", "Dr.": "Doctor", "No.": "number", "min.": "minimum", "max.": "maximum"},
-    "pt": {"p. ex.": "por exemplo", "etc.": "etcétera", "aprox.": "aproximadamente", "Sr.": "senhor", "Sra.": "senhora",
-           "nº": "número", "pág.": "página"},
-    "fr": {"p. ex.": "par exemple", "etc.": "et cetera", "env.": "environ", "M.": "Monsieur", "Mme": "Madame", "n°": "numéro"},
-    "de": {"z. B.": "zum Beispiel", "z.B.": "zum Beispiel", "usw.": "und so weiter", "bzw.": "beziehungsweise", "ca.": "circa",
-           "d. h.": "das heißt", "Nr.": "Nummer"},
-    "it": {"ad es.": "ad esempio", "es.": "esempio", "ecc.": "eccetera", "ca.": "circa", "Sig.": "signor", "n.": "numero"},
-}
-_WORDSYM = {  # %, &, +, °, ×, ~ (antes de un número), # (antes de un número)
-    "es": ("por ciento", "y", "más", "grados", "por", "unos", "número"),
-    "en": ("percent", "and", "plus", "degrees", "times", "about", "number"),
-    "pt": ("por cento", "e", "mais", "graus", "vezes", "cerca de", "número"),
-    "fr": ("pour cent", "et", "plus", "degrés", "fois", "environ", "numéro"),
-    "de": ("Prozent", "und", "plus", "Grad", "mal", "etwa", "Nummer"),
-    "it": ("per cento", "e", "più", "gradi", "per", "circa", "numero"),
-}
-_UNITS = {
-    "es": {"TB": "teras", "GB": "gigas", "MB": "megas", "KB": "kilobytes", "kB": "kilobytes", "GHz": "gigahercios",
-           "MHz": "megahercios", "ms": "milisegundos", "km/h": "kilómetros por hora", "km": "kilómetros", "kg": "kilos",
-           "min": "minutos", "h": "horas", "s": "segundos", "W": "vatios", "fps": "fotogramas por segundo"},
-    "en": {"TB": "terabytes", "GB": "gigabytes", "MB": "megabytes", "KB": "kilobytes", "kB": "kilobytes", "GHz": "gigahertz",
-           "MHz": "megahertz", "ms": "milliseconds", "km/h": "kilometers per hour", "km": "kilometers", "kg": "kilograms",
-           "min": "minutes", "h": "hours", "s": "seconds", "W": "watts", "fps": "frames per second"},
-    "pt": {"TB": "terabytes", "GB": "gigabytes", "MB": "megabytes", "KB": "kilobytes", "GHz": "gigahertz", "ms": "milissegundos",
-           "km": "quilômetros", "kg": "quilos", "min": "minutos", "h": "horas", "s": "segundos"},
-    "fr": {"To": "téraoctets", "Go": "gigaoctets", "Mo": "mégaoctets", "Ko": "kilooctets", "TB": "téraoctets", "GB": "gigaoctets",
-           "MB": "mégaoctets", "GHz": "gigahertz", "ms": "millisecondes", "km": "kilomètres", "kg": "kilos", "min": "minutes",
-           "h": "heures", "s": "secondes"},
-    "de": {"TB": "Terabyte", "GB": "Gigabyte", "MB": "Megabyte", "KB": "Kilobyte", "GHz": "Gigahertz", "ms": "Millisekunden",
-           "km": "Kilometer", "kg": "Kilo", "min": "Minuten", "h": "Stunden", "s": "Sekunden"},
-    "it": {"TB": "terabyte", "GB": "gigabyte", "MB": "megabyte", "KB": "kilobyte", "GHz": "gigahertz", "ms": "millisecondi",
-           "km": "chilometri", "kg": "chili", "min": "minuti", "h": "ore", "s": "secondi"},
-}
 # cómo suenan en español nombres y siglas que una voz española leería letra a letra o a la española
 _SAY_ES = {"Jayth": "Yait", "jayth": "Yait", "JAYTH": "Yait", "README": "Ridmi", "ChatGPT": "Chat ye pe te", "GitHub": "Guit jab", "YouTube": "Yutub", "WhatsApp": "Guasap", "Google": "Gúgol",
            "Microsoft": "Máicrosoft", "Windows": "Uíndous", "Python": "Páiton", "JSON": "yéison", "PDF": "pe de efe",
@@ -662,33 +990,10 @@ _SAY_ES = {"Jayth": "Yait", "jayth": "Yait", "JAYTH": "Yait", "README": "Ridmi",
            "Facebook": "Féisbuk", "Azure": "Ázur", "Qwen": "Chuen", "VoxCPM2": "Vox ce pe eme dos", "ZONOS3": "Zonos tres",
            "Kokoro": "Kokoro", "SSD": "ese ese de", "RAM": "ram", "HTML": "hache te eme ele", "CSS": "ce ese ese",
            "SQL": "ese cu ele", "FAQ": "preguntas frecuentes", "OK": "okey", "ok": "okey", "Ok": "okey"}
-_MONTHS = {"es": ("enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre", "{d} de {m} de {y}"),
-           "pt": ("janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro", "{d} de {m} de {y}"),
-           "fr": ("janvier février mars avril mai juin juillet août septembre octobre novembre décembre", "{d} {m} {y}"),
-           "it": ("gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre", "{d} {m} {y}"),
-           "de": ("Januar Februar März April Mai Juni Juli August September Oktober November Dezember", "{d}. {m} {y}"),
-           "en": ("January February March April May June July August September October November December", "{m} {d}, {y}")}
-
-
-def _date(m, lang):
-    """15/12/2026 o 2026-12-15 → «15 de diciembre de 2026» (en inglés 12/15/2026 → «December 15, 2026»)."""
-    names, fmt = _MONTHS[lang]
-    g = m.groups()
-    if g[3]:                                                                     # 2026-12-15
-        y, mo, d = int(g[3]), int(g[4]), int(g[5])
-    elif lang == "en":
-        mo, d, y = int(g[0]), int(g[1]), int(g[2])
-    else:
-        d, mo, y = int(g[0]), int(g[1]), int(g[2])
-    if not (1 <= mo <= 12 and 1 <= d <= 31):
-        return m.group(0)
-    return fmt.format(d=d, m=names.split()[mo - 1], y=y if y > 99 else 2000 + y)
-
-
 _SAY = {"es": _SAY_ES, "en": {"Jayth": "Jayth", "llama.cpp": "llama C P P", "GUI": "G U I"}}
 
 
-_DOT = {"es": "punto", "en": "dot", "pt": "ponto", "fr": "point", "de": "Punkt", "it": "punto"}
+_DOT = {l: s["dot"] for l, s in habla.SYM.items()}
 _EXT = {"es": {"py": "pai", "js": "jota ese", "ts": "te ese", "md": "eme de", "json": "yéison", "txt": "te equis te",
                "pdf": "pe de efe", "docx": "doc equis", "doc": "doc", "xlsx": "excel", "xls": "excel", "csv": "ce ese uve",
                "html": "hache te eme ele", "css": "ce ese ese", "png": "pe ene ge", "jpg": "jota pe ge", "jpeg": "jota pe ge",
@@ -751,11 +1056,12 @@ def spoken(txt, lang):
     out.append(_spoken((txt or "")[pos:], lang))
     t = _tidy_punct("".join(out))
     t = re.sub(r"[ \t]+", " ", t)
-    return re.sub(r" ([,.;:!?])", r"\1", t).strip()
+    return re.sub(r" ([,.;:!?])(?!\d)", r"\1", t).strip(" ,")
 
 
-_CODE_WORD = {"es": "un código", "en": "a code", "pt": "um código", "fr": "un code", "de": "ein Code", "it": "un codice"}
-_OPTION = {"es": "Opción", "en": "Option", "pt": "Opção", "fr": "Option", "de": "Option", "it": "Opzione"}
+_CODE_WORD = {"es": "un código", "en": "a code", "pt": "um código", "fr": "un code", "de": "ein Code", "it": "un codice", "ja": "コード",
+              "zh": "一段代码"}
+_OPTION = {"es": "Opción", "en": "Option", "pt": "Opção", "fr": "Option", "de": "Option", "it": "Opzione", "ja": "選択肢", "zh": "选项"}
 
 
 def _label(m, lang):
@@ -772,39 +1078,18 @@ def _spoken(txt, lang, say=True):
     code = _CODE_WORD.get(lang, "")
     t = re.sub(r"\b0x[0-9A-Fa-f]{2,}\b", code, t)                                 # 0x8001010d: leerlo no dice nada
     t = re.sub(r"\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\b", code, t)            # huellas y commits (b4eeddd017c9)
-    for a, b in sorted(_ABBR.get(lang, {}).items(), key=lambda kv: -len(kv[0])):
-        t = re.sub(r"(?<!\w)%s(?!\w)" % re.escape(a), b, t)
-    w = _WORDSYM.get(lang)
-    if w:
-        t = re.sub(r"(?<=\d)\s?%", " " + w[0], t)
-        t = re.sub(r"\s&\s", " %s " % w[1], t)
-        t = re.sub(r"\b([A-Za-z])\+\+", r"\1 %s %s" % (w[2], w[2]), t)
-        t = re.sub(r"(?<=\d)\s?°\s?C\b", " " + w[3], t)
-        t = re.sub(r"(?<=\d)\s?[×x]\s?(?=\d)", " %s " % w[4], t)
-        t = re.sub(r"[~≈]\s?(?=\d)", w[5] + " ", t)
-        t = re.sub(r"(?<!\w)#\s?(?=\d)", w[6] + " ", t)
-    money = {"es": ("dólares", "euros"), "en": ("dollars", "euros"), "pt": ("dólares", "euros"), "fr": ("dollars", "euros"),
-             "de": ("Dollar", "Euro"), "it": ("dollari", "euro")}.get(lang)
-    if money:                                                                     # 35,53 USD / $35 / 20 € → «… dólares»
-        t = re.sub(r"(?<!\w)(?:US)?\$\s?(\d[\d.,]*)", r"\1 " + money[0], t)
-        t = re.sub(r"(\d[\d.,]*)\s?(?:USD|US\$|dólares)\b", r"\1 " + money[0], t)
-        t = re.sub(r"(?<!\w)€\s?(\d[\d.,]*)|(\d[\d.,]*)\s?(?:€|EUR\b)", lambda m: (m.group(1) or m.group(2)) + " " + money[1], t)
-    units = _UNITS.get(lang)
-    if units:
-        alt = "|".join(re.escape(u) for u in sorted(units, key=len, reverse=True))
-        t = re.sub(r"(?<=\d)\s?(%s)(?![\w/])" % alt, lambda m: " " + units[m.group(1)], t)
+    t = habla.say(t, lang)
     for a, b in sorted(_SAY.get(lang, {}).items(), key=lambda kv: -len(kv[0])) if say else ():
-        t = re.sub(r"(?<![\w.])%s(?![\w])" % re.escape(a), b, t)
+        t = re.sub(r"(?<![\w.])%s%s(?![\w])" % (re.escape(a), "s?" if a.isupper() else ""), b, t)      # (APIs, PDFs)
     t = _FILE_RE.sub(lambda m: _filename(m, lang), t)
     t = re.sub(r"\b[A-ZÁÉÍÓÚÑ]{2,}(?:\s+[A-ZÁÉÍÓÚÑ]{2,})+\b",                # «CARRERA DE AUTOS»: una frase en mayúsculas
                lambda m: m.group(0).lower().capitalize() if re.search(r"[A-ZÁÉÍÓÚÑ]{4,}", m.group(0)) else m.group(0), t)
-    t = re.sub(r"\b[A-ZÁÉÍÓÚÑ]{5,}\b", lambda m: m.group(0).capitalize(), t)   # «CARRERA» se dice, no se deletrea
-    t = re.sub(r"(?<=\s)\.([a-z][a-z0-9]{1,15})\b", lambda m: "%s %s" % (_DOT.get(lang, "."), m.group(1)), t)   # .env
+    t = re.sub(r"\b[A-ZÁÉÍÓÚÑ]{5,}\b", lambda m: m.group(0).capitalize() if re.search("[AEIOUÁÉÍÓÚ]", m.group(0)) else m.group(0),
+               t)                                                                # «CARRERA» se dice, no se deletrea (HTTPS sí)
+    t = re.sub(r"(?<![\w.])\.([a-z][a-z0-9]{1,15})\b", lambda m: "%s %s" % (_DOT.get(lang, "."), m.group(1)), t)   # .env
     t = re.sub(r"\b[A-Za-z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b",                     # ErrorNoEncontrado → Error No Encontrado
                lambda m: re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", m.group(0)), t)
-    if lang in _MONTHS:
-        t = re.sub(r"\b(?:(\d{1,2})/(\d{1,2})/(\d{2,4})|(\d{4})-(\d{2})-(\d{2}))\b", lambda m: _date(m, lang), t)
-    return re.sub(r"(?<=\w)/(?=\w)", " ", t)                                    # y/o, sí/no
+    return t
 
 
 # ---------------------------------------------------------------- idioma del texto
@@ -848,34 +1133,54 @@ def detect_lang(txt, prior=""):
     return best
 
 
-def is_spanish(txt):
-    return detect_lang(txt) == "es"
-
-
-def chunks(txt, first=160, rest=420):
-    """Trozos por frases para leer de corrido: el primero corto (empieza a sonar enseguida) y el resto más largos."""
-    parts = [p.strip() for p in re.split(r"(?<=[.!?…;:])\s+", txt) if p.strip()]
-    out, cur = [], ""
-    for p in parts:
-        while len(p) > rest:                              # una frase larguísima: se corta por comas o espacios
-            cut = max(p.rfind(", ", 0, rest), p.rfind(" ", 0, rest))
-            cut = cut if cut > 40 else rest
-            out.append((cur + " " + p[:cut]).strip()) if cur else out.append(p[:cut].strip())
-            cur, p = "", p[cut:].strip(" ,")
-        limit = first if not out else rest
-        if cur and len(cur) + len(p) + 1 > limit:
-            out.append(cur)
-            cur = p
-        else:
-            cur = (cur + " " + p).strip()
-    if cur:
-        out.append(cur)
-    return out
-
-
 def _limit(out, first, rest):
     """Largo máximo del siguiente trozo: el primero corto y cada uno, como mucho, el doble del anterior."""
     return first if not out else min(rest, max(first, 2 * len(out[-1][0])))
+
+
+_SENT = re.compile(r"(?<=[.!?…])\s+(?=[^\sa-zà-ÿ])|(?<=[。！？])(?![」』）\s])")      # en japonés y chino no hay espacio tras el punto
+# un punto que no cierra la frase: «am 15.» + «Dezember», «J.» + «K. Rowling»
+_NOT_END = re.compile(r"(?<![\w.,])\d{1,2}\.$|(?<!\w)(?<!%s )[A-ZÁÉÍÓÚÑ]\.$" % " )(?<!".join(sorted(set(_OPTION.values()))))
+_AFTER_NUM = tuple(habla.MONTHS["de"][0].split()) + ("Jahrhundert", "Platz", "Mal", "Stock", "Kapitel")
+
+
+def _sentences(para):
+    """Las frases de un párrafo. Un tramo en otro idioma no se parte."""
+    out = []
+    for x in _SENT.split(para):
+        x = (x or "").strip()
+        if not x:
+            continue
+        end = _NOT_END.search(out[-1]) if out else None
+        if out and (out[-1].count("\x02") > out[-1].count("\x03") or
+                    end and (not end.group(0)[0].isdigit() or x.startswith(_AFTER_NUM))):
+            out[-1] += " " + x
+        else:
+            out.append(x)
+    return out
+
+
+def _cut(x, maxlen):
+    """Dónde partir una frase más larga que `maxlen`: tras una coma o, si no hay, en un espacio (ni a mitad de una palabra
+    ni, si se puede, de un tramo en otro idioma)."""
+    whole = lambda i: x.count("\x02", 0, i) == x.count("\x03", 0, i)
+    for marks, low in ((", ; : 、 ， ；".split(), 60), (" ", maxlen // 4)):
+        for i in sorted({x.rfind(m + ("" if m in " 、，；" else " "), 0, maxlen) for m in marks}, reverse=True):
+            if i > low and whole(i + 1):
+                return i + 1
+    return maxlen if whole(maxlen) else 0
+
+
+def _pieces(x, maxlen):
+    """Una frase en trozos de `maxlen` como mucho (uno, si cabe)."""
+    out = []
+    while len(x) > maxlen:
+        cut = _cut(x, maxlen)
+        if not cut:
+            break
+        out.append(x[:cut].strip())
+        x = x[cut:].strip(" ,")
+    return out + ([x] if x else [])
 
 
 def speech_parts(txt, first=160, rest=420):
@@ -885,28 +1190,18 @@ def speech_parts(txt, first=160, rest=420):
     out, cur = [], ""
     paras = [p.strip() for p in re.split(r"\n\s*\n", txt or "") if p.strip()]
     for pi, para in enumerate(paras):
-        sents = []
-        for x in re.split(r"(?<=[.!?…])\s+(?=[^\sa-zà-ÿ])", para):
-            if sents and sents[-1].count("\x02") > sents[-1].count("\x03"):
-                sents[-1] += " " + x                      # dentro de un tramo en otro idioma: no se corta
-            elif x.strip():
-                sents.append(x.strip())
-        for x in sents:
-            limit = _limit(out, first, rest)             # trozos que crecen poco a poco: cada uno se genera mientras
-                                                          # suena el anterior (uno mucho más largo dejaría un silencio)
-            while len(x) > rest:                          # una frase larguísima: se corta por comas o espacios
-                cut = max(x.rfind(", ", 0, rest), x.rfind("; ", 0, rest), x.rfind(": ", 0, rest))
-                cut = cut + 1 if cut > 60 else max(x.rfind(" ", 0, rest), 40)
-                if cur:
+        for sent in _sentences(para):
+            ps = _pieces(sent, rest)
+            for j, x in enumerate(ps):
+                # trozos que crecen poco a poco: cada uno se genera mientras suena el anterior (uno mucho más largo
+                # dejaría un silencio); los de una frase larguísima no se juntan con nada
+                if cur and (len(ps) > 1 or len(cur) + len(x) + 1 > _limit(out, first, rest)):
                     out.append((cur, PAUSE_SENT))
                     cur = ""
-                out.append((x[:cut].strip(), PAUSE_SENT))
-                x = x[cut:].strip(" ,")
-            if cur and len(cur) + len(x) + 1 > limit:
-                out.append((cur, PAUSE_SENT))
-                cur = x
-            else:
-                cur = (cur + " " + x).strip()
+                if j < len(ps) - 1:
+                    out.append((x, PAUSE_SENT))
+                else:
+                    cur = (cur + " " + x).strip()
         last = pi == len(paras) - 1
         if cur and (last or len(cur) >= _limit(out, first, rest) // 2):
             out.append((cur, 0 if last else PAUSE_PARA))
@@ -922,23 +1217,7 @@ def speech_units(txt, maxlen=420):
     units = []
     paras = [x.strip() for x in re.split(r"\n\s*\n", txt or "") if x.strip()]
     for pi, para in enumerate(paras):
-        sents = []
-        for x in re.split(r"(?<=[.!?…])\s+(?=[^\sa-zà-ÿ])", para):
-            if sents and sents[-1].count("\x02") > sents[-1].count("\x03"):
-                sents[-1] += " " + x
-            elif x.strip():
-                sents.append(x.strip())
-        pieces = []
-        for x in sents:
-            while len(x) > maxlen and x.count("\x02") == x.count("\x03"):
-                cut = max(x.rfind(", ", 0, maxlen), x.rfind("; ", 0, maxlen), x.rfind(": ", 0, maxlen))
-                cut = cut + 1 if cut > 60 else max(x.rfind(" ", 0, maxlen), 40)
-                head = x[:cut].strip()
-                if head.count("\x02") != head.count("\x03"):
-                    break
-                pieces.append(head)
-                x = x[cut:].strip(" ,")
-            pieces.append(x)
+        pieces = [p for x in _sentences(para) for p in _pieces(x, maxlen)]
         for j, x in enumerate(pieces):
             units.append((x, j == len(pieces) - 1 and pi < len(paras) - 1))
     return units
@@ -1025,13 +1304,56 @@ def join_wavs(files, out):
     return out
 
 
-def synth_runs(p, part, out, speed, cfg):
+class Cut:
+    """El interruptor de una lectura: `cut()` corta desde otro hilo la petición de voz en marcha (quien la hace deja en
+    `bind` cómo cortarla). Sin él, al parar una lectura el motor seguía generando el trozo a medias y la siguiente
+    esperaba a que acabara (varios segundos con un modelo de voz sin gráfica). `with Cut(stop)` corta solo cuando se
+    activa `stop` (el «Detener» del chat)."""
+
+    def __init__(self, stop=None):
+        import threading
+        self.lock, self.off, self.undo, self.stop, self.over = threading.Lock(), False, None, stop, threading.Event()
+
+    def __enter__(self):
+        import threading
+        if self.stop is not None:
+            def watch():
+                while not self.over.wait(0.2):
+                    if self.stop.is_set():
+                        return self.cut()
+            threading.Thread(target=watch, daemon=True).start()
+        return self
+
+    def __exit__(self, *a):
+        self.over.set()
+
+    def bind(self, undo):
+        """Cómo cortar lo que empieza ahora (None al terminar). Si ya se cortó, no deja empezar."""
+        with self.lock:
+            self.undo = undo
+            off = self.off
+        if off and undo is not None:
+            undo()
+            raise RuntimeError(tr("Cancelado."))
+
+    def cut(self):
+        with self.lock:
+            self.off, undo, self.undo = True, self.undo, None
+        if undo is not None:
+            try:
+                undo()
+            except Exception:                              # (la petición acabó justo ahora: no hay nada que cortar)
+                pass
+
+
+def synth_runs(p, part, out, speed, cfg, cut=None):
     """Un trozo (quizá con tramos en otros idiomas) → WAV con la voz de `p` (kokoro o llama). Kokoro lo convierte a
-    fonemas tramo a tramo y lo dice de un tirón; los modelos de voz dicen cada tramo en su idioma y se unen."""
+    fonemas tramo a tramo y lo dice de un tirón; los modelos de voz dicen cada tramo en su idioma y se unen. Con `cut`
+    (Cut) se puede cortar a medias."""
     rs = runs(part, p["lang"])
     if p["kind"] == "kokoro":
         codes = [(t, (KOKORO_V.get(l) or KOKORO_V[p["lang"]])[0]) for t, l in rs]
-        return KOKORO.synth_runs(codes, p["voice"], speed, out)
+        return KOKORO.synth_runs(codes, p["voice"], speed, out, cut)
     from . import voces as VS
     if p["lang"] != "en" and len(rs) > 1:
         # los modelos de voz ya dicen bien el inglés dentro de otro idioma (medido con Whisper: 83-100 %), y partir la
@@ -1048,9 +1370,10 @@ def synth_runs(p, part, out, speed, cfg):
     for i, (t, l) in enumerate(rs):
         f = out if len(rs) == 1 else "%s.%d.wav" % (out[:-4], i)
         if p.get("url"):                                  # el propio modelo del chat sabe hablar
-            VS.tts_request(p["url"], t, l, f, voice=p.get("voice", ""), ref=p.get("ref", ""), speed=speed)
+            VS.tts_request(p["url"], t, l, f, voice=p.get("voice", ""), ref=p.get("ref", ""), speed=speed, cut=cut)
         else:
-            VS.LLAMA.synth(t, l, f, voice=p.get("voice", ""), ref=p.get("ref", ""), speed=speed, mid=p.get("model") or "zonos3", cfg=cfg)
+            VS.LLAMA.synth(t, l, f, voice=p.get("voice", ""), ref=p.get("ref", ""), speed=speed,
+                           mid=p.get("model") or "zonos3", cfg=cfg, cut=cut)
         files.append(f)
     return join_wavs(files, out)                         # ms de silencio entre trozos (más el natural de la voz)
 
@@ -1302,21 +1625,69 @@ KOKORO_FILES = (("https://github.com/thewh1teagle/kokoro-onnx/releases/download/
                  28214398, "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"))
 KOKORO_PKG = "kokoro-onnx==0.4.9"
 
-# proceso que mantiene el modelo cargado y convierte cada trozo de texto en un WAV (una petición JSON por línea)
+# proceso que mantiene el modelo cargado y convierte cada trozo de texto en un WAV (una petición JSON por línea). La línea
+# {"cut": n} corta la petición n aunque ya esté generando: onnxruntime deja parar una inferencia con RunOptions.terminate
 KOKORO_SERVER = r'''
-import sys, json, wave
+import sys, re, json, wave, threading, queue
 import numpy as np
 from kokoro_onnx import Kokoro
 k = Kokoro(sys.argv[1], sys.argv[2])
-print("JAYTH_READY", flush=True)
-for line in sys.stdin:
-    try:
-        q = json.loads(line)
-        if q.get("runs"):                     # varios idiomas en una frase: fonemas de cada tramo y un solo audio
-            ph = " ".join(k.tokenizer.phonemize(t, l) for t, l in q["runs"])
-            audio, sr = k.create(ph, voice=q["voice"], speed=float(q.get("speed", 1.0)), is_phonemes=True)
+now = {"id": 0, "cut": 0, "opts": None}
+
+class Sess:
+    def __init__(self, s):
+        self.s = s
+    def __getattr__(self, n):
+        return getattr(self.s, n)
+    def run(self, outs, feed, opts=None):
+        now["opts"] = opts = opts or RunOptions()
+        if now["id"] <= now["cut"]:
+            raise RuntimeError("cut")
+        return self.s.run(outs, feed, opts)
+
+try:
+    from onnxruntime import RunOptions
+    k.sess = Sess(k.sess)
+except Exception:
+    pass                                      # otra version sin esto: se corta al acabar el trozo, como antes
+todo = queue.Queue()
+
+def whole(ph, top=480):
+    # kokoro-onnx parte por la puntuacion y, si un tramo sin ella pasa de 510 fonemas (muchas cifras), se come el resto
+    out = []
+    for s in re.split(r"(?<=[.,!?;])", ph):
+        while len(s) > top:
+            i = s.rfind(" ", 0, top)
+            i = i if i > 0 else top
+            out.append(s[:i] + ",")
+            s = s[i:]
+        out.append(s)
+    return "".join(out)
+
+def read():
+    for line in sys.stdin:
+        try:
+            q = json.loads(line)
+        except ValueError:
+            continue
+        if "cut" in q:
+            now["cut"] = max(now["cut"], q["cut"])
+            if now["id"] <= now["cut"] and now["opts"] is not None:
+                now["opts"].terminate = True
         else:
-            audio, sr = k.create(q["text"], voice=q["voice"], speed=float(q.get("speed", 1.0)), lang=q["lang"])
+            todo.put(q)
+    todo.put(None)
+
+print("JAYTH_READY", flush=True)
+threading.Thread(target=read, daemon=True).start()
+for q in iter(todo.get, None):
+    try:
+        now["opts"], now["id"] = None, q.get("id", now["id"] + 1)
+        if now["id"] <= now["cut"]:
+            raise RuntimeError("cut")
+        # varios idiomas en una frase: fonemas de cada tramo y un solo audio
+        ph = " ".join(k.tokenizer.phonemize(t, l) for t, l in q.get("runs") or [[q["text"], q["lang"]]])
+        audio, sr = k.create(whole(ph), voice=q["voice"], speed=float(q.get("speed", 1.0)), is_phonemes=True)
         with wave.open(q["out"], "wb") as w:
             w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr)
             w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
@@ -1361,7 +1732,7 @@ class KokoroWorker:
     def __init__(self):
         import threading
         self.proc = None
-        self.lock = threading.Lock()
+        self.lock, self.wlock, self.seq = threading.Lock(), threading.Lock(), 0
 
     def _start(self):
         """Arranca el proceso de Kokoro y espera a que tenga el modelo cargado (hasta 2 min). Lo que escriba en su salida de
@@ -1407,7 +1778,7 @@ class KokoroWorker:
         """Enciende el proceso de la voz natural si no lo está (la primera lectura tarda unos segundos en ello) y lo
         calienta con una frase que no suena: la primera síntesis de un proceso nuevo es más lenta, y si fuera la de
         la lectura, Jayth creería que esta voz va justa y esperaría de más antes de empezar."""
-        with self.lock:
+        with self.lock:                                    # (las peticiones ya cortadas sueltan enseguida)
             fresh = self.proc is None or self.proc.poll() is not None
             self._start()
         if fresh or not getattr(self, "_warm", False):
@@ -1419,23 +1790,34 @@ class KokoroWorker:
             except Exception:
                 pass
 
-    def synth_runs(self, runs, voice, speed, out):
+    def synth_runs(self, runs, voice, speed, out, cut=None):
         """Tramos [(texto, código de Kokoro)] con la misma voz, en un solo audio."""
         if len(runs) == 1:
-            return self.synth(runs[0][0], voice, runs[0][1], speed, out)
-        return self.synth(" ".join(t for t, _ in runs), voice, runs[0][1], speed, out, runs=runs)
+            return self.synth(runs[0][0], voice, runs[0][1], speed, out, cut=cut)
+        return self.synth(" ".join(t for t, _ in runs), voice, runs[0][1], speed, out, runs=runs, cut=cut)
 
-    def synth(self, text, voice, code, speed, out, runs=None):
-        """`code`: el idioma tal como lo entiende Kokoro (es, en-us, pt-br, fr-fr, it), de KOKORO_V."""
+    def _send(self, proc, q):
+        with self.wlock:                                   # el corte llega desde otro hilo: que no se mezclen las líneas
+            proc.stdin.write(json.dumps(q, ensure_ascii=False) + "\n")
+            proc.stdin.flush()
+
+    def synth(self, text, voice, code, speed, out, runs=None, cut=None):
+        """`code`: el idioma tal como lo entiende Kokoro (es, en-us, pt-br, fr-fr, it), de KOKORO_V. `cut` (Cut): para
+        poder cortarla desde otro hilo."""
         q = {"text": text, "voice": voice, "lang": code, "speed": speed, "out": out}
         if runs:
             q["runs"] = [list(r) for r in runs]
         with self.lock:
             self._start()
-            self.proc.stdin.write(json.dumps(q, ensure_ascii=False) + "\n")
-            self.proc.stdin.flush()
-            line = self.proc.stdout.readline().strip()
+            self.seq += 1
+            q["id"], proc = self.seq, self.proc
+            if cut is not None:
+                cut.bind(lambda n=self.seq: self._send(proc, {"cut": n}))
+            self._send(proc, q)
+            line = proc.stdout.readline().strip()
             self.last = time.time()
+            if cut is not None:
+                cut.bind(None)
         if line.startswith("JAYTH_OK"):
             return out
         if line.startswith("JAYTH_ERR"):
@@ -1551,6 +1933,7 @@ class NeuralSpeaker:
         self.queue, self.gen, self.busy, self.error = [], 0, False, ""
         self.durs, self.gate, self.started, self.timeline = {}, 0.0, False, []
         self._play_t, self._play_dur = 0.0, 0.0        # cuándo se mandó a sonar el trozo actual y cuánto dura
+        self._cut = Cut()                # corta el trozo que se esté generando al parar
         self.on_fail = None              # si la voz natural no arranca: on_fail(texto, motivo) lee con otra voz
         self._fail = None
 
@@ -1593,8 +1976,11 @@ class NeuralSpeaker:
         self.gen += 1
         gen, kind, voice, code = self.gen, p["kind"], p["voice"], p["code"]
         original = txt
-        tmp = os.path.join(TTS_HOME, "cache", "lectura")
-        shutil.rmtree(tmp, ignore_errors=True)
+        cut = self._cut = Cut()
+        base = os.path.join(TTS_HOME, "cache", "lectura")
+        shutil.rmtree(base, ignore_errors=True)
+        tmp = os.path.join(base, str(gen))                 # una carpeta por lectura: un trozo rezagado de la anterior
+                                                           # no puede pisar los de esta
         os.makedirs(tmp, exist_ok=True)
         self.busy, self.error, self._fail = True, "", None
         self.durs, self.gate, self.started, self.timeline = {}, 0.0, False, [("inicio", time.time(), 0.0)]
@@ -1633,11 +2019,12 @@ class NeuralSpeaker:
                     out = os.path.join(tmp, "%03d.%s" % (i, "mp3" if kind == "azure" else "wav"))
                     speed = max(0.5, min(1.6, 1.0 + rate * 0.5))
                     if kind in ("kokoro", "llama"):
-                        synth_runs(p, part, out, speed, cfg)
+                        synth_runs(p, part, out, speed, cfg, cut)
                     elif kind == "api":
                         from . import voces as VS
                         VS.tts_request(api_url(cfg.get("tts_api_url")), plain(part), code, out, voice=voice, ref=p.get("ref", ""),
-                                       speed=speed, key=cfg.get("tts_api_key") or "", model=cfg.get("tts_api_model") or "", openai=True)
+                                       speed=speed, key=cfg.get("tts_api_key") or "", model=cfg.get("tts_api_model") or "",
+                                       openai=True, cut=cut)
                     else:
                         azure_synth(plain(part), voice, code, rate, key, region, out)
                     gen_s = time.time() - t_part
@@ -1731,6 +2118,7 @@ class NeuralSpeaker:
 
     def stop(self):
         self.gen += 1
+        self._cut.cut()                                    # el motor queda libre ya para la siguiente lectura
         self.queue, self.busy, self._fail = [], False, None
         self._play_t = 0.0
         if self.player is not None:

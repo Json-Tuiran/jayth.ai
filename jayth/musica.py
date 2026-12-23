@@ -11,9 +11,9 @@ un estilo y una letra, o música sin letra para fondos de vídeos y presentacion
   mucha memoria). La petición es la del /tts de llama-server: el texto «[Tags] estilo [Lyrics] letra».
 - Salvaguardas (lo pide la licencia de MiniMax y es lo correcto con cualquiera): no se piden canciones «al estilo de»
   un artista real ni letras ajenas; el agente lo sabe y, además, safe_request() rechaza las peticiones que nombran a
-  artistas o piden copiar canciones.
+  artistas o piden copiar canciones. Es una ayuda, no una garantía: un nombre poco conocido en minúsculas se le escapa.
 """
-import os, re, json, time, wave, socket, threading, subprocess, urllib.request, urllib.error
+import os, re, json, time, wave, socket, threading, subprocess, unicodedata, urllib.request, urllib.error
 from . import paths, osys
 from .i18n import tr
 
@@ -95,17 +95,84 @@ def remove_model(mid, cfg=None):
 
 
 # ---------------------------------------------------------------- salvaguardas
-# «al estilo de <Nombre>», «sounds like <Name>», «cover of…», «la letra de <Canción>»: un artista o una obra concretos
-_COPY = re.compile(r"(?:\b(?:al estilo de|en el estilo de|del estilo de|estilo de|como (?:lo )?(?:canta|haría|hace)|imitando a|"
-                   r"in the style of|style of|sounds? like|like a song by|à la manière de|im stil von|nello stile di|no estilo de|"
-                   r"cover (?:of|de)|versión de|letra de|lyrics (?:of|from))\s+(?:the |la |el |los |las |a |de |del )?"
-                   r"(?:[«\"“'][^»\"”']+|[A-ZÁÉÍÓÚÑ][\w'.&-]+))")
+# Un artista o una obra concretos: «al estilo de <Nombre>», «sounds like <Name>», «cover de…», «la letra de "…"». Se mira sin
+# acentos y sin contar con las mayúsculas de la expresión, pero sí con las del nombre: «estilo de Rosalía» es una persona;
+# «estilo de los 80», «de Nueva Orleans» o «de Navidad», no.
+_STYLE = re.compile(r"\b(?:estilo(?: musical| vocal)?(?: de| del| a)?|a la manera de|suen[ae] (?:como|a)|sonar (?:como|a)|parecid[oa]s? a|"
+                    r"similar (?:a|to)|inspirad[oa]s? (?:en|por)|inspired by|in the (?:vein|manner|spirit) of|styles? of|sounds? like|"
+                    r"reminiscent of|dans le style d[eu]|a la maniere d[eu]|im stil(?: von)?|nello stile di|stile di|ispirat[oa] a)\s+", re.I)
+_PERSON = re.compile(r"\b(?:imita(?:ndo|r|cion)?(?: la voz)?(?: a| de)?|imitat(?:e|es|ing)|impersonating|(?:cant[ae]|cantara|cantad[oa]) "
+                     r"(?:como|por)|sing(?:s|ing)? like|sung by|covers?(?: version)?(?: of| de| by)?|version de|remix (?:de|of)|"
+                     r"tribut[eo] (?:a|to)|letra de|lyrics (?:of|from|to|by)|song by|cancion de|voz de|voice of)\s+", re.I)
+_WEAK = re.compile(r"\b(?:like|como|wie|comme|come|tipo|a lo)\s+", re.I)
+_SKIP = set("the a an el la los las un una de del al lo le les der die das il o os early late gran great".split())
+# palabras con mayúscula que no son un artista: géneros, lugares, épocas, fiestas y compositores de hace siglos
+_COMMON = set("""acoustic african alegre alternative ambient andalucia andes angeles anime arabic argentina atlanta autumn bach bachata
+    ballad balkan barroco baroque beethoven berlin blues bogota bollywood bolero bossa brasil brazil british broadway bristol buenos
+    california cali caribbean caribe carnaval celta celtic chicago chill china chinese chopin christmas cine classical colombia country
+    cuba cuban cumbia dance debussy detroit disco disney drill drum dub eastern edm electronic electronica english epic espana espanol
+    europa european fado film flamenco folk french funk gospel gregorian greek grunge habana halloween havana hawaii hip hollywood house ibiza
+    india indian indie industrial instrumental ireland irish italian jamaica jamaican japan japanese jazz joropo klezmer korea korean
+    latin latina latino lofi london londres louisiana manchester mardi mariachi medellin memphis merengue mexico miami middle motown mozart
+    mpb navidad new nashville norteno nordic nova nueva nuevo opera orchestral orquesta paris pasillo pop punk ranchera rap reggae
+    reggaeton renaissance rhythm rio rnb rock romantic rumba russian salsa samba satie scandinavian seattle sevilla ska son soul
+    southern spain spanish spring summer sunday swing synth tango techno tejano texas tokio tokyo trance trap turkish vallenato venezuela
+    viena vienna viking vivaldi waltz west western winter world york zouk""".split())
+_GENRE = re.compile(r"(?i)[\w-]*(?:wave|core|pop|rock|step|house|hop|beat|ton|folk|jazz|metal|funk|soul|trap|gaze|ismo|[-&].*|\d.*)")
+# los que más se piden, para reconocerlos aunque vayan en minúsculas o sin una expresión delante; con «*», los que además
+# son una palabra corriente: solo cuentan detrás de una expresión
+_ARTISTS = """AC/DC; Adele; Aitana; Alejandro Sanz; Anitta; Anuel; Ariana Grande; Arijit Singh; Bad Bunny; Beatles; Becky G; Bee Gees;
+    Billie Eilish; Blackpink; Bob Dylan; Bob Marley; Bon Jovi; Britney Spears; Bruno Mars; BTS; Caetano Veloso; Camilo*; Carlos Vives;
+    Celia Cruz; Chayanne; Coldplay; Daddy Yankee; Daft Punk; David Bowie; Drake*; Dua Lipa; Ed Sheeran; Elton John; Elvis; Eminem;
+    Enrique Iglesias; Feid; Frank Sinatra; Freddie Mercury; Guns N' Roses; Harry Styles; Imagine Dragons; Iron Maiden; J Balvin;
+    Joaquin Sabina; Juan Gabriel; Juan Luis Guerra; Juanes; Justin Bieber; Kanye West; Karol G; Katy Perry; Kendrick Lamar; Kiss*;
+    Lady Gaga; Lana del Rey; Led Zeppelin; Linkin Park; Luis Fonsi; Luis Miguel; Madonna; Maluma; Mana*; Marc Anthony; Maroon 5;
+    Metallica; Michael Jackson; Natalia Lafourcade; Nicki Minaj; Nirvana*; Olivia Rodrigo; Ozuna; Peso Pluma; Pink Floyd; Prince*;
+    Queen*; Radiohead; Rammstein; Rauw Alejandro; Ricky Martin; Rihanna; Roberto Carlos; Rocio Durcal; Romeo Santos; Rosalia*;
+    Sabrina Carpenter; Shakira; Silvio Rodriguez; Soda Stereo; Stevie Wonder; Stromae; Taylor Swift; The Weeknd; Tupac; U2;
+    Vicente Fernandez; Whitney Houston; YOASOBI; 周杰伦; 邓丽君; 米津玄師; 宇多田ヒカル""".split(";")
+
+
+def _bare(s):
+    return "".join(c for c in unicodedata.normalize("NFD", str(s or "")) if unicodedata.category(c) != "Mn")
+
+
+def _any(names):
+    return re.compile("(?<![a-z0-9])(?:%s)(?![a-z0-9])" % "|".join(re.escape(_bare(n.strip(" *\n")).lower()) for n in names))
+
+
+_KNOWN, _FAMOUS = _any([n for n in _ARTISTS if "*" not in n]), _any(_ARTISTS)
+
+
+def _someone(rest, person=False, weak=False):
+    """¿Lo que sigue a «al estilo de», «cover de»… es un nombre propio?"""
+    rest = re.split(r"[.,;:()\n]\s|$", rest, maxsplit=1)[0][:80]
+    if not weak and re.match(r"[«\"“][^»\"”]{2,}", rest):
+        return True                                       # una obra entre comillas
+    if _FAMOUS.match(re.sub(r"^(?:(?:%s)\s+)*" % "|".join(_SKIP), "", rest.lower())):
+        return True
+    words = re.findall(r"[\w'’&$/-]+", rest)[:6]
+    article = bool(words) and words[0].lower() in _SKIP
+    while words and words[0].lower() in _SKIP:
+        words.pop(0)
+    if not words:
+        return False
+    name = [w[0].isupper() and w.lower() not in _COMMON and not _GENRE.fullmatch(w) for w in words] + [False]
+    if weak or not name[0]:                                # más adelante, solo si parecen nombre y apellido
+        return any(x and y for x, y in zip(name, name[1:])) or \
+            person and not article and words[0].islower() and person == "imita"
+    return True
 
 
 def safe_request(style, lyrics=""):
     """'' si se puede pedir; si no, el motivo. No se imita a artistas reales ni se copian canciones (lo exige la
     licencia de MiniMax Music 3 y es lo justo con cualquier modelo)."""
-    if _COPY.search(style or "") or _COPY.search((lyrics or "")[:300]):
+    s, ly = re.sub(r"\s+", " ", _bare(style)), _bare(lyrics)[:300]
+    if (_KNOWN.search(s.lower()) or any(_someone(s[m.end():]) for m in _STYLE.finditer(s)) or
+            any(_someone(s[m.end():], "imita" if m.group(0).lower().startswith("imita") else "si") for m in _PERSON.finditer(s)) or
+            any(_someone(s[m.end():], weak=True) for m in _WEAK.finditer(s)) or
+            # en la letra se puede nombrar a quien sea; lo que no, es pedir la de otra canción
+            any(_someone(ly[m.end():]) for m in re.finditer(r"(?i)\b(?:cover (?:of|de)|letra de|lyrics (?:of|from))\s+", ly))):
         return tr("No se crean canciones que imiten a un artista o una canción existente. Describe el estilo con géneros, "
                   "instrumentos, tempo y ambiente (p. ej. «pop acústico, 96 BPM, guitarra y piano, voz femenina suave»).")
     return ""
@@ -113,7 +180,7 @@ def safe_request(style, lyrics=""):
 
 def song_text(style, lyrics="", instrumental=False):
     """El texto que entienden YuE2 y MiniMax Music 3: «[Tags] estilo» y «[Lyrics] letra» (con etiquetas de estructura)."""
-    style = re.sub(r"\s+", " ", (style or "").strip())[:600]
+    style = re.sub(r"\s+", " ", (style or "").strip())[:2000]
     lyrics = (lyrics or "").strip()
     if instrumental or not lyrics:
         lyrics = "[intro]\n\n[instrumental]\n\n[outro]"
@@ -123,7 +190,7 @@ def song_text(style, lyrics="", instrumental=False):
         parts = [p.strip() for p in re.split(r"\n\s*\n", lyrics) if p.strip()]
         tags = ["[verse]", "[chorus]", "[verse]", "[chorus]", "[bridge]", "[chorus]"]
         lyrics = "\n\n".join("%s\n%s" % (tags[i % len(tags)], p) for i, p in enumerate(parts))
-    return "[Tags]\n%s\n[Lyrics]\n%s\n" % (style, lyrics[:6000])
+    return "[Tags]\n%s\n[Lyrics]\n%s\n" % (style, lyrics[:20000])
 
 
 # ---------------------------------------------------------------- servidor
@@ -141,11 +208,12 @@ class MusicServer:
     def __init__(self):
         self.proc, self.port, self.mid = None, 0, ""
         self.lock = threading.Lock()
+        self.halt = False                                 # stop(): la canción en marcha se da por cancelada
 
     def running(self, mid=None):
         return self.proc is not None and self.proc.poll() is None and (mid is None or mid == self.mid)
 
-    def start(self, mid, cfg=None, timeout=600):
+    def start(self, mid, cfg=None, timeout=600, stop=None):
         from . import core, voces
         cfg = cfg or core.SET.snapshot()
         if self.running(mid):
@@ -157,9 +225,9 @@ class MusicServer:
                                   "Asistente de configuración…"))
         if not model_ready(mid, cfg):
             raise RuntimeError(tr("El modelo de música aún no está descargado. Descárgalo en Ajustes › Música."))
-        gguf, mmproj = model_files(mid, cfg)
+        fs = model_files(mid, cfg)
         self.port = _free_port()
-        cmd = [exe, "-m", gguf, "-mm", mmproj, "--host", "127.0.0.1", "--port", str(self.port), "-c", str(MUSIC_MODELS[mid]["ctx"]),
+        cmd = [exe, "-m", fs[0], "-mm", fs[1], "--host", "127.0.0.1", "--port", str(self.port), "-c", str(MUSIC_MODELS[mid]["ctx"]),
                "-t", str(int(cfg.get("threads") or os.cpu_count() or 4)), "-np", "1"]
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
         log = open(LOG, "w", encoding="utf-8", errors="replace")
@@ -169,9 +237,13 @@ class MusicServer:
         finally:
             log.close()
         self.mid = mid
-        end = time.time() + timeout
+        proc = self.proc
+        end = time.time() + max(timeout, model_size(mid) / 10e6)      # un disco lento lee unos 10 MB/s
         while time.time() < end:
-            if self.proc.poll() is not None:
+            if self.halt or (stop is not None and stop.is_set()):
+                self.close()
+                raise RuntimeError(tr("Cancelado."))
+            if proc.poll() is not None:
                 break
             try:
                 with urllib.request.urlopen("http://127.0.0.1:%d/health" % self.port, timeout=3) as r:
@@ -199,10 +271,12 @@ class MusicServer:
                       "texto de Jayth) y vuelve a intentarlo.")
         return voces._explain_log(text)
 
-    def generate(self, mid, text, out, seconds=0, cfg=None, seed=-1, stop=None, timeout=7200):
+    def generate(self, mid, text, out, seconds=0, cfg=None, seed=-1, stop=None, timeout=0):
         """Una canción → WAV en `out`. `seconds` limita la duración (0: la que decida el modelo, hasta 6 min)."""
+        timeout = timeout or max(7200, (seconds or max_seconds(mid)) * 120)   # un equipo lento necesita su tiempo; se puede cancelar
         with self.lock:
-            port = self.start(mid, cfg)
+            self.halt = False
+            port = self.start(mid, cfg, stop=stop)
             body = {"input": text, "response_format": "wav", "seed": int(seed)}
             fast = fast_mode(cfg)
             if fast:                                     # sin gráfica: menos pasos de difusión y sin partitura previa
@@ -223,7 +297,7 @@ class MusicServer:
                     result["err"] = tr("El servidor de música respondió con un error (HTTP %d): %s") % (e.code, e.read(400).decode("utf-8", "replace"))
                 except Exception as e:
                     result["err"] = self.explain() or str(e)
-            th = threading.Thread(target=call, daemon=True)
+            th, t0 = threading.Thread(target=call, daemon=True), time.time()
             th.start()
             while th.is_alive():
                 th.join(0.5)
@@ -231,6 +305,8 @@ class MusicServer:
                     self.close()                            # cancelar: se corta el servidor
                     raise RuntimeError(tr("Cancelado."))
             self.close()                                    # libera la memoria (varios GB)
+            if self.halt:
+                raise RuntimeError(tr("Cancelado."))
             if "err" in result:
                 raise RuntimeError(result["err"])
             data = result.get("data") or b""
@@ -239,15 +315,27 @@ class MusicServer:
             os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
             with open(out, "wb") as f:
                 f.write(data)
+            _learn(mid, cfg, (time.time() - t0) / max(1.0, duration(out)))
             return out
 
     def close(self):
-        if self.proc is not None and self.proc.poll() is None:
-            osys.kill_tree(self.proc.pid)
-        self.proc = None
+        """Cierra el servidor (solo el proceso que abrió), sin esperar a nada."""
+        proc, self.proc = self.proc, None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()                                 # llama-server no abre otros procesos
+                proc.wait(3)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
 
 SERVER = MusicServer()
+
+
+def stop():
+    """Cancela la canción en marcha, si la hay, y libera su memoria. Es lo que se llama al cerrar Jayth."""
+    SERVER.halt = True
+    SERVER.close()
 
 
 def fast_mode(cfg=None):
@@ -257,9 +345,43 @@ def fast_mode(cfg=None):
     return (cfg.get("backend") or "cpu") == "cpu"
 
 
-def estimate_minutes(seconds, cfg=None):
-    """Minutos aproximados que tardará (medido en un i5 de 4 núcleos sin gráfica: ~17 s por segundo de música)."""
-    return max(1, round(seconds * (17 if fast_mode(cfg) else 3) / 60.0))
+def max_seconds(mid):
+    return int(MUSIC_MODELS.get(mid, {}).get("max_seconds") or 360)
+
+
+PACE = os.path.join(paths.RUNTIME_DIR, "musica_ritmo.json")       # segundos de trabajo por segundo de música, medidos aquí
+
+
+def pace(mid, cfg=None):
+    """Segundos que tarda este equipo en crear uno de música con ese modelo, o None si aún no se ha medido."""
+    try:
+        with open(PACE, encoding="utf-8") as f:
+            return float(json.load(f)["%s|%s" % (mid, "rapido" if fast_mode(cfg) else "completo")])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _learn(mid, cfg, rate):
+    try:
+        with open(PACE, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    try:
+        d = dict(d if isinstance(d, dict) else {}, **{"%s|%s" % (mid, "rapido" if fast_mode(cfg) else "completo"): round(rate, 2)})
+        with open(PACE, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+    except OSError:
+        pass
+
+
+def default_seconds(mid, cfg=None):
+    """Cuánta música crear si no se pide una duración: 0 (la que decida el modelo) con gráfica; sin ella, lo que este equipo
+    haga en unos diez minutos según lo medido, y medio minuto si todavía no se ha medido."""
+    if not fast_mode(cfg):
+        return 0
+    r = pace(mid, cfg)
+    return max(30, min(max_seconds(mid), int(600 / max(r, 0.1)))) if r else 30
 
 
 def duration(path):

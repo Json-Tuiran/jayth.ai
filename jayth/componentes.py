@@ -32,7 +32,7 @@ Cómo se actualiza (Ajustes › Actualizaciones):
   - «ultima»: se borran al actualizar;
   - «todas»: se conservan todas.
 """
-import os, re, json, time, shutil, calendar, threading, subprocess, urllib.request
+import os, re, json, time, shutil, calendar, contextlib, threading, subprocess, urllib.request
 from . import paths, osys, __version__
 from .i18n import tr
 
@@ -46,7 +46,8 @@ MODES = ("avisar", "auto", "manual")
 KEEPS = ("anterior", "ultima", "todas")
 AREAS = ("imagen", "voz", "memoria", "musica", "dictado")
 CAT = {"motores": {}, "paquetes": {}}            # lo leído del catálogo publicado que no son modelos
-LOCK = threading.Lock()                          # una actualización a la vez
+LOCKS = {}                                       # un cerrojo por componente: actualizar uno no bloquea volver atrás en otro
+_LLOCK, _SLOCK = threading.Lock(), threading.Lock()
 LAST = {}                                        # última comprobación: id → resultado de latest()
 
 
@@ -58,6 +59,26 @@ def _cfg(cfg=None):
 def _save(d):
     from . import core
     core.SET.update(d)
+
+
+def _edit(key, f):
+    """Cambia un ajuste a partir de su valor actual (dos componentes pueden actualizarse y anotarlo a la vez)."""
+    with _SLOCK:
+        _save({key: f(_cfg().get(key))})
+
+
+@contextlib.contextmanager
+def _busy(cid, wait=True):
+    """Un componente, una operación a la vez. Con wait=False (lo que se pide desde la ventana) no se espera a que acabe
+    una descarga en marcha, que puede durar horas: se dice que está ocupado."""
+    with _LLOCK:
+        lock = LOCKS.setdefault(cid, threading.Lock())
+    if not lock.acquire(blocking=wait):
+        raise RuntimeError(tr("Este componente se está actualizando ahora: espera a que termine."))
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def vtuple(v):
@@ -113,18 +134,50 @@ def remove_path(p):
 
 
 def _pending(p):
-    pend = list(_cfg().get("comp_pending") or [])
-    if p not in pend:
-        _save({"comp_pending": (pend + [p])[-50:]})
+    _edit("comp_pending", lambda pend: (list(pend or []) + ([] if p in (pend or []) else [p]))[-50:])
+
+
+def _norm(p):
+    return os.path.normcase(os.path.abspath(p)) if p else ""
+
+
+def _unpend(*ps):
+    """Estas carpetas vuelven a hacer falta (se volvió a esa versión): ya no están pendientes de borrar."""
+    keep = {_norm(p) for p in ps if p}
+    _edit("comp_pending", lambda pend: [p for p in pend or [] if _norm(p) not in keep])
+
+
+def _needed(cfg=None):
+    """Lo que Jayth usa ahora mismo y no se puede borrar aunque quedara apuntado como pendiente: al actualizar se apunta
+    la versión anterior si estaba en marcha y, si después se vuelve a ella, seguiría en esa lista."""
+    from . import imagegen, conocimiento, musica, voces
+    cfg = _cfg(cfg)
+    out = [cfg.get("llama_exe") or "", os.path.join(paths.RUNTIME_DIR, "imagen")]
+    if cfg.get("llama_exe") and not _own_engine(cfg):
+        out.append(_llama_current_dir(cfg))
+    out += [imagegen.engine_dir(b) for b in imagegen.PATTERNS]
+    for _, home, *_ in envs():
+        out += [home, os.path.join(home, "env")]
+    try:
+        out += [imagegen.file_path(cfg, imagegen.model(cfg), f) for f in imagegen.model(cfg)["files"]]
+        out += voces.model_files(active("voz", cfg), cfg) + musica.model_files(active("musica", cfg), cfg)
+        out.append(conocimiento.entry_path(conocimiento.emb(cfg), cfg))
+    except Exception:
+        pass
+    return {_norm(p) for p in out if p}
 
 
 def cleanup():
-    """Termina de borrar lo que estaba en uso (se llama al abrir Jayth y al buscar actualizaciones)."""
-    left = []
-    for p in _cfg().get("comp_pending") or []:
-        if os.path.exists(p) and not remove_path(p) and os.path.exists(p):
-            left.append(p)
-    _save({"comp_pending": left})
+    """Termina de borrar lo que estaba en uso (se llama al abrir Jayth y al buscar actualizaciones). Lo que se esté usando
+    ahora no se borra y sale de la lista."""
+    pend = list(_cfg().get("comp_pending") or [])
+    if not pend:
+        return
+    need, gone = _needed(), []
+    for p in pend:
+        if _norm(p) in need or not os.path.exists(p) or remove_path(p) or not os.path.exists(p):
+            gone.append(p)
+    _edit("comp_pending", lambda now: [p for p in now or [] if p not in gone])
 
 
 # ---------------------------------------------------------------- catálogo publicado
@@ -205,11 +258,14 @@ def _voice_entry(e):
     if not _REPO.match(str(e.get("repo", ""))):
         raise ValueError("repo")
     fs = _files([dict(f, repo=e["repo"]) for f in e.get("files") or []])
+    if len(fs) > 2:
+        raise ValueError("files")                         # el modelo y, si va aparte, su mmproj
     voices = e.get("voices") or []
     if not isinstance(voices, list) or len(voices) > 300 or not all(isinstance(v, str) and VS._VRE.match(v) for v in voices):
         raise ValueError("voices")
     m.update(repo=e["repo"], files=tuple((f["file"], f["size"], f["sha256"]) for f in fs), clone=bool(e.get("clone")),
-             design=bool(e.get("design")), speed=bool(e.get("speed")), voices=tuple(voices), about=_text(e.get("about")))
+             design=bool(e.get("design")), speed=bool(e.get("speed")), loudness=bool(e.get("loudness")), voices=tuple(voices),
+             about=_text(e.get("about")))
     return m
 
 
@@ -225,6 +281,8 @@ def _music_entry(e):
         raise ValueError("ctx")
     m.update(repo=e["repo"], files=tuple((f["file"], f["size"], f["sha256"]) for f in fs), ctx=ctx, ram=ram, score=score,
              commercial=bool(e.get("commercial")), about=_text(e.get("about")))
+    if e.get("max_seconds"):
+        m["max_seconds"] = max(10, min(7200, int(e["max_seconds"])))
     return m
 
 
@@ -436,7 +494,7 @@ def _use(area, mid, old):
     elif area == "voz":
         if (cfg.get("tts_llama_model") or "zonos3") == old:
             _save({"tts_llama_model": mid})
-            voces.LLAMA.close()
+            voces.LLAMA.release()                        # (si está leyendo, termina: el modelo nuevo entra en la siguiente)
     elif area == "musica":
         from . import musica
         if musica.choice(cfg) == old:
@@ -448,11 +506,16 @@ def _use(area, mid, old):
     else:
         if conocimiento.emb(cfg)["id"] == old:
             _save({"knowledge_model": mid})
-            conocimiento.ENGINE.stop()                   # el índice se rehace con el modelo nuevo
-            try:
-                conocimiento.start_index()
-            except Exception:
-                pass
+            _reindex()                                   # el índice se rehace con el modelo nuevo
+
+
+def _reindex():
+    from . import conocimiento
+    conocimiento.stop()
+    try:
+        conocimiento.start_index()
+    except Exception:
+        pass
 
 
 def _download(area, e, progress, stop):
@@ -472,7 +535,7 @@ def _download(area, e, progress, stop):
         musica.download_model(e["id"], progress, stop, cfg)
     elif area == "dictado":
         from . import voice
-        voice.ensure_model(e["id"])
+        voice.ensure_model(e["id"], progress=progress, stop=stop)
     else:
         P.download(P.hf_url(e["repo"], e["file"]), conocimiento.entry_path(e, cfg), e["size"], e["sha256"], progress, stop)
 
@@ -487,7 +550,7 @@ def _remove_model(area, mid):
         return imagegen.remove(cfg, mid)
     if area == "voz":
         if voces.LLAMA.running(mid):
-            voces.LLAMA.close()
+            voces.LLAMA.release()
         return sum(remove_path(p) for p in voces.model_files(mid, cfg))
     if area == "musica":
         from . import musica
@@ -535,6 +598,13 @@ def pick_release(rels, pats, current="", avoid=(), min_age_h=STABLE_H, now=None)
     return None
 
 
+# lo que dice el sistema cuando a un programa le falta algo para arrancar. En Linux el propio aviso lleva la palabra
+# «version» («version `GLIBC_2.38' not found») y antes pasaba por un motor que sí arrancaba
+_NO_START = re.compile(r"glibc|glibcxx|cxxabi|error while loading shared libraries|cannot open shared object|symbol lookup error|"
+                       r"undefined symbol|library not loaded|dyld\[|bad cpu type|exec format error|illegal instruction|"
+                       r"segmentation fault|not a valid win32|0xc000")
+
+
 def _runs(exe, args):
     """¿Arranca este programa? (con --version o --help: sale enseguida)"""
     env = dict(os.environ)
@@ -548,8 +618,11 @@ def _runs(exe, args):
                            **osys.popen_kwargs())
     except Exception:
         return False
+    if r.returncode == 0:
+        return True
     out = (r.stdout + r.stderr).decode("utf-8", "replace").lower()
-    return r.returncode == 0 or "usage" in out or "version" in out
+    # algunos programas enseñan su ayuda y salen con código 1 o 2: también vale
+    return r.returncode in (1, 2) and not _NO_START.search(out) and bool(re.search(r"\busage\b|^version\b", out, re.M))
 
 
 def _llama_suffix(cfg):
@@ -672,24 +745,32 @@ def _rebuild_env(home, packages, pkg, module, version, progress, stop):
     run([uv, "pip", "install", "--python", _env_py(new)] + want, tr("Instalar %s") % ", ".join(want))
     run([_env_py(new), "-I", "-c", "import %s" % module], tr("Comprobar %s") % pkg)
     old_ver = env_version(home, pkg)
-    if module == "kokoro_onnx":
-        voice.KOKORO.close()                             # suelta el entorno para poder cambiarlo
+    if module == "kokoro_onnx":                          # suelta el entorno para poder cambiarlo
+        voice.KOKORO.close()
+    elif module == "faster_whisper":
+        voice.DICTATION.close()
     cur = os.path.join(home, "env")
     keep = _cfg().get("comp_keep") or "anterior"
+    dest = ""
     if os.path.isdir(cur):
-        if keep == "ultima":
-            remove_path(cur)
-        else:
-            dest = os.path.join(home, "env.anterior-%s" % (old_ver or time.strftime("%Y%m%d")))
-            shutil.rmtree(dest, ignore_errors=True)
-            try:
-                os.rename(cur, dest)
-            except OSError:
-                shutil.rmtree(new, ignore_errors=True)
-                raise RuntimeError(tr("El entorno está en uso: inténtalo de nuevo cuando Jayth no esté dictando ni leyendo."))
-    os.rename(new, cur)
+        # el que funciona se aparta (no se borra) y, si algo falla, vuelve a su sitio. Con «conservar solo la última» se
+        # borra después, ya con el nuevo puesto: antes se borraba primero y, si estaba en uso, quedaba apuntado para
+        # borrarlo al abrir Jayth, aunque siguiera siendo el que se usa
+        dest = os.path.join(home, "env.anterior-%s" % (old_ver or time.strftime("%Y%m%d")))
+        shutil.rmtree(dest, ignore_errors=True)
+    try:
+        if dest:
+            os.rename(cur, dest)
+        os.rename(new, cur)
+    except OSError:
+        if dest and not os.path.isdir(cur) and os.path.isdir(dest):
+            os.rename(dest, cur)
+        shutil.rmtree(new, ignore_errors=True)
+        raise RuntimeError(tr("El entorno está en uso: inténtalo de nuevo cuando Jayth no esté dictando ni leyendo."))
     _VER_CACHE.clear()
-    if keep == "anterior":
+    if keep == "ultima" and dest:
+        remove_path(dest)
+    elif keep == "anterior":
         for p in env_previous(home)[1:]:
             remove_path(p["path"])
     try:
@@ -842,9 +923,13 @@ def due(cfg=None):
 
 # ---------------------------------------------------------------- actualizar, volver atrás y liberar espacio
 def _note_last(cid, frm, to, path=""):
-    last = dict(_cfg().get("comp_last") or {})
-    last[cid] = {"from": frm, "to": to, "path": path, "at": time.time()}
-    _save({"comp_last": last})
+    _edit("comp_last", lambda last: dict(last or {}, **{cid: {"from": frm, "to": to, "path": path, "at": time.time()}}))
+
+
+def _mark_bad(cid, tag):
+    """Una versión que no arranca aquí: no se vuelve a ofrecer (con el modo automático se bajaría otra vez cada semana)."""
+    if tag:
+        _edit("comp_bad", lambda bad: dict(bad or {}, **{cid: ([t for t in (bad or {}).get(cid) or [] if t != tag] + [tag])[-20:]}))
 
 
 def _apply_keep(c, keep_path=""):
@@ -869,7 +954,7 @@ def update(c, progress=None, stop=None):
     up = c.get("update") or latest(c)
     if not up:
         return tr("%s ya está al día.") % c["name"]
-    with LOCK:
+    with _busy(c["id"]):
         cfg = _cfg()
         if c["id"] == "motor":
             b, cu, _ = _llama_suffix(cfg)
@@ -877,6 +962,7 @@ def update(c, progress=None, stop=None):
             exe, tag = P.install_llama(b, cu, pr, stop, rel=up)
             if not _runs(exe, ["--version"]):
                 remove_path(_llama_current_dir(dict(cfg, llama_exe=exe)))
+                _mark_bad("motor", tag)
                 raise RuntimeError(tr("La versión %s del motor no arranca en este equipo: sigues con la %s.") % (tag, old_tag))
             core.engine_installed(exe, tag, b, cu)
             _note_last("motor", old_tag, tag, old_exe)
@@ -884,10 +970,13 @@ def update(c, progress=None, stop=None):
             return tr("Motor actualizado a %s. Se usará al volver a encender el modelo.") % tag
         if c["id"] == "motor_imagen":
             b = imagegen.backend(cfg)
-            old = imagegen.engine_tag(b)
-            imagegen.install_engine(b, pr, stop, rel=up, keep=(cfg.get("comp_keep") or "anterior") != "ultima")
+            old = imagegen.stamp_engine(b)
+            # el que funciona se guarda siempre hasta comprobar que el nuevo arranca; _apply_keep lo borra si toca
+            imagegen.install_engine(b, pr, stop, rel=up, keep=True)
             if not _runs(imagegen.engine_exe(cfg), ["--help"]):
-                rollback(c, old)
+                _swap_image_engine(b, old)
+                remove_path(os.path.join(os.path.dirname(imagegen.engine_dir(b)), "_anteriores", "%s-%s" % (b, up["tag"])))
+                _mark_bad("motor_imagen", up["tag"])
                 raise RuntimeError(tr("La versión %s del generador de imágenes no arranca en este equipo: sigues con la %s.") % (up["tag"], old))
             _note_last("motor_imagen", old, up["tag"])
             _apply_keep(c, os.path.join(os.path.dirname(imagegen.engine_dir(b)), "_anteriores", "%s-%s" % (b, old)))
@@ -907,11 +996,32 @@ def update(c, progress=None, stop=None):
     raise RuntimeError(tr("Este componente se actualiza desde su propia sección."))
 
 
+def _swap_image_engine(b, version):
+    """Pone en uso una versión guardada del motor de imágenes y guarda la que había."""
+    from . import imagegen
+    cur, old_dir = imagegen.engine_dir(b), os.path.join(os.path.dirname(imagegen.engine_dir(b)), "_anteriores")
+    src = os.path.join(old_dir, "%s-%s" % (b, version))
+    if not version or not os.path.isdir(src):
+        raise RuntimeError(tr("Esa versión ya no está en este equipo."))
+    parked = os.path.join(old_dir, "%s-%s" % (b, imagegen.stamp_engine(b)))
+    if os.path.isdir(parked) and _norm(parked) != _norm(src):
+        remove_path(parked)
+    if os.path.isdir(cur):
+        os.rename(cur, parked)
+    try:
+        os.rename(src, cur)
+    except OSError:
+        if os.path.isdir(parked) and not os.path.isdir(cur):
+            os.rename(parked, cur)                       # no se quedan sin motor: vuelve el que había
+        raise
+    _unpend(src, cur)
+
+
 def rollback(c, version):
     """Vuelve a una versión anterior que se conservó. El componente queda en «manual» para que no se actualice solo
     otra vez (lo cambias cuando quieras)."""
     from . import core, imagegen, provision as P
-    with LOCK:
+    with _busy(c["id"], wait=False):
         cfg = _cfg()
         if c["id"] == "motor":
             v = next((x for x in llama_versions(cfg) if x["version"] == version), None)
@@ -920,23 +1030,15 @@ def rollback(c, version):
                 raise RuntimeError(tr("Esa versión ya no está en este equipo."))
             b, cu, _ = _llama_suffix(cfg)
             core.engine_installed(exe, version, b, cu)
+            _unpend(v["path"], exe)
         elif c["id"] == "motor_imagen":
-            b = imagegen.backend(cfg)
-            cur, old_dir = imagegen.engine_dir(b), os.path.join(os.path.dirname(imagegen.engine_dir(b)), "_anteriores")
-            src = os.path.join(old_dir, "%s-%s" % (b, version))
-            if not os.path.isdir(src):
-                raise RuntimeError(tr("Esa versión ya no está en este equipo."))
-            now = imagegen.engine_tag(b)
-            parked = os.path.join(old_dir, "%s-%s" % (b, now or time.strftime("%Y%m%d%H%M")))
-            if os.path.isdir(parked):
-                remove_path(parked)
-            os.rename(cur, parked)
-            os.rename(src, cur)
+            _swap_image_engine(imagegen.backend(cfg), version)
         elif c["kind"] == "model":
             mid = version
             if not is_installed(c["area"], mid, cfg):
                 raise RuntimeError(tr("Esa versión ya no está en este equipo."))
             _use_explicit(c["area"], mid)
+            _unpend(*_model_paths(c["area"], mid, cfg))
         elif c["kind"] == "env":
             home = c["home"]
             src = next((p["path"] for p in env_previous(home) if p["version"] == version), None)
@@ -944,38 +1046,52 @@ def rollback(c, version):
                 raise RuntimeError(tr("Esa versión ya no está en este equipo."))
             from . import voice
             voice.KOKORO.close()
+            voice.DICTATION.close()
             cur = os.path.join(home, "env")
             parked = os.path.join(home, "env.anterior-%s" % (c["version"] or "x"))
-            if os.path.isdir(parked):
+            if os.path.isdir(parked) and _norm(parked) != _norm(src):
                 remove_path(parked)
-            os.rename(cur, parked)
-            os.rename(src, cur)
+            try:
+                os.rename(cur, parked)
+                os.rename(src, cur)
+            except OSError:
+                if os.path.isdir(parked) and not os.path.isdir(cur):
+                    os.rename(parked, cur)
+                raise RuntimeError(tr("El entorno está en uso: inténtalo de nuevo cuando Jayth no esté dictando ni leyendo."))
+            _unpend(src, cur)
             _VER_CACHE.clear()
-        modes = dict(cfg.get("comp_modes") or {})
-        modes[c["id"]] = "manual"
-        _save({"comp_modes": modes})
+        _edit("comp_modes", lambda m: dict(m or {}, **{c["id"]: "manual"}))
     return tr("%s: de nuevo en %s. No se actualizará solo hasta que lo cambies.") % (c["name"], version if c["kind"] != "model"
                                                                                        else _by_id(c["area"])[version]["name"])
 
 
+def _model_paths(area, mid, cfg):
+    from . import imagegen, voces, musica, conocimiento
+    e = _by_id(area).get(mid) or {}
+    if area == "imagen":
+        return [imagegen.file_path(cfg, e, f) for f in e.get("files") or []]
+    if area in ("voz", "musica"):
+        return (voces if area == "voz" else musica).model_files(mid, cfg)
+    if area == "dictado":
+        from . import voice
+        return [voice.model_dir(mid)]
+    return [conocimiento.entry_path(e, cfg)] if e else []
+
+
 def _use_explicit(area, mid):
-    from . import voces, conocimiento
+    from . import voces
     if area == "imagen":
         _save({"image_model": mid})
     elif area == "voz":
         _save({"tts_llama_model": mid})
-        voces.LLAMA.close()
+        voces.LLAMA.release()
     elif area == "musica":
         _save({"music_model": mid})
     elif area == "dictado":
         _save({"voice_model": mid})
     else:
         _save({"knowledge_model": mid})
-        conocimiento.ENGINE.stop()
-        try:
-            conocimiento.start_index()
-        except Exception:
-            pass
+        _reindex()
 
 
 def purge(c, which=None):
@@ -994,7 +1110,7 @@ def purge(c, which=None):
 def engine_failed():
     """El modelo no arrancó. Si el motor se actualizó hace poco y se conserva el anterior, se vuelve a él, se marca la
     versión nueva para no ofrecerla otra vez y se devuelve la versión recuperada (o None)."""
-    from . import core, provision as P
+    from . import core
     cfg = _cfg()
     last = (cfg.get("comp_last") or {}).get("motor")
     if not last or time.time() - last.get("at", 0) > ROLLBACK_DAYS * 86400 or cfg.get("llama_tag") != last.get("to"):
@@ -1004,11 +1120,9 @@ def engine_failed():
         return None
     b, cu, _ = _llama_suffix(cfg)
     core.engine_installed(exe, last["from"], b, cu)
-    bad = dict(cfg.get("comp_bad") or {})
-    bad["motor"] = (list(bad.get("motor") or []) + [last["to"]])[-20:]
-    lst = dict(cfg.get("comp_last") or {})
-    lst.pop("motor", None)
-    _save({"comp_bad": bad, "comp_last": lst})
+    _unpend(exe, _llama_current_dir(dict(cfg, llama_exe=exe)))
+    _mark_bad("motor", last["to"])
+    _edit("comp_last", lambda lst: {k: v for k, v in (lst or {}).items() if k != "motor"})
     return last["from"]
 
 

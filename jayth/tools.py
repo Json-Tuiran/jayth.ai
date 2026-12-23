@@ -52,6 +52,7 @@ TOOL_LABELS = {
     "browser_type": tr("Escribir en el navegador"), "browser_nav": tr("Navegar (atrás, recargar, desplazar)"), "browser_screenshot": tr("Capturar el navegador"),
     "generate_image": tr("Crear imágenes"), "connect_service": tr("Proponer conectar un servicio"), "search_knowledge": tr("Buscar en tu conocimiento"),
     "list_voices": tr("Ver las voces"), "generate_speech": tr("Crear audios con voz"), "create_voice": tr("Crear voces"),
+    "transcribe_audio": tr("Transcribir audio y vídeo"),
     "generate_music": tr("Crear música"), "create_video": tr("Crear vídeos"),
     "replace_in_files": tr("Reemplazar en varios archivos"), "delegate": tr("Encargar subtareas a un ayudante"),
     "undo_changes": tr("Deshacer sus propios cambios"),
@@ -59,7 +60,8 @@ TOOL_LABELS = {
 CATEGORIES = {"read": tr("Lectura"), "write": tr("Escritura"), "exec": tr("Ejecución"), "net": tr("Red"), "control": tr("Control del PC"),
               "agent": tr("Agente"), "mcp": tr("Conector")}
 WRITE_TOOLS = {"write_file", "edit_file", "multi_edit", "replace_in_files", "move_path", "delete_path", "create_document",
-               "generate_image", "generate_speech", "generate_music", "create_video"}   # crean punto de restauracion
+               "generate_image", "generate_speech", "generate_music", "create_video",
+               "transcribe_audio"}   # crean punto de restauracion
 
 
 _CLIPPED = re.compile(r"\n\.\.\.\[recortad[oa]s? [^\]\n]*\]\.\.\.\n")
@@ -3913,19 +3915,17 @@ def _too_wide(data):
 
 
 @tool("generate_image", "write",
-      "Crea una imagen nueva (foto, ilustración, logotipo, icono, fondo, portada…) a partir de una descripción, con el "
-      "generador de imágenes de Jayth, que funciona en este equipo. Úsalo cuando el usuario pida una imagen o cuando la "
-      "tarea la necesite (p. ej. ilustrar una web, una presentación o un documento). Describe con detalle qué se ve, el "
-      "estilo, la luz, los colores y el encuadre; el texto que deba aparecer, entre comillas. Una imagen por llamada: "
-      "tarda de segundos a varios minutos según el equipo. Con reference modifica una imagen existente. El usuario ve la "
-      "imagen en el chat y tú también (si el modelo tiene visión): compruébala y repite con otra descripción si no encaja.",
-      {"prompt": S("Descripción detallada de la imagen (funciona en cualquier idioma; en inglés suele ser más precisa)"),
-       "path": S("Archivo .png donde guardarla (opcional; por defecto en la carpeta «imagenes» de la carpeta de trabajo)"),
-       "aspect": S("square (cuadrada, por defecto), landscape (horizontal 16:9), portrait (vertical 9:16), wide (3:2) o tall (2:3)"),
-       "width": I("Ancho (opcional y solo para una proporción especial: el tamaño y la calidad los elige el usuario en sus "
-                  "ajustes; normalmente basta con aspect)"), "height": I("Alto (opcional; ver width)"),
-       "seed": I("Semilla para repetir una imagen con pequeños cambios en la descripción (opcional)"),
-       "reference": S("Imagen existente que modificar o usar como referencia (opcional)")}, ["prompt"])
+      "Crea en este equipo una imagen (foto, ilustración, logotipo, icono, fondo…) a partir de una descripción, o modifica "
+      "una existente (reference). Describe con detalle qué se ve, el estilo, la luz, los colores y el encuadre; el texto que "
+      "deba aparecer, entre comillas. Una por llamada; tarda de segundos a minutos según el equipo. La ves tú (si tienes "
+      "visión) y el usuario en el chat: compruébala y repite si no encaja.",
+      {"prompt": S("Descripción detallada (mejor en inglés)"),
+       "path": S("Archivo .png donde guardarla (opcional; por defecto en «imagenes»)"),
+       "aspect": S("square (por defecto), landscape (16:9), portrait (9:16), wide (3:2) o tall (2:3)"),
+       "width": I("Ancho, solo para una proporción especial: el tamaño lo elige el usuario en Ajustes"),
+       "height": I("Alto (ver width)"),
+       "seed": I("Semilla de otra imagen, para repetirla con pequeños cambios"),
+       "reference": S("Imagen que modificar o usar de referencia")}, ["prompt"])
 def generate_image(a, ctx):
     from . import imagegen as IG, core
     cfg = core.SET.snapshot()
@@ -3976,9 +3976,8 @@ def generate_image(a, ctx):
             "image": png, "ui": {"generated": r["path"]}}
 
 @tool("list_voices", "read",
-      "Lista las voces con las que Jayth puede hablar y crear audios: las del modelo de voz (por idioma, de mujer o de "
-      "hombre), las del usuario («Mis voces», clonadas o diseñadas) y si el modelo de voz y el motor están listos. "
-      "Úsalo antes de generate_speech o create_voice.", {"lang": S("Idioma para filtrar: es, en, pt, fr, de, it, ja o zh (opcional)")})
+      "Lista las voces para generate_speech y create_video (las del modelo de voz y «Mis voces» del usuario) y si el modelo "
+      "de voz está listo.", {"lang": S("Solo las de un idioma: es, en, pt, fr, de, it, ja o zh")})
 def list_voices(a, ctx):
     from . import voces as VS, voice as V, core
     cfg = core.SET.snapshot()
@@ -4005,23 +4004,19 @@ def list_voices(a, ctx):
 
 
 @tool("generate_speech", "write",
-      "Convierte un texto en un archivo de audio con una voz natural, en este equipo: narraciones, locuciones, mensajes, "
-      "audiolibros, voces para vídeos o presentaciones. Usa el modelo de voz de Jayth (ZONOS3 o VoxCPM2) y, si no está, "
-      "las voces naturales Kokoro. voice: una de list_voices (p. ej. Ximena_es_F_1) o una del usuario (mia:<id>); sin "
-      "voice, la elegida en Ajustes para ese idioma. Los textos largos se generan por frases y se unen en un solo archivo.",
-      {"text": S("Texto que se dirá (sin Markdown: escribe los números y siglas como deban sonar)"),
-       "path": S("Archivo .wav donde guardarlo (opcional; por defecto en la carpeta «audios» de la carpeta de trabajo)"),
-       "voice": S("Voz (opcional): id de list_voices o mia:<id>"),
-       "lang": S("Idioma del texto: es, en, pt, fr, de, it, ja o zh (opcional; se detecta)"),
-       "speed": {"type": "number", "description": "Velocidad: 1 normal, 0.8 más lenta, 1.2 más rápida (opcional)"}}, ["text"])
+      "Convierte un texto, corto o tan largo como un audiolibro, en un archivo WAV con una voz natural, en este equipo. Sin "
+      "voice usa la elegida por el usuario para ese idioma. Las cifras, fechas y siglas se leen bien tal cual.",
+      {"text": S("Texto que se dirá"),
+       "path": S("Archivo .wav donde guardarlo (opcional; por defecto en «audios»)"),
+       "voice": S("Voz: un id de list_voices o mia:<id>"),
+       "lang": S("Idioma: es, en, pt, fr, de, it, ja o zh (se detecta)"),
+       "speed": {"type": "number", "description": "Velocidad: 1 normal, 0.8 más lenta, 1.2 más rápida"}}, ["text"])
 def generate_speech(a, ctx):
     from . import core
     text = str(a.get("text") or "").strip()
     if not text:
         raise ToolError("Falta el texto (text).")
-    out = ctx.path(a["path"]) if a.get("path") else os.path.join(ctx.workspace, "audios", re.sub(r"[^\w-]+", "_", text[:40]).strip("_") + ".wav")
-    if os.path.splitext(out)[1].lower() != ".wav":
-        out = os.path.splitext(out)[0] + ".wav"
+    out = _new_file(ctx, a.get("path"), "audios", text[:40], ".wav")
     t0 = time.time()
     secs, who = _speech_file(text, out, core.SET.snapshot(), a.get("voice"), a.get("lang"), a.get("speed"), ctx)
     return "Creado el audio %s (%.0f s, voz %s) en %.0f s. El usuario puede abrirlo desde el chat o el explorador." % (
@@ -4049,51 +4044,116 @@ def _speech_file(text, out, cfg, voice=None, lang=None, speed=None, ctx=None, la
     speed = max(0.5, min(1.6, float(speed or 1.0)))
     tmp = tempfile.mkdtemp(prefix="jayth_audio_")
     trozos = V.speech_parts(V.spoken(V.speakable(text), lang), 300, 500)
+    if not trozos:
+        raise ToolError("Ese texto no tiene nada que se pueda leer en voz alta.")
+    w = None
     try:
-        parts = []
-        for n, (part, pause) in enumerate(trozos):
-            if ctx is not None and ctx.stop is not None and ctx.stop.is_set():
-                raise ToolError("Cancelado por el usuario.")
-            f = os.path.join(tmp, "%03d.wav" % n)
-            V.synth_runs(p, part, f, speed, cfg)
-            V._tidy_wav(f, pause)
-            parts.append(f)
-            if ctx is not None and ctx.call_id:
-                PROGRESS[ctx.call_id] = {"text": label + "%d / %d" % (n + 1, len(trozos))}
-        params, frames = None, []
-        for f in parts:
-            with wave.open(f, "rb") as w:
-                if params is None:
-                    params = w.getparams()
-                frames.append(w.readframes(w.getnframes()))
-        with wave.open(out, "wb") as w:
-            w.setparams(params)
-            for fr in frames:
-                w.writeframes(fr)
-            secs = sum(len(fr) for fr in frames) / float(params.framerate * params.sampwidth * params.nchannels)
+        whole, secs = os.path.join(tmp, "todo.wav"), 0.0
+        with V.Cut(ctx.stop if ctx is not None else None) as cut:
+            for n, (part, pause) in enumerate(trozos):
+                f = os.path.join(tmp, "%03d.wav" % n)
+                V.synth_runs(p, part, f, speed, cfg, cut=cut)      # cancelar corta también el trozo a medias
+                V._tidy_wav(f, pause)
+                with wave.open(f, "rb") as r:
+                    if w is None:
+                        w = wave.open(whole, "wb")
+                        w.setparams(r.getparams())
+                    w.writeframes(r.readframes(r.getnframes()))    # uno a uno: un audiolibro no cabría entero en la memoria
+                    secs += r.getnframes() / float(r.getframerate())
+                os.remove(f)
+                if ctx is not None and ctx.call_id:
+                    PROGRESS[ctx.call_id] = {"text": label + "%d / %d" % (n + 1, len(trozos))}
+        w.close()
+        shutil.move(whole, out)
     except RuntimeError as e:
+        if ctx is not None and ctx.stop is not None and ctx.stop.is_set():
+            raise ToolError("Cancelado por el usuario.")
         raise ToolError(str(e))
     finally:
         if ctx is not None:
             PROGRESS.pop(ctx.call_id, None)
+        if w is not None:
+            w.close()                                 # (si algo falló a medias: abierto, no se podría borrar)
         shutil.rmtree(tmp, ignore_errors=True)
     return secs, V.describe(p)
 
 
+def _new_file(ctx, given, folder, name, ext):
+    """Dónde guardar lo creado: la ruta pedida (con su extensión) o un nombre libre en `folder` de la carpeta de trabajo."""
+    if given:
+        out = ctx.path(given)
+        return out if os.path.splitext(out)[1].lower() == ext else os.path.splitext(out)[0] + ext
+    base = os.path.join(ctx.workspace, folder, re.sub(r"[^\w-]+", "_", name)[:60].strip("_") or folder)
+    out, n = base + ext, 2
+    while os.path.exists(out):                        # dos creaciones con el mismo comienzo no se pisan
+        out, n = "%s_%d%s" % (base, n, ext), n + 1
+    return out
+
+
+@tool("transcribe_audio", "write",
+      "Pasa a texto un audio o un vídeo (reunión, entrevista, clase, nota de voz) en este equipo, dure lo que dure. Guarda un "
+      ".txt con la hora de cada párrafo y, con srt, también subtítulos .srt. Devuelve el texto; si no cabe entero, sigue en "
+      "el .txt con read_file.",
+      {"file": S("El audio o vídeo (MP3, M4A, WAV, OGG, MP4, MKV, MOV…)"),
+       "lang": S("Idioma en que se habla: es, en, pt… (opcional; se detecta)"),
+       "srt": B("Guardar también los subtítulos .srt"),
+       "timestamps": B("Hora de cada párrafo en el texto (por defecto sí)"),
+       "path": S("Archivo .txt donde guardarlo (opcional; por defecto en «transcripciones»)")}, ["file"])
+def transcribe_audio(a, ctx):
+    from . import voice as V
+    src, given = a.get("file"), a.get("path")
+    if not src and given and os.path.splitext(str(given))[1].lower() in V.MEDIA_EXT:
+        src, given = given, None                      # el archivo venía en path
+    if not src:
+        raise ToolError("Falta el audio o el vídeo (file).")
+    src = ctx.path(src)
+    if not os.path.isfile(src):
+        raise ToolError("No existe %s. Búscalo con list_dir o search_files, o pide la ruta al usuario." % src)
+    t0 = time.time()
+
+    def prog(pos, total, _last=""):
+        if ctx.call_id:
+            PROGRESS[ctx.call_id] = {"text": "%s / %s" % (V.clock(pos), V.clock(total)) if total else V.clock(pos)}
+    try:
+        r = V.transcribe_file(src, str(a.get("lang") or ""), a.get("timestamps") is not False, prog, ctx.stop)
+    except RuntimeError as e:
+        if ctx.stop is not None and ctx.stop.is_set():
+            raise ToolError("Cancelado por el usuario.")
+        raise ToolError(str(e))
+    finally:
+        PROGRESS.pop(ctx.call_id, None)
+    if not r["segments"]:
+        return "En %s (%s) no se entiende ninguna voz: no hay nada que transcribir." % (src, V.clock(r["seconds"]))
+    out = _new_file(ctx, given, "transcripciones", os.path.splitext(os.path.basename(src))[0], ".txt")
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write(r["text"] + "\n")
+    subs = os.path.splitext(out)[0] + ".srt" if a.get("srt") else ""
+    if subs:
+        with open(subs, "w", encoding="utf-8", newline="\n") as f:
+            f.write(V.srt(r["segments"]))
+    head = "Transcrito %s (%s, idioma %s, %d palabras) en %d s. Texto: %s%s" % (
+        src, V.clock(r["seconds"]), r["lang"], len(r["text"].split()), time.time() - t0, out,
+        ". Subtítulos: " + subs if subs else "")
+    room = max(1000, (getattr(ctx, "max_out", 0) or MAX_OUT) - len(head) - 200)
+    if len(r["text"]) > room:
+        cut = r["text"].rfind("\n\n", 0, room)
+        cut = cut if cut > room // 2 else room
+        return "%s\nPrincipio (%d de %d caracteres; el resto, con read_file en ese .txt):\n\n%s" % (
+            head, cut, len(r["text"]), r["text"][:cut])
+    return head + "\n\n" + r["text"]
+
+
 @tool("generate_music", "write",
-      "Crea en este equipo una canción (voz y acompañamiento) o una música sin letra (de fondo para un vídeo, una "
-      "presentación, un anuncio o un pódcast), y la guarda como WAV estéreo. style: género, tempo, tonalidad, "
-      "instrumentos, voz y ambiente, mejor en inglés (p. ej. 'Genre: acoustic pop. BPM: 96. Key: C major. Vocals: "
-      "soft female lead. Arrangement: guitar and soft piano. Mood: warm'). lyrics: la letra con etiquetas de estructura "
-      "([verse], [chorus], [bridge]) en el idioma que se cantará; sin lyrics (o instrumental=true), música sin voz. "
-      "Nunca pidas el estilo de un artista real ni la letra de una canción existente: describe el estilo con géneros e "
-      "instrumentos y escribe letras originales. Tarda: sin tarjeta gráfica, unos 6 minutos por cada 20 s de música (avisa "
-      "al usuario antes y pide duraciones cortas); con gráfica, mucho menos.",
-      {"style": S("Descripción musical: género, BPM, tonalidad, instrumentos, voz, ambiente"),
-       "lyrics": S("Letra original con [verse], [chorus]… (opcional: sin ella, instrumental)"),
-       "instrumental": B("Sin voz, solo música"),
-       "seconds": {"type": "integer", "description": "Duración aproximada en segundos, de 10 a 360 (opcional; sin ella decide el modelo)"},
-       "path": S("Archivo .wav donde guardarla (opcional; por defecto en la carpeta «musica» de la carpeta de trabajo)")}, ["style"])
+      "Crea en este equipo una canción cantada o, sin lyrics, una música instrumental, y la guarda en WAV estéreo. Nunca "
+      "imites a un artista real ni copies una letra: describe el estilo y escribe letras originales. Sin tarjeta gráfica "
+      "tarda muchos minutos: avisa antes al usuario y pide poca duración.",
+      {"style": S("Género, BPM, tonalidad, instrumentos, voz y ambiente, mejor en inglés (p. ej. 'Genre: acoustic pop. BPM: 96. "
+                  "Vocals: soft female lead. Arrangement: guitar and piano. Mood: warm')"),
+       "lyrics": S("Letra en el idioma en que se cantará, con [verse], [chorus], [bridge]"),
+       "instrumental": B("Sin voz"),
+       "seconds": I("Duración aproximada, desde 10 s (sin ella, la que convenga a este equipo)"),
+       "path": S("Archivo .wav donde guardarla (opcional; por defecto en «musica»)")}, ["style"])
 def generate_music(a, ctx):
     from . import musica as M, core
     cfg = core.SET.snapshot()
@@ -4109,21 +4169,22 @@ def generate_music(a, ctx):
         raise ToolError("Para crear música hace falta el modelo %s (%s, una sola vez). El usuario puede descargarlo en Ajustes "
                         "› Música. Díselo y sigue con el resto de la tarea." % (m["name"], _human(M.model_size(mid))))
     secs = int(a.get("seconds") or 0)
-    secs = max(10, min(360, secs)) if secs else (30 if M.fast_mode(cfg) else 0)   # sin gráfica, por defecto 30 s
-    out = ctx.path(a["path"]) if a.get("path") else os.path.join(ctx.workspace, "musica", re.sub(r"[^\w-]+", "_", style[:40]).strip("_") + ".wav")
-    if os.path.splitext(out)[1].lower() != ".wav":
-        out = os.path.splitext(out)[0] + ".wav"
+    asked, secs = secs, max(10, min(M.max_seconds(mid), secs)) if secs else M.default_seconds(mid, cfg)
+    out = _new_file(ctx, a.get("path"), "musica", style[:40], ".wav")
     t0 = time.time()
     done = threading.Event()
+    left = " / ~%d:%02d" % divmod(int(secs * M.pace(mid, cfg)), 60) if secs and M.pace(mid, cfg) else ""
 
-    def tick():                                       # el servidor no dice cuánto lleva: se muestra el tiempo
+    def tick():                                       # el servidor no dice cuánto lleva: se muestra el tiempo y lo previsto
         while not done.wait(1.0):
             if ctx.call_id:
-                PROGRESS[ctx.call_id] = {"text": "%d:%02d" % divmod(int(time.time() - t0), 60)}
+                PROGRESS[ctx.call_id] = {"text": "%d:%02d" % divmod(int(time.time() - t0), 60) + left}
     threading.Thread(target=tick, daemon=True).start()
     try:
         M.SERVER.generate(mid, M.song_text(style, lyrics, bool(a.get("instrumental"))), out, secs, cfg, stop=ctx.stop)
     except RuntimeError as e:
+        if ctx.stop is not None and ctx.stop.is_set():
+            raise ToolError("Cancelado por el usuario.")
         raise ToolError(str(e))
     finally:
         done.set()
@@ -4132,109 +4193,123 @@ def generate_music(a, ctx):
            if not m.get("commercial") else
            "Licencia de %s: %s (uso comercial permitido mostrando «MiniMax-Music3»; si se publica, avisar de que es "
            "música hecha con IA)." % (m["name"], m["license"]))
-    return "Creada la música %s (%.0f s) con %s en %.0f s. %s El usuario puede escucharla desde el chat." % (
-        out, M.duration(out), m["name"], time.time() - t0, lic)
+    took, got = time.time() - t0, M.duration(out)
+    top = ", el máximo de este modelo" if asked > M.max_seconds(mid) else ""
+    return ("Creada la música %s (%.0f s%s) con %s en %.0f s (en este equipo, %.1f s por segundo de música). %s El usuario "
+            "puede escucharla desde el chat; para un vídeo, pásala en music de create_video." % (
+                out, got, top, m["name"], took, took / max(1.0, got), lic))
 
 
 @tool("create_video", "write",
-      "Monta en este equipo un vídeo MP4 (para redes, una presentación, un anuncio o explicar algo) a partir de escenas: "
-      "cada una con una imagen o un fondo de color, un título, un texto abajo y su locución; y una música de fondo que "
-      "baja sola mientras se habla. Así se combina lo que creas por separado: imágenes (generate_image), música "
-      "(generate_music) y voz (narration se dice con la voz elegida, como generate_speech), o archivos del usuario "
-      "(fotos, capturas, logotipos, audios). Cada escena dura lo que su locución, o seconds. aspect: 16:9 (YouTube, "
-      "presentaciones), 9:16 (Reels, TikTok, Shorts) o 1:1. Tarda poco: más o menos lo que dura el vídeo más la voz.",
-      {"scenes": {"type": "array", "description": "Escenas en orden (como mucho 40)",
+      "Monta en este equipo un vídeo MP4 con escenas en orden: cada una, una imagen o un color de fondo, con título, texto "
+      "abajo y locución, y música de fondo que baja mientras se habla. Une lo que creas aparte (generate_image, "
+      "generate_music) o archivos del usuario. Una escena dura lo que su locución, o seconds; lo narrado sale como "
+      "subtítulos, frase a frase.",
+      {"scenes": {"type": "array", "description": "Escenas en orden",
                   "items": {"type": "object", "properties": {
-                      "image": S("Imagen de la escena, PNG o JPG (opcional; las de otra proporción se ven enteras)"),
-                      "color": S("Color de fondo si no hay imagen, p. ej. #1f6f5c (opcional)"),
-                      "title": S("Título grande en el centro (opcional, corto)"),
-                      "caption": S("Texto abajo (opcional; por defecto, lo que se narra)"),
-                      "narration": S("Lo que se dice en esta escena (opcional)"),
-                      "audio": S("Un audio propio para esta escena en lugar de narration (opcional)"),
-                      "seconds": {"type": "number", "description": "Duración en segundos (opcional; con locución, lo que dure)"},
-                      "motion": S("Movimiento: zoom_in, zoom_out, pan o none (opcional)")}}},
-       "music": S("Música de fondo: WAV, MP3, M4A… (opcional)"),
-       "music_volume": {"type": "number", "description": "Volumen de la música, de 0 a 1 (opcional; 0.22 por defecto)"},
-       "aspect": S("Formato: 16:9, 9:16 o 1:1 (opcional; 16:9 por defecto)"),
-       "voice": S("Voz de la locución (opcional): id de list_voices o mia:<id>"),
-       "lang": S("Idioma de la locución (opcional; se detecta)"),
-       "subtitles": B("Mostrar lo narrado como texto abajo (por defecto sí)"),
-       "path": S("Archivo .mp4 donde guardarlo (opcional; por defecto en la carpeta «videos» de la carpeta de trabajo)")},
-      ["scenes"])
+                      "image": S("Imagen PNG o JPG"),
+                      "color": S("Color de fondo si no hay imagen, p. ej. #1f6f5c"),
+                      "title": S("Título grande y corto, en el centro"),
+                      "caption": S("Texto fijo abajo, en lugar de los subtítulos"),
+                      "narration": S("Lo que dice la voz"),
+                      "audio": S("Un audio propio en lugar de narration"),
+                      "seconds": {"type": "number", "description": "Duración si no hay locución (o para alargarla)"},
+                      "motion": S("zoom_in (por defecto), zoom_out, pan o none"),
+                      "fit": S("cover (llena el cuadro) o contain (la imagen entera); por defecto, según su proporción")}}},
+       "music": S("Archivo de música de fondo"),
+       "music_volume": {"type": "number", "description": "De 0 a 1 (por defecto 0.22)"},
+       "aspect": S("16:9 (por defecto; YouTube, presentaciones), 9:16 (Reels, TikTok, Shorts) o 1:1"),
+       "quality": S("720p, 1080p o 4k (por defecto 1080p, o la que este equipo monte sin tardar demasiado)"),
+       "voice": S("Voz de la locución: un id de list_voices o mia:<id>"),
+       "lang": S("Idioma de la locución (se detecta)"),
+       "subtitles": B("Subtítulos con lo narrado (por defecto sí)"),
+       "path": S("Archivo .mp4 donde guardarlo (opcional; por defecto en «videos»)")}, ["scenes"])
 def create_video(a, ctx):
     from . import video as VID, core
     cfg = core.SET.snapshot()
     raw = a.get("scenes") or []
     if not isinstance(raw, list) or not raw:
-        raise ToolError("Faltan las escenas (scenes).")
-    if len(raw) > 40:
-        raise ToolError("Como mucho 40 escenas por vídeo.")
+        raise ToolError("Faltan las escenas (scenes): una lista con al menos una, p. ej. "
+                        "[{\"title\": \"Hola\", \"narration\": \"…\"}].")
     aspect = str(a.get("aspect") or "16:9").strip()
     if aspect not in VID.ASPECTS:
         raise ToolError("aspect debe ser 16:9, 9:16 o 1:1.")
-    subs = a.get("subtitles") is not False
+    quality = str(a.get("quality") or "").strip().lower()
+    if quality and quality not in VID.QUALITY:
+        raise ToolError("quality debe ser 720p, 1080p o 4k (o nada: se elige sola).")
+    vol = 0.22 if a.get("music_volume") in (None, "") else max(0.0, min(1.0, float(a["music_volume"])))
     first = next((str(s.get("title") or s.get("narration") or "") for s in raw if isinstance(s, dict)), "") or "video"
-    out = ctx.path(a["path"]) if a.get("path") else os.path.join(ctx.workspace, "videos", re.sub(r"[^\w-]+", "_", first[:40]).strip("_") + ".mp4")
-    if os.path.splitext(out)[1].lower() != ".mp4":
-        out = os.path.splitext(out)[0] + ".mp4"
+    out = _new_file(ctx, a.get("path"), "videos", first[:40], ".mp4")
     music = ctx.path(a["music"]) if a.get("music") else None
+    # todo lo que falta se dice de una vez y antes de crear ninguna voz (que es lo que más tarda)
+    scenes, bad = [], []
     if music and not os.path.isfile(music):
-        raise ToolError("No existe la música %s." % music)
+        bad.append("no existe la música %s" % music)
+    for n, s in enumerate(raw, 1):
+        if not isinstance(s, dict):
+            raise ToolError("La escena %d no es un objeto: cada escena lleva sus campos (image, title, narration…)." % n)
+        sc = {k: s[k] for k in ("color", "title", "caption", "seconds", "motion", "fit") if s.get(k) not in (None, "")}
+        for k, ok in (("motion", VID.MOTIONS), ("fit", ("cover", "contain"))):
+            if sc.get(k) not in ok:
+                sc.pop(k, None)
+        for k, what in (("image", "la imagen"), ("audio", "el audio")):
+            if s.get(k):
+                sc[k] = ctx.path(s[k])
+                if not os.path.isfile(sc[k]):
+                    bad.append("no existe %s %s (escena %d)" % (what, sc[k], n))
+                elif k == "image":
+                    try:
+                        VID.photo_ok(sc[k])
+                    except RuntimeError:
+                        bad.append("no se puede abrir la imagen %s (escena %d): conviértela a PNG o JPG" % (sc[k], n))
+        scenes.append(sc)
+    if bad:
+        raise ToolError("No se ha montado nada: %s. Corrige las rutas (o crea lo que falte) y repite con las mismas "
+                        "escenas." % "; ".join(bad))
     ok, why = VID.can_encode()
     if not ok:
         raise ToolError("Este equipo no puede montar vídeo con la parte multimedia de Jayth (%s). Díselo al usuario: "
                         "puede hacerse con ffmpeg si está instalado (run_command), o en otro equipo." % why)
-    t0 = time.time()
+    from . import voice as V
+    t0, info, spoken = time.time(), {}, 0
     tmp = tempfile.mkdtemp(prefix="jayth_video_voz_")
     try:
-        scenes, spoken = [], 0
-        for n, s in enumerate(raw):
-            if not isinstance(s, dict):
-                raise ToolError("La escena %d no es un objeto." % (n + 1))
-            sc = {k: s.get(k) for k in ("color", "title", "caption", "seconds", "motion") if s.get(k) not in (None, "")}
-            if sc.get("motion") and sc["motion"] not in VID.MOTIONS:
-                sc.pop("motion")
-            if s.get("image"):
-                sc["image"] = ctx.path(s["image"])
-                if not os.path.isfile(sc["image"]):
-                    raise ToolError("No existe la imagen %s (escena %d)." % (sc["image"], n + 1))
-            if s.get("audio"):
-                sc["audio"] = ctx.path(s["audio"])
-                if not os.path.isfile(sc["audio"]):
-                    raise ToolError("No existe el audio %s (escena %d)." % (sc["audio"], n + 1))
-            elif str(s.get("narration") or "").strip():
-                text = str(s["narration"]).strip()
-                sc["audio"] = os.path.join(tmp, "voz%02d.wav" % n)
-                _speech_file(text, sc["audio"], cfg, a.get("voice"), a.get("lang"), None, ctx,
+        for n, (s, sc) in enumerate(zip(raw, scenes)):
+            text = str(s.get("narration") or "").strip()
+            if not text:
+                continue
+            lang = str(a.get("lang") or "").strip().lower()[:2] or V.detect_lang(text, V.prior_lang(cfg))
+            if not sc.get("audio"):
+                sc["audio"] = os.path.join(tmp, "voz%03d.wav" % n)
+                _speech_file(text, sc["audio"], cfg, a.get("voice"), lang, None, ctx,
                              label="Voz, escena %d de %d: " % (n + 1, len(raw)))
                 spoken += 1
-                if subs and not sc.get("caption"):
-                    sc["caption"] = text
-            scenes.append(sc)
+            if a.get("subtitles") is not False and not sc.get("caption"):
+                sc.update(subtitle=text, lang=lang)
 
         def prog(done, total, _txt=""):
             if ctx.call_id:
                 PROGRESS[ctx.call_id] = {"text": "Vídeo: %d %%" % int(100 * done / max(1, total))}
-        secs = VID.assemble(scenes, out, music=music, music_volume=max(0.0, min(1.0, float(a.get("music_volume") or 0.22))),
-                            aspect=aspect, progress=prog, stop=ctx.stop)
+        secs = VID.assemble(scenes, out, music=music, music_volume=vol, aspect=aspect, progress=prog, stop=ctx.stop,
+                            quality=quality, info=info)
     except RuntimeError as e:
         raise ToolError(str(e))
     finally:
         PROGRESS.pop(ctx.call_id, None)
         shutil.rmtree(tmp, ignore_errors=True)
-    w, h = VID.ASPECTS[aspect]
-    return ("Creado el vídeo %s (%.0f s, %d×%d, %d escenas%s%s) en %.0f s. El usuario puede verlo desde el chat o el "
-            "explorador." % (out, secs, w, h, len(scenes), ", %d con locución" % spoken if spoken else "",
-                             ", con música" if music else "", time.time() - t0))
+    starts = ", ".join("%d:%02d" % divmod(int(x), 60) for x in info["starts"][:60])
+    return ("Creado el vídeo %s (%.0f s, %d×%d, %d escenas%s%s) en %.0f s. Comienzo de cada escena: %s. El usuario puede verlo "
+            "desde el chat." % ((out, secs) + info["size"] + (len(scenes), ", %d con locución" % spoken if spoken else "",
+                                ", con música" if music else "", time.time() - t0, starts)))
 
 
 @tool("create_voice", "write",
-      "Crea una voz nueva y la guarda en «Mis voces» del usuario: con description, diseñándola desde una descripción "
-      "(modelo VoxCPM2); con audio, clonando la voz de un audio de 10 a 60 s (solo la del propio usuario o la de alguien "
-      "que lo autorice: el usuario lo confirma). Después se usa con generate_speech y al leer en voz alta.",
-      {"name": S("Nombre para la voz"), "description": S("Cómo es la voz, para diseñarla (p. ej. 'A young woman, warm and calm'; en inglés funciona mejor)"),
-       "audio": S("Archivo de audio con la voz que se clonará (WAV recomendado)"), "lang": S("Idioma principal de la voz (es, en, pt…)"),
-       "gender": S("f (mujer) o m (hombre), opcional"), "use_now": B("Usarla desde ya para leer en voz alta en ese idioma")}, ["name"])
+      "Crea una voz nueva en «Mis voces» del usuario: con description la diseña (modelo VoxCPM2); con audio clona la de una "
+      "grabación de 10 a 60 s, solo la del propio usuario o la de alguien que lo autorice (el usuario lo confirma). Después "
+      "se usa como voice=mia:<id>.",
+      {"name": S("Nombre para la voz"), "description": S("Cómo es, mejor en inglés (p. ej. 'A young woman, warm and calm')"),
+       "audio": S("Grabación con la voz que se clonará"), "lang": S("Idioma principal de la voz (es, en, pt…)"),
+       "gender": S("f (mujer) o m (hombre)"), "use_now": B("Usarla desde ya para leer en voz alta en ese idioma")}, ["name"])
 def create_voice(a, ctx):
     from . import voces as VS, voice as V, core
     from .voces_ui import READ_TEXT
@@ -4637,10 +4712,11 @@ def connect_service(a, ctx):
 
 
 @tool("search_knowledge", "read",
-      "Busca por significado (no solo palabras exactas) en las carpetas de conocimiento que eligió el usuario: sus notas, documentos "
-      "y proyectos. Devuelve los fragmentos más parecidos con su archivo y línea. Úsalo antes de responder sobre sus documentos o "
-      "sobre temas que puedan estar en ellos; después lee lo que necesites con read_file o read_document.",
-      {"query": S("Qué buscas, con tus palabras (una pregunta o un tema)"), "k": I("Cuántos fragmentos (por defecto 6, máximo 12)")}, ["query"])
+      "Busca por significado en las notas, documentos y proyectos que el usuario eligió como conocimiento. Devuelve los "
+      "fragmentos más parecidos con su archivo y línea. Úsalo antes de responder sobre algo que pueda estar en ellos; para "
+      "ver más, read_file (offset=línea) o read_document.",
+      {"query": S("Una pregunta o un tema, con tus palabras"),
+       "k": I("Cuántos fragmentos (por defecto 6; más para un tema amplio)")}, ["query"])
 def search_knowledge(a, ctx):
     from . import conocimiento as KN
     q = str(a.get("query") or "").strip()
@@ -4649,13 +4725,28 @@ def search_knowledge(a, ctx):
     if not KN.ready():
         raise ToolError("El conocimiento local no está listo: el usuario debe elegir carpetas e instalar el buscador en Ajustes › Conocimiento.")
     try:
-        hits = KN.search(q, max(1, min(12, int(a.get("k") or 6))))
+        hits = KN.search(q, max(1, min(200, int(a.get("k") or 6))))
     except Exception as e:
         raise ToolError("No se pudo buscar: %s" % e)
+    job = KN.INDEX_JOB
+    if job and job.get("running"):
+        note = " (El índice se está actualizando ahora mismo: puede faltar algo; repite la búsqueda en unos minutos.)"
+    else:
+        note = ""
     if not hits:
-        return "No encontré nada parecido en las carpetas de conocimiento."
-    return clip("\n\n".join("[%d] %s (línea %d, parecido %.2f)\n%s" % (i + 1, h["path"], h["line"], h["score"], h["text"][:900])
-                            for i, h in enumerate(hits)), ctx.max_out)
+        return "No hay nada parecido en las carpetas de conocimiento. Prueba con otras palabras o con search_files." + note
+    out, room, gone = [], (getattr(ctx, "max_out", 0) or MAX_OUT) - 300, {}
+    for i, h in enumerate(hits):
+        if h["path"] not in gone:
+            gone[h["path"]] = not os.path.exists(h["path"])
+        where = "; ahora no está: unidad desconectada o archivo borrado" if gone[h["path"]] else ""
+        s = "[%d] %s (línea %d, parecido %.2f%s)\n%s" % (i + 1, h["path"], h["line"], h["score"], where, h["text"])
+        if out and len(s) > room:                     # enteros mientras quepan: medio fragmento engaña
+            out.append("(%d fragmentos más no caben: busca algo más concreto o abre estos archivos.)" % (len(hits) - i))
+            break
+        out.append(s)
+        room -= len(s) + 2
+    return clip("\n\n".join(out) + note, ctx.max_out)
 
 
 @tool("jayth_guide", "agent", "Guía de Jayth, la app en la que trabajas: qué hace cada parte, dónde está cada botón o ajuste, cómo se hace algo y datos de esta "

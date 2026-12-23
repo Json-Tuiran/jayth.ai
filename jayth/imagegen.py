@@ -8,7 +8,7 @@ su equipo (CPU, Vulkan, CUDA o Metal) y un modelo de imagen de licencia libre. D
 Solo se usa cuando el modelo de texto activo no genera imágenes por sí mismo (native_image_output): hoy ninguno de los
 que ejecuta llama.cpp lo hace, pero si llega a hacerlo, el agente usará el del propio modelo y no este motor aparte.
 """
-import os, re, sys, time, json, random, shutil, platform, threading, subprocess, queue
+import os, re, time, json, random, shutil, platform, threading, subprocess, queue
 from . import osys, paths, provision as P
 from .i18n import tr
 
@@ -147,6 +147,17 @@ def engine_tag(b):
         return ""
 
 
+def stamp_engine(b):
+    """Versión instalada; si no la tiene anotada (instalada a mano o muy antigua), se le pone una con la fecha, para poder
+    guardarla aparte y volver a ella por ese nombre."""
+    tag = engine_tag(b)
+    if not tag and os.path.isdir(engine_dir(b)):
+        tag = time.strftime("%Y%m%d%H%M")
+        with open(os.path.join(engine_dir(b), "version.txt"), "w", encoding="utf-8") as fh:
+            fh.write(tag)
+    return tag
+
+
 def install_engine(b, progress=None, stop=None, rel=None, keep=False):
     """Descarga e instala stable-diffusion.cpp (la última compilación o `rel`) al lado del que haya y lo cambia al
     terminar. Con keep, el anterior se guarda en _anteriores/<motor>-<versión> para poder volver a él."""
@@ -170,15 +181,21 @@ def install_engine(b, progress=None, stop=None, rel=None, keep=False):
         raise RuntimeError(tr("El paquete del generador de imágenes no trae sd-cli."))
     with open(os.path.join(new, "version.txt"), "w", encoding="utf-8") as fh:
         fh.write(rel["tag"])
+    # el que hay se aparta antes de poner el nuevo: si el cambio falla (una imagen en marcha), se queda como estaba
+    old = ""
     if os.path.isdir(dest):
-        if keep:
-            old = os.path.join(os.path.dirname(dest), "_anteriores", "%s-%s" % (b, engine_tag(b) or time.strftime("%Y%m%d%H%M")))
-            os.makedirs(os.path.dirname(old), exist_ok=True)
-            shutil.rmtree(old, ignore_errors=True)
-            os.replace(dest, old)
-        else:
-            shutil.rmtree(dest, ignore_errors=True)
-    os.replace(new, dest)
+        old = os.path.join(os.path.dirname(dest), "_anteriores", "%s-%s" % (b, stamp_engine(b)))
+        os.makedirs(os.path.dirname(old), exist_ok=True)
+        shutil.rmtree(old, ignore_errors=True)
+        os.replace(dest, old)
+    try:
+        os.replace(new, dest)
+    except OSError:
+        if old:
+            os.replace(old, dest)
+        raise
+    if old and not keep:
+        shutil.rmtree(old, ignore_errors=True)
     shutil.rmtree(tmp, ignore_errors=True)
     return rel["tag"]
 
@@ -313,7 +330,7 @@ def gpu(cfg):
 
 def base_side(cfg, m=None):
     s = str((cfg or {}).get("image_size") or "auto")
-    side = max(256, min(2048, int(s))) if s.isdigit() else (1024 if gpu(cfg) else 512)   # sin gráfica: 512 px, 4 veces menos
+    side = max(256, int(s)) if s.isdigit() else (1024 if gpu(cfg) else 512)   # sin gráfica: 512 px, 4 veces menos
     m = m or model(cfg)                                              # cada familia tiene su tamaño natural
     return max(m.get("min_side", 256), min(side, m.get("max_side", 2048)))
 
@@ -324,30 +341,31 @@ _ASPECT_ALIAS = {"cuadrada": "square", "horizontal": "landscape", "apaisada": "l
                  "3:2": "wide", "2:3": "tall", "4:3": "wide", "3:4": "tall"}
 
 
-def _r64(x):
-    return max(256, min(2048, int(round(x / 64.0)) * 64))
+def _r64(x, top=2048):
+    return max(256, min(top, int(round(x / 64.0)) * 64))
 
 
 def pick_size(cfg, aspect="", width=0, height=0, m=None):
     """Ancho y alto en múltiplos de 64; sin medidas se usa la proporción con el lado base del equipo."""
     base = base_side(cfg, m)
+    top = max(2048, 2 * (m or model(cfg)).get("max_side", 1024))       # un modelo futuro puede dar más que los de hoy
     width, height = int(width or 0), int(height or 0)
     chosen = str((cfg or {}).get("image_size") or "auto").isdigit()      # el usuario eligió el tamaño en Ajustes → Imágenes
     if width and height and chosen:
         # ese tamaño manda: de las medidas que pide el modelo solo se toma la proporción (antes un «512» del modelo
         # anulaba el 768 o 1024 que el usuario había elegido)
         ar = max(0.25, min(4.0, width / float(height)))
-        return _r64(base * ar ** 0.5), _r64(base / ar ** 0.5)
+        return _r64(base * ar ** 0.5, top), _r64(base / ar ** 0.5, top)
     if width and height:
-        w, h = _r64(width), _r64(height)
+        w, h = _r64(width, top), _r64(height, top)
         limit = max(base, 1024) ** 2 * 1.5                   # no más de ~1,5 veces los píxeles de una imagen grande
         if w * h > limit:
             k = (limit / (w * h)) ** 0.5
-            w, h = _r64(w * k), _r64(h * k)
+            w, h = _r64(w * k, top), _r64(h * k, top)
         return w, h
     a = str(aspect or "square").lower().strip()
     ar = ASPECTS.get(_ASPECT_ALIAS.get(a, a), 1.0)
-    return _r64(base * ar ** 0.5), _r64(base / ar ** 0.5)
+    return _r64(base * ar ** 0.5, top), _r64(base / ar ** 0.5, top)
 
 
 # ---------------------------------------------------------------- progreso
