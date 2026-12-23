@@ -802,9 +802,9 @@ class Ajustes(unittest.TestCase):
 
     def test_los_topes_se_pueden_dejar_en_automatico(self):
         """Cuando el agente los calcula (0 de fábrica), el ajuste dice «automático»."""
+        self.addCleanup(core.SET.update, {"max_steps": core.SET.snapshot()["max_steps"]})       # (el de fábrica depende de la copia)
         with mock.patch.dict(core.DEFAULTS, {"max_steps": 0, "max_tokens": 0}):
             core.SET.update({"max_steps": 0})
-            self.addCleanup(core.SET.update, {"max_steps": 30})
             d = self._abrir("Agente y permisos")
             box = next(s for s in d.pages.currentWidget().findChildren(self.S.QSpinBox) if s.accessibleName() == "Máximo de pasos por tarea")
             self.assertEqual(box.text(), "automático")
