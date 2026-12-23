@@ -128,6 +128,7 @@ class CodeEditor(QPlainTextEdit):
     """Editor de código. Las líneas largas se leen con la barra de abajo o Mayús + rueda, o se ajustan al ancho con
     «Ajustar líneas» (Alt+Z)."""
     BOTTOM = 14
+    marks = ()                                       # lo que resalta la búsqueda (Ctrl+F)
 
     def __init__(self):
         super().__init__()
@@ -213,8 +214,12 @@ class CodeEditor(QPlainTextEdit):
         sel.format.setProperty(QTextFormat.FullWidthSelection, True)
         sel.cursor = self.textCursor()
         sel.cursor.clearSelection()
-        self.setExtraSelections([sel])
+        self.setExtraSelections([sel, *self.marks])
         self.gutter.update()
+
+    def set_marks(self, sels):
+        self.marks = sels
+        self._hl_line()
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Tab and not self.textCursor().hasSelection():
@@ -246,7 +251,7 @@ class FileTab(QWidget):
         self.dirty = False
         self.save_error = ""
         self._loading = False
-        self.editor = self.preview = self.stack = None
+        self.editor = self.preview = self.stack = self.finder = None
         self.mode, self._stale = "code", True
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -330,6 +335,26 @@ class FileTab(QWidget):
             self.hl = Highlighter(self.editor.document(), self.ext if self.ext in LANG else os.path.basename(self.path).lower())
             self.hl.rehighlight()
             self._loading = loading
+        if self.finder is not None:
+            self.finder.retheme()
+
+    def can_find(self):
+        return self.editor is not None
+
+    def find(self):
+        """Ctrl+F: buscar en el texto del archivo (si se ve la vista previa, pasa al código)."""
+        if self.stack is not None and self.mode != "code":
+            self.set_mode("code", save=False)
+        if self.finder is None:
+            from .buscar import FindBar
+            self.finder = FindBar(tr("Buscar en el archivo"), lambda: [self.editor], self._show_match,
+                                  lambda ed, sels: ed.set_marks(sels), self.editor.setFocus)
+            self.v.insertWidget(self.v.indexOf(self.stack or self.editor), self.finder)
+        self.finder.open_()
+
+    def _show_match(self, ed, cursor):
+        ed.setTextCursor(cursor)
+        ed.centerCursor()
 
     def _pdf_as_text(self):
         if isinstance(self.preview, self.DV.Reader):

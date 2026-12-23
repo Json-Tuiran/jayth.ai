@@ -69,16 +69,18 @@ class Enviados:
 
 
 def charla(titulo, *mensajes):
+    """Una conversación ya hecha. Cada mensaje: lo que escribiste, o (lo que escribiste, la respuesta)."""
     s = core.new_session()
     s.title = titulo
     for m in mensajes or ("hola",):
+        m, r = m if isinstance(m, tuple) else (m, "respuesta a " + m)
         s.add_event({"t": "user", "text": m, "images": [], "files": []})
         s.data["messages"].append({"role": "user", "content": m})
         s.add_event({"t": "turn_start", "step": 1})
-        s.add_event({"t": "delta", "kind": "content", "text": "respuesta a " + m})
-        s.add_event({"t": "assistant_end", "text": "respuesta a " + m, "final": True})
+        s.add_event({"t": "delta", "kind": "content", "text": r})
+        s.add_event({"t": "assistant_end", "text": r, "final": True})
         s.add_event({"t": "turn_end"})
-        s.data["messages"].append({"role": "assistant", "content": "respuesta a " + m})
+        s.data["messages"].append({"role": "assistant", "content": r})
     s.save()
     return s
 
@@ -802,6 +804,159 @@ class Ajustes(unittest.TestCase):
             espera.set()
             vueltas(hasta=lambda: not p.checking)
             vueltas(5)
+
+
+class Comodidad(unittest.TestCase):
+    """Buscar en la conversación, avisos, ventana rápida, salir y pantallas pequeñas."""
+
+    def setUp(self):
+        self.w = ventana()
+
+    def test_buscar_en_la_conversacion(self):
+        s = charla("Facturas", ("Resume las FACTURAS de marzo 😀 por favor", "La información está lista.\n\n```python\nfacturas = 3\n```\n\n"
+                                "| Mes | Total |\n|---|---|\n| Marzo | 12 facturas |"), ("Gracias", "De nada."))
+        p = self.w.chat
+        p.open_session(s.id)
+        montada(p)
+        self.w.set_mode("chat", save=False)
+        self.w.show()
+        vueltas(5)
+        from PySide6.QtTest import QTest
+        p.input.setFocus()
+        QTest.keyClick(self.w.windowHandle(), Qt.Key_F, Qt.ControlModifier)
+        self.assertTrue(p.finder.isVisible())
+        p.finder.edit.setText("facturas")
+        p.finder.search()
+        self.assertEqual(p.finder.count.text(), "1 de 3")
+        marcas = [v for v in p._find_views() if v.extraSelections()]
+        self.assertEqual(len(marcas), 3)                                  # tu mensaje, el código y la tabla
+        self.assertEqual([m.cursor.selectedText().lower() for v in marcas for m in v.extraSelections()], ["facturas"] * 3)
+        p.finder.go(-1)
+        self.assertEqual(p.finder.count.text(), "3 de 3")
+        p.finder.edit.setText("informacion")                              # sin tilde también
+        p.finder.search()
+        self.assertEqual(p.finder.count.text(), "1 de 1")
+        p.finder.edit.setText("zzz")
+        p.finder.search()
+        self.assertEqual(p.finder.count.text(), "Sin resultados")
+        p.finder.close_()
+        self.assertFalse(any(v.extraSelections() for v in p._find_views()))
+
+    def test_buscar_abre_la_parte_plegada_y_baja_hasta_ella(self):
+        from PySide6.QtGui import QTextCursor
+        largo = "\n".join("línea %d" % i for i in range(80)) + "\naguja"
+        s = charla("Largo", (largo, "\n\n".join("párrafo %d" % i for i in range(60)) + "\n\naguja"), ("Otra", "fin"))
+        p = self.w.chat
+        p.open_session(s.id)
+        montada(p)
+        self.w.show()
+        vueltas(5)
+        self.w.find()
+        p.finder.edit.setText("aguja")
+        p.finder.search()
+        vueltas(5)
+        for n in (1, 2):
+            self.assertEqual(p.finder.count.text(), "%d de 2" % n)
+            v, a, _b = p.finder.found[p.finder.at]
+            c = QTextCursor(v.document())
+            c.setPosition(a)
+            y = v.viewport().mapTo(p.scroll.viewport(), v.cursorRect(c).topLeft()).y()
+            self.assertTrue(0 <= y <= p.scroll.viewport().height(), y)
+            p.finder.go(1)
+            vueltas(5)
+
+    def test_buscar_en_el_archivo_abierto(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        ruta = os.path.join(d, "a.py")
+        with open(ruta, "w", encoding="utf-8") as f:
+            f.write("x = 1\ny = x\n")
+        tabs = self.w.code.tabs
+        tabs.open(ruta)
+        self.addCleanup(tabs.close_all)
+        t = tabs.currentWidget()
+        t.find()
+        t.finder.edit.setText("x")
+        t.finder.search()
+        self.assertEqual(t.finder.count.text(), "1 de 2")
+        self.assertEqual(len(t.editor.extraSelections()), 3)              # la línea actual y las dos coincidencias
+        t.finder.close_()
+        self.assertEqual(len(t.editor.extraSelections()), 1)
+        self.assertFalse(t.dirty)
+
+    def test_ajustes_a_la_vista_y_con_atajo(self):
+        from PySide6.QtGui import QShortcut
+        from jayth import settings_ui as S
+        self.assertFalse(self.w.b_settings.isHidden())
+        self.assertIn("Ctrl+,", [k.key().toString() for k in self.w.findChildren(QShortcut)])
+        self.assertIn("Ctrl+,", [k for k, _t in S.SHORTCUTS])
+
+    def test_los_avisos_no_se_tapan(self):
+        self.w.show()
+        vueltas(3)
+        for t in self.w.centralWidget().findChildren(D.Toast):
+            t.close_()
+        a = self.w.toast("Uno", ms=60000)
+        b = self.w.toast("Dos, con un texto bastante más largo para que ocupe varias líneas en el aviso y se vea si se pisan entre sí", ms=60000)
+        c = self.w.toast("Tres", ms=60000)
+        self.addCleanup(lambda: [t.close_() for t in D.Toast.alive(self.w.centralWidget())])
+        g = [t.geometry() for t in (a, b, c)]
+        self.assertFalse(g[0].intersects(g[1]) or g[1].intersects(g[2]) or g[0].intersects(g[2]))
+        self.assertGreater(g[2].y(), g[1].y())
+        self.w.toast("Uno", ms=60000)                                      # repetido: no se amontona
+        self.assertEqual([t.text for t in D.Toast.alive(self.w.centralWidget())].count("Uno"), 1)
+        y = b.y()
+        c.close_()
+        self.assertGreater(b.y(), y, "al irse uno, los demás bajan")
+
+    def test_ventana_rapida_no_pierde_lo_escrito(self):
+        from jayth.quick import QuickWindow
+        q = QuickWindow()
+        self.addCleanup(q.deleteLater)
+        q.edit.setText("a medias")
+        q.hide()
+        q.popup()
+        self.assertEqual(q.edit.text(), "a medias")
+        q._send()
+        q.popup()
+        self.assertEqual(q.edit.text(), "")
+        q.hide()
+
+    def test_un_atajo_que_no_vale_deja_el_de_antes(self):
+        hk = mock.Mock(combo="Ctrl+Alt+J", error="ese no")
+        hk.active.return_value = True
+        hk.start.side_effect = lambda c: c == "Ctrl+Alt+J"
+        core.SET.update({"quick_hotkey": "Ctrl+Alt+K"})
+        self.addCleanup(core.SET.update, {"quick_hotkey": "Ctrl+Alt+J"})
+        with mock.patch.object(self.w, "hotkey", hk), mock.patch.object(self.w, "toast") as aviso:
+            self.w._apply_hotkey(tell=True)
+        self.assertEqual(core.SET.snapshot()["quick_hotkey"], "Ctrl+Alt+J")
+        self.assertIn("Se queda Ctrl+Alt+J", aviso.call_args[0][0])
+
+    def test_salir_desde_la_bandeja_sin_haber_abierto_la_ventana(self):
+        with mock.patch.object(self.w, "close"), mock.patch.object(self.w, "closeEvent") as cierre:
+            self.w.quit_app()                                              # Qt no avisa del cierre de una ventana nunca enseñada
+        self.addCleanup(setattr, self.w, "_quitting", False)
+        cierre.assert_called_once()
+
+    def test_cabe_en_un_portatil_pequeno(self):
+        """1366×768 con la escala al 125 %: el cuadro de mensaje se ve entero."""
+        from PySide6.QtCore import QRect, QPoint
+        pantalla = mock.Mock()
+        pantalla.availableGeometry.return_value = QRect(0, 0, 1092, 566)
+        self.addCleanup(self.w._fit_screen)
+        with mock.patch.object(self.w, "screen", return_value=pantalla):
+            self.w._fit_screen()
+        self.w.set_mode("chat", save=False)
+        self.w.chat.open_session(None)
+        self.w.show()
+        self.w.resize(1092, 566)
+        vueltas(5)
+        self.assertLessEqual(self.w.height(), 566)
+        for b in (self.w.chat.input, self.w.chat.send_btn if hasattr(self.w.chat, "send_btn") else self.w.chat.input):
+            fin = b.mapTo(self.w, QPoint(b.width(), b.height()))
+            self.assertLessEqual(fin.y(), 566)
+            self.assertLessEqual(fin.x(), 1092)
 
 
 if __name__ == "__main__":

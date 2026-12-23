@@ -6,16 +6,18 @@
 import os, re, sys, html, json, uuid, time, shutil, threading, ctypes, datetime, subprocess
 from PySide6.QtCore import (Qt, QTimer, Signal, QObject, QSize, QPoint, QRect, QRectF, QEvent, QPropertyAnimation, QEasingCurve,
                             QParallelAnimationGroup)
-from PySide6.QtGui import QPixmap, QImage, QKeySequence, QShortcut, QGuiApplication, QActionGroup, QCursor, QTransform, QFont, QIcon, QTextCursor, QColor
+from PySide6.QtGui import (QPixmap, QImage, QKeySequence, QShortcut, QGuiApplication, QActionGroup, QCursor, QTransform, QFont, QIcon,
+                           QTextCursor, QColor, QCloseEvent, QAccessible, QAccessibleAnnouncementEvent)
 from PySide6.QtWidgets import (QApplication, QWidgetAction, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
                                QListWidget, QListWidgetItem, QScrollArea, QFrame, QPlainTextEdit, QFileDialog, QMessageBox, QMenu,
                                QSystemTrayIcon, QSizePolicy, QToolButton, QInputDialog, QLineEdit, QStackedWidget, QSplitter,
-                               QGraphicsOpacityEffect, QAbstractButton, QComboBox, QLayout)
+                               QGraphicsOpacityEffect, QAbstractButton, QComboBox, QLayout, QTextEdit)
 from . import APP_NAME, core, paths, osys, i18n, agent as A, tools as T
 from .i18n import tr
 if osys.WIN:
     from ctypes import wintypes
 from . import theme, panels
+from .buscar import FindBar, scroll_to
 from .theme import C, restyle, make_icon, icon, pix
 from . import wizard as WZ, sugerencias as SUG
 from .wizard import ModelsDialog, btn, lbl, set_icon, run_bg, ok_to_cut, where_runs
@@ -233,11 +235,17 @@ class WaveBars(QWidget):
 
 
 class Toast(QFrame):
-    """Aviso flotante dentro de la ventana (abajo a la derecha) con accion opcional."""
+    """Aviso flotante dentro de la ventana (abajo a la derecha) con accion opcional. Si hay varios se apilan, el último abajo:
+    antes salían uno encima de otro y el de debajo no se podía leer. Con el ratón encima no se va."""
+    GAP = 8
 
     def __init__(self, parent, text, action=None, on_action=None, ms=7000, icon_name="est_info", color=None, above=None):
         super().__init__(parent)
         self.setObjectName("toast")
+        self.text = text
+        for t in self.alive(parent):
+            if t is not self and t.text == text:                 # el mismo otra vez: se queda uno
+                t.close_()
         self.above = above                    # función que da la altura (en la ventana) por encima de la cual debe quedar
         h = QHBoxLayout(self)
         h.setContentsMargins(12, 10, 8, 10)
@@ -255,22 +263,49 @@ class Toast(QFrame):
         self.eff = QGraphicsOpacityEffect(self)
         self.setGraphicsEffect(self.eff)
         self.eff.setOpacity(0.0)
-        self._place()
+        self.setAccessibleName(text)
+        QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(self, text))     # los lectores de pantalla lo dicen
+        parent.installEventFilter(self)
         self.show()
+        self.stack(parent)
         self.raise_()
         self._anim(1.0)
-        QTimer.singleShot(ms, self.close_)
+        self._life = QTimer(self, interval=ms, singleShot=True, timeout=self._expire)
+        self._life.start()
 
-    def _place(self, dy=0):
-        p = self.parentWidget()
-        y = p.height() - self.height() - 120 - dy
+    @staticmethod
+    def alive(parent):
+        """Los avisos a la vista, del más antiguo al más reciente."""
+        return [t for t in parent.findChildren(Toast, options=Qt.FindDirectChildrenOnly) if not getattr(t, "_closing", False)]
+
+    @staticmethod
+    def stack(parent):
+        """Coloca los avisos a la vista: el último, justo encima del cuadro de mensaje; los demás, por encima de él."""
+        ts = Toast.alive(parent)[::-1]
+        y = parent.height() - 120
         try:                                   # el cuadro de mensaje crece al escribir: el aviso queda siempre por encima
-            top = self.above() if self.above else None
+            top = ts[0].above() if ts and ts[0].above else None
             if top is not None:
-                y = min(y, int(top) - self.height() - 12)
+                y = min(y, int(top) - 12)
         except Exception:
             pass
-        self.move(p.width() - self.width() - 22, max(48, y))
+        for i, t in enumerate(ts):
+            y -= t.height()
+            if i and y < 48:                   # no caben más: el más antiguo deja su sitio
+                t.close_()
+                continue
+            t.move(max(12, parent.width() - t.width() - 22), max(48, y))
+            y -= Toast.GAP
+
+    def eventFilter(self, o, e):
+        if e.type() == QEvent.Resize and o is self.parentWidget():
+            self.stack(o)
+        return False
+
+    def _expire(self):
+        if self.underMouse():                  # se está leyendo, o a punto de pulsar su botón
+            return self._life.start(1500)
+        self.close_()
 
     def _anim(self, to, done=None):
         a = QPropertyAnimation(self.eff, b"opacity", self)
@@ -286,6 +321,7 @@ class Toast(QFrame):
             if self.isVisible() and not getattr(self, "_closing", False):
                 self._closing = True
                 self._anim(0.0, self.deleteLater)
+                self.stack(self.parentWidget())
         except RuntimeError:      # ya destruido
             pass
 
@@ -2853,12 +2889,35 @@ class ChatPanel(QWidget):
         # quieta bajo el ratón aunque llegue contenido debajo (antes se movía justo cuando ibas a pulsar «Permitir»)
         sb.rangeChanged.connect(lambda lo, hi: self.stick and not getattr(self, "waiting", 0) and sb.setValue(hi))
         sb.valueChanged.connect(lambda val: setattr(self, "stick", val >= sb.maximum() - 60))
+        self.finder = FindBar(tr("Buscar en esta conversación"), self._find_views, self._find_show, lambda w, sels: w.setExtraSelections(sels),
+                              lambda: self.input.setFocus())
+        v.addWidget(self.finder)
         v.addWidget(self.scroll, 1)
         v.addWidget(self._composer())
         self.pump_t = QTimer(self, interval=60, timeout=self.pump)
         self.pump_t.start()
         self.tick_t = QTimer(self, interval=1000, timeout=lambda: self.cur and self.cur.tick(time.time()))
         self.tick_t.start()
+
+    # ---- buscar en la conversación (Ctrl+F)
+    def find(self):
+        if self.empty is None:                   # sin mensajes no hay dónde buscar
+            self.finder.open_()
+
+    def _find_views(self):
+        """Los textos a la vista, de arriba abajo (lo plegado del pensamiento o de los pasos no cuenta)."""
+        ws = [w for w in self.col.findChildren(QTextEdit) if w.isVisibleTo(self.col)]
+        return sorted(ws, key=lambda w: w.mapTo(self.col, QPoint(0, 0)).y())
+
+    def _find_show(self, view, cursor):
+        fold = view.parentWidget()
+        if isinstance(fold, Collapsible) and not fold.expanded and fold.foldable() and view.cursorRect(cursor).bottom() > fold.limit - 40:
+            fold.toggle()                        # estaba en la parte plegada de un mensaje largo
+            for _ in range(2):                   # que tome su alto antes de ir hasta ella
+                self.scroll.widget().layout().activate()
+                QApplication.sendPostedEvents(None, QEvent.LayoutRequest)
+        self.stick = False
+        scroll_to(self.scroll, view, cursor)
 
     # ---- compositor
     def _composer(self):
@@ -3127,6 +3186,8 @@ class ChatPanel(QWidget):
         tamaño: el chat cargaba «a tirones»."""
         self._load += 1                                          # deja sin efecto lo pendiente de la apertura anterior
         self._loading = None
+        if sid != self.sid:
+            self.finder.close_()
         self._plan_late = None
         nxt = core.SESSIONS.get(sid) if sid else None
         if nxt is None or not nxt.events:                        # vacía: no hay nada que esconder
@@ -3338,6 +3399,8 @@ class ChatPanel(QWidget):
         """Cambió el tema o la letra: la conversación se vuelve a pintar entera (guarda colores por todas partes)."""
         self._chip_mode = None
         self._queue_sig = None
+        self.finder.close_()
+        self.finder.retheme()
         if self.sid:
             self.open_session(self.sid)
         else:
@@ -5305,7 +5368,7 @@ class Main(QMainWindow):
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(make_icon())
         self.resize(1320, 840)
-        self.setMinimumSize(960, 600)
+        self._fit_screen()
         self.llm = {"state": "checking"}      # hasta la primera consulta: sin avisos de «apagado» que parpadean al abrir
         self.sig = _Sig()
         from . import componentes
@@ -5374,8 +5437,27 @@ class Main(QMainWindow):
                          ("Ctrl+B", lambda: self._code_do(self.code.toggle_tree)),
                          ("Ctrl+L", lambda: self._code_do(self.code.toggle_agent)),
                          ("Ctrl+Shift+M", lambda: self._code_do(self.code.toggle_focus)),
-                         ("Escape", self._escape)):
+                         ("Ctrl+,", lambda: self.settings("General")), ("Escape", self._escape)):
             QShortcut(QKeySequence(keys), self, activated=fn)
+        # Ctrl+F no puede ser de toda la ventana: el navegador integrado tiene el suyo y, con dos, Qt no obedece a ninguno
+        for w, ctx in ((self, Qt.WidgetShortcut), (self.side, Qt.WidgetWithChildrenShortcut), (self.head, Qt.WidgetWithChildrenShortcut),
+                       (self.pages, Qt.WidgetWithChildrenShortcut), (self.canvas, Qt.WidgetWithChildrenShortcut)):
+            QShortcut(QKeySequence("Ctrl+F"), w, activated=self.find, context=ctx)
+
+    def find(self):
+        """Ctrl+F: en el archivo abierto, si estás en el editor; si no, en la conversación."""
+        t = self.code.tabs.currentWidget()
+        if self.mode == "code" and self.code.tabs.isAncestorOf(QApplication.focusWidget() or self) and getattr(t, "can_find", bool)():
+            return t.find()
+        self.current_panel().find()
+
+    def _fit_screen(self):
+        """El mínimo de siempre (960×600), salvo que la pantalla sea menor: en un portátil de 1366×768 con la escala al 125 %
+        quedan unos 1090×570 y el cuadro de mensaje se salía por abajo."""
+        g = self.screen().availableGeometry()
+        self.setMinimumSize(max(640, min(960, g.width())), max(420, min(600, g.height())))
+        if not self.isVisible():
+            self.resize(min(self.width(), g.width()), min(self.height(), g.height()))
 
     def _code_do(self, fn):
         """Acciones de paneles del modo Code (solo con un proyecto abierto)."""
@@ -5767,9 +5849,13 @@ class Main(QMainWindow):
         h.addWidget(self.b_layout)
         self.b_folder = tbtn("act_carpeta_abierta", "", lambda: osys.open_path(self.current_panel().workspace()))
         h.addWidget(self.b_folder)
+        self.b_settings = tbtn("acc_ajustes", tr("Ajustes  ·  Ctrl+,"), lambda: self.settings("General"))
+        self.b_settings.setAccessibleName(tr("Ajustes"))
+        h.addWidget(self.b_settings)
         more = tbtn("ui_menu_horizontal", tr("Más opciones"))
         more.setPopupMode(QToolButton.InstantPopup)
         m = QMenu(self)
+        m.addAction(icon("acc_buscar"), tr("Buscar en esta conversación") + "\tCtrl+F", lambda: self.current_panel().find())
         m.addAction(icon("acc_renombrar"), tr("Renombrar conversación"), lambda: self._rename(self.current_panel().session()))
         m.addAction(icon("act_carpeta_abierta"), tr("Abrir carpeta de trabajo"), lambda: osys.open_path(self.current_panel().workspace()))
         m.addSeparator()
@@ -5828,6 +5914,9 @@ class Main(QMainWindow):
     def showEvent(self, e):
         self._native_frame()                      # por si se mostro sin pasar por main()
         super().showEvent(e)
+        if not getattr(self, "_screen_on", False):
+            self._screen_on = True
+            self.windowHandle().screenChanged.connect(lambda _s: self._fit_screen())      # a otro monitor, o cambió la escala
         if not getattr(self, "_side_sized", True):
             QTimer.singleShot(0, self._apply_side_width)        # ancho guardado de la barra lateral, en pixeles reales
 
@@ -5907,15 +5996,22 @@ class Main(QMainWindow):
         combo = (core.SET.snapshot().get("quick_hotkey") or "").strip()
         if combo and combo == self.hotkey.combo and self.hotkey.active():
             return
+        before = self.hotkey.combo if self.hotkey.active() else ""
         ok = self.hotkey.start(combo)
         if combo and not ok:
-            self.toast(self.hotkey.error, icon_name="est_aviso", color=C["warn"])
+            err = self.hotkey.error
+            if before and self.hotkey.start(before):         # el nuevo no sirve: el de antes sigue funcionando
+                core.SET.update({"quick_hotkey": before})
+                err += " " + tr("Se queda %s.") % before
+            self.toast(err, icon_name="est_aviso", color=C["warn"])
         elif tell and ok:
             self.toast(tr("Ventana rápida: pulsa %s desde cualquier programa.") % combo, icon_name="ui_check", color=C["ok"])
 
     def quick_open(self):
-        if self.quick.isVisible():
+        if self.quick.isVisible() and self.quick.isActiveWindow():
             return self.quick.hide()
+        if self.quick.isVisible():               # quedó detrás o sin el teclado: se trae, no se esconde
+            return self.quick.popup(self.quick.shot)
         shot = None
         if core.SET.snapshot().get("computer_control", True) is not False:
             try:
@@ -6091,7 +6187,12 @@ class Main(QMainWindow):
 
     def quit_app(self):
         self._quitting = True
+        if not self.isVisible() and (WZ.BACKGROUND or any(s.run for s in core.SESSIONS.values()) or self.code.tabs.has_dirty()):
+            self._show()                         # va a preguntar algo: que no salga una pregunta suelta, sin ventana detrás
+        self._close_seen = False
         self.close()
+        if not self._close_seen:                 # abierto en la bandeja y nunca enseñado: Qt no avisa de este cierre
+            self.closeEvent(QCloseEvent())
 
     def restart_app(self):
         """Cierra Jayth y lo vuelve a abrir (p. ej. tras cambiar el idioma de la interfaz). Si hay una actualización
@@ -7353,6 +7454,7 @@ class Main(QMainWindow):
             QApplication.restoreOverrideCursor()
 
     def closeEvent(self, e):
+        self._close_seen = True
         if core.SET.snapshot().get("close_to_tray") and not getattr(self, "_quitting", False) and QSystemTrayIcon.isSystemTrayAvailable():
             self.hide()       # sigue funcionando en la bandeja; «Salir» del menú la cierra de verdad
             if not getattr(self, "_tray_told", False):

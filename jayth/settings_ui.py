@@ -46,7 +46,9 @@ FILE_MANAGER = tr("el Explorador") if osys.WIN else (tr("el Finder") if osys.MAC
 
 LANGS = [(tr("Automático (el idioma de tu mensaje)"), "auto"), ("Español", "es"), ("English", "en"), ("Português", "pt"), ("Français", "fr"),
          ("Deutsch", "de"), ("Italiano", "it"), ("日本語", "ja"), ("中文", "zh")]
-SHORTCUTS = [("Ctrl+N", tr("Nueva conversación")), ("Ctrl+K", tr("Buscar en tus conversaciones")), ("Ctrl+1 / Ctrl+2", tr("Cambiar entre Chat y Code")),
+SHORTCUTS = [("Ctrl+N", tr("Nueva conversación")), ("Ctrl+K", tr("Buscar en tus conversaciones")),
+             ("Ctrl+F", tr("Buscar en esta conversación o en el archivo abierto")), ("Ctrl+,", tr("Ajustes")),
+             ("Ctrl+1 / Ctrl+2", tr("Cambiar entre Chat y Code")),
              ("Ctrl+Shift+S", tr("Mostrar u ocultar la barra lateral")), ("Enter / Shift+Enter", tr("Enviar / nueva línea")),
              ("Ctrl+V", tr("Pegar una imagen en el mensaje")), ("Ctrl+S", tr("Guardar el archivo (Code)")), ("Ctrl+W", tr("Cerrar la pestaña (Code)")),
              ("Ctrl+`", tr("Mostrar u ocultar la terminal (Code)")), ("Ctrl+B", tr("Mostrar u ocultar el explorador de archivos (Code)")),

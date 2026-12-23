@@ -193,6 +193,7 @@ QFrame#errBox { background: %(bad_bg)s; border: 1px solid %(bad)s; border-radius
 QFrame#banner { background: %(warn_bg)s; border: 1px solid %(warn)s; border-radius: 10px; }
 QFrame#banner QLabel { color: %(warn)s; }
 QFrame#toast { background: %(panel2)s; border: 1px solid %(line)s; border-radius: 12px; }
+QFrame#findBar { background: %(panel)s; border: none; border-bottom: 1px solid %(line)s; }
 QFrame#planBox { background: %(panel)s; border: 1px solid %(line)s; border-radius: 12px; }
 QLabel#badgeWarn { color: %(warn)s; font-size: 9pt; }
 QLabel#badge { color: %(acc)s; background: %(acc_bg)s; border-radius: 8px; padding: 1px 7px; font-size: 8.5pt; }
