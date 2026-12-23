@@ -74,6 +74,10 @@ def revisar(lang, ancho, alto, letra=100):
                     problemas.append((donde, w.__class__.__name__ + " (alto)", t, fm.height() - w.height()))
             elif isinstance(w, QLabel):
                 t = w.text()
+                if t and w.wordWrap() and (w.pixmap() is None or w.pixmap().isNull()):       # un párrafo aplastado: se corta por abajo
+                    alto = w.heightForWidth(w.width())
+                    if alto > w.height() + 2 and w.width() > 40:
+                        problemas.append((donde, "QLabel (párrafo)", plano(t), alto - w.height()))
                 if not t or w.wordWrap() or w.pixmap() is not None and not w.pixmap().isNull() or t.endswith("…") \
                         or w.__class__.__name__ in ("ElidedLabel", "FitLabel"):
                     continue
@@ -153,16 +157,21 @@ def revisar(lang, ancho, alto, letra=100):
         sw.close()
     except Exception as e:
         problemas.append(("Asistente", "error", str(e), 0))
-    try:
-        from jayth.feedback import FeedbackDialog
-        fd = FeedbackDialog(w, "idea")
-        fd.show()
-        spin()
-        cabe(fd, "Comentarios", ancho, alto)
-        mirar(fd, "Comentarios")
-        fd.close()
-    except Exception as e:
-        problemas.append(("Comentarios", "error", str(e), 0))
+    from jayth import assistants, feedback, providers, tasks_ui, voces_ui
+    for donde, hace in (("Comentarios", lambda: feedback.FeedbackDialog(w, "idea")), ("Modelos por API", lambda: providers.ProvidersDialog(w)),
+                        ("Tareas programadas", lambda: tasks_ui.TasksDialog(w)), ("Asistentes", lambda: assistants.AssistantsDialog(w)),
+                        ("Crear mi voz", lambda: voces_ui.CreateVoiceDialog(w, lang)), ("Diseñar una voz", lambda: voces_ui.DesignVoiceDialog(w, lang))):
+        try:
+            x = hace()
+            x.show()
+            spin()
+            x.resize(min(x.width(), ancho), min(x.height(), alto))
+            spin()
+            cabe(x, donde, ancho, alto)
+            mirar(x, donde)
+            x.close()
+        except Exception as e:
+            problemas.append((donde, "error", str(e), 0))
     w.close()
     shutil.rmtree(home, ignore_errors=True)
     return problemas

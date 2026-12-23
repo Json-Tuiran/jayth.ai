@@ -11,6 +11,7 @@ from . import APP_NAME, core
 from .theme import C
 from .wizard import btn, lbl, run_bg
 from .i18n import tr
+from .widgets import scrollable
 
 # (nombre, URL base, dónde se consigue la clave, modelos sugeridos por si el servicio no deja listar)
 TEMPLATES = [
@@ -283,9 +284,13 @@ class ProvidersDialog(QDialog):
         lv.addWidget(btn(tr("Añadir servicio"), None, self._new, "acc_anadir"))
         root.addWidget(left)
         right = QWidget()
-        v = QVBoxLayout(right)
-        v.setContentsMargins(22, 16, 22, 14)
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 14)
+        form = QWidget()                      # con letra grande o en una pantalla baja, se desplaza; los botones, siempre a la vista
+        v = QVBoxLayout(form)
+        v.setContentsMargins(22, 16, 22, 4)
         v.setSpacing(8)
+        rv.addWidget(scrollable(form), 1)
         v.addWidget(lbl(tr("Usa modelos de servicios en la nube o de tu propio servidor con tu clave de API. La clave se guarda solo en este "
                            "equipo. Las suscripciones de usuario (ChatGPT Plus, Claude Pro…) no sirven aquí: hace falta una clave de API."), "faint"))
         v.addWidget(QLabel(tr("Servicio")))
@@ -318,6 +323,7 @@ class ProvidersDialog(QDialog):
         v.addWidget(self.filter)
         self.models = QListWidget()
         self.models.setObjectName("history")
+        self.models.setMinimumHeight(110)
         v.addWidget(self.models, 1)
         self.msg = lbl("", "faint")
         self.msg.setWordWrap(True)
@@ -330,6 +336,7 @@ class ProvidersDialog(QDialog):
         self.usage.hide()
         v.addWidget(self.usage)
         foot = QHBoxLayout()
+        foot.setContentsMargins(22, 0, 22, 0)
         self.b_del = btn(tr("Quitar servicio"), "danger", self._delete)
         foot.addWidget(self.b_del)
         self.b_usage = btn(tr("Consumo oficial"), None, self._open_usage, "acc_abrir_externo")
@@ -344,7 +351,7 @@ class ProvidersDialog(QDialog):
         foot.addWidget(btn(tr("Probar"), None, self._test))
         foot.addWidget(btn(tr("Guardar"), "primary", self._save))
         foot.addWidget(btn(tr("Cerrar"), None, self.accept))
-        v.addLayout(foot)
+        rv.addLayout(foot)
         root.addWidget(right, 1)
         self.live = []                        # servidores en marcha en este equipo (se mira al abrir, en segundo plano)
         self._reload()

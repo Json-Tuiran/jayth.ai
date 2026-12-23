@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCombo
 from . import core, i18n, voces as VS, voice as V
 from .i18n import tr
 from .wizard import btn, lbl
-from .widgets import ElideCombo, SettingRow, buttons, name_with_help, run_dialog
+from .widgets import ElideCombo, FlowLayout, SettingRow, buttons, name_with_help, run_dialog
 
 # descargas de modelos de voz e instalación del motor (siguen aunque se cierre Ajustes)
 JOB = {"running": False, "text": "", "error": "", "what": ""}
@@ -465,14 +465,13 @@ class CreateVoiceDialog(QDialog):
         self.text = QPlainTextEdit(READ_TEXT.get(lang, READ_TEXT["en"]))
         self.text.setFixedHeight(110)
         v.addWidget(self.text)
-        br = QHBoxLayout()
+        br = FlowLayout(spacing=8)                   # si no caben en una fila (otro idioma, letra grande), bajan
         self.b_rec = btn(tr("Grabar"), "primary", self._toggle, "voz_microfono")
         br.addWidget(self.b_rec)
         br.addWidget(btn(tr("Elegir un archivo de audio o vídeo…"), None, self._file, "act_carpeta_abierta"))
         self.b_hear = btn(tr("Escuchar"), None, lambda: self.audio and _Preview.toggle(self.audio), "voz_altavoz")
         self.b_hear.setEnabled(False)
         br.addWidget(self.b_hear)
-        br.addStretch(1)
         v.addLayout(br)
         self.state = lbl("", "muted")
         v.addWidget(self.state)

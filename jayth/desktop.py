@@ -3069,9 +3069,8 @@ class Main(QMainWindow):
         self.status_lbl.linkActivated.connect(lambda sid: self.go_to_session(sid))   # «Trabajando en …»: ir a esa conversación
         h.addWidget(self.status_lbl)
         h.addStretch(1)
-        self.title = QLabel()
+        self.title = ElidedLabel()                 # (cortado por los dos lados no se entendía)
         self.title.setObjectName("muted")
-        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.title.setAlignment(Qt.AlignCenter)
         h.addWidget(self.title, 2)
         h.addStretch(1)
