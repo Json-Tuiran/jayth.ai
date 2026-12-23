@@ -501,7 +501,9 @@ class ChatPanel(QWidget):
             hi = sb.maximum()
             if self.stick and not self.waiting:
                 sb.setValue(hi)
-            if hi != last and n < 14:
+            box = self.scroll.widget()                   # en una conversación corta la barra no se mueve, pero aún puede estar
+            tight = box.height() < box.minimumSizeHint().height()          # apretada en el hueco: se vería recortada
+            if (hi != last or tight) and n < 14:
                 return QTimer.singleShot(35, lambda: self._settle(load, n + 1, hi))
             self._unveil()
             self.scroll.viewport().update()
@@ -4405,7 +4407,10 @@ class Main(QMainWindow):
                 st = core.LLM_MGR.status()
             except Exception as e:
                 st = {"state": "off", "error": str(e)}
-            self.sig.status.emit(st)
+            try:
+                self.sig.status.emit(st)
+            except RuntimeError:                         # Jayth se cerró mientras se preguntaba
+                pass
         threading.Thread(target=work, daemon=True).start()
 
     def check_engine(self):

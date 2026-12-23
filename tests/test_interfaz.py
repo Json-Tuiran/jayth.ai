@@ -368,6 +368,16 @@ class TemaYLetra(unittest.TestCase):
         t.dirty = False
         self.w.code.tabs.close_all()
 
+    def test_el_medidor_de_memoria_se_lee_entero(self):
+        from PySide6.QtGui import QFontMetrics
+        self._aplicar("light", 130)
+        self.addCleanup(self._aplicar, "light", 100)
+        r = self.w.chat.ctx_ring
+        r.set_value(100, 100)
+        f = r.font()
+        f.setPointSizeF(theme.fs(8.5))
+        self.assertGreaterEqual(r.width() - 30, QFontMetrics(f).horizontalAdvance("100 %"))
+
     def test_la_letra_grande_llega_a_las_respuestas(self):
         from jayth import chatview as CV
         def alto(texto):
@@ -593,7 +603,11 @@ class TextosCiertos(unittest.TestCase):
     def test_las_grabaciones_de_voz_no_se_quedan(self):
         from jayth import voces_ui as VU, voces as VS
         import glob
-        previas = set(glob.glob(os.path.join(tempfile.gettempdir(), "jayth_voz_*", "voz.wav")))   # de otros procesos
+        aparte = tempfile.mkdtemp(prefix="jayth_prueba_")               # (en la carpeta temporal común puede haber restos de otros)
+        self.addCleanup(shutil.rmtree, aparte, True)
+        t = mock.patch.object(tempfile, "tempdir", aparte)
+        t.start()
+        self.addCleanup(t.stop)
         d = VU.CreateVoiceDialog(None, "es")
         self.addCleanup(d.deleteLater)
         d.rec = mock.Mock()
@@ -611,7 +625,7 @@ class TextosCiertos(unittest.TestCase):
             d.reject()
         self.assertFalse(os.path.exists(antes))
         self.assertFalse(os.path.exists(os.path.join(VS.VOICE_DIR, "_grabacion.wav")))
-        self.assertEqual(set(glob.glob(os.path.join(tempfile.gettempdir(), "jayth_voz_*", "voz.wav"))) - previas, set())
+        self.assertEqual(glob.glob(os.path.join(aparte, "jayth_voz_*")), [])
 
 
 class Asistente(unittest.TestCase):
@@ -1077,6 +1091,29 @@ def libro(ruta, *hojas):
         for i, (_n, filas) in enumerate(hojas, 1):
             z.writestr("xl/worksheets/sheet%d.xml" % i, "<worksheet %s><sheetData>%s</sheetData></worksheet>" % (X, "".join(
                 '<row r="%d">%s</row>' % (r, "".join(celda(r, c, v) for c, v in enumerate(f))) for r, f in enumerate(filas, 1) if f)))
+
+
+class Apertura(unittest.TestCase):
+    def test_no_se_ensena_mientras_sigue_apretada(self):
+        from PySide6.QtCore import QSize
+        w = ventana()
+        s = charla("Corta")
+        w.chat.open_session(s.id)
+        montada(w.chat)
+        p, caja = w.chat, mock.Mock()
+        caja.height.return_value = 100
+        caja.minimumSizeHint.return_value = QSize(50, 400)
+        hi = p.scroll.verticalScrollBar().maximum()
+        with mock.patch.object(p.scroll, "widget", return_value=caja), mock.patch.object(p, "_unveil") as ensena:
+            p._settle(p._load, 1, hi)
+            self.assertFalse(ensena.called)
+            caja.height.return_value = 400
+            p._settle(p._load, 1, hi)
+            self.assertTrue(ensena.called)
+            ensena.reset_mock()
+            caja.height.return_value = 100
+            p._settle(p._load, 14, hi)                        # pero sin quedarse esperando para siempre
+            self.assertTrue(ensena.called)
 
 
 class Paginas(unittest.TestCase):
