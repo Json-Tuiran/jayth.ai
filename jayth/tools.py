@@ -6,6 +6,7 @@ import os, re, sys, json, time, html, struct, zlib, ctypes, subprocess, threadin
 import urllib.request, urllib.parse, urllib.error
 from . import osys
 from .i18n import tr
+from .permisos import DANGER_KINDS, danger_kind, is_dangerous, is_private as _private, private_filter   # noqa: F401 (los usa agent.py)
 if osys.WIN:
     from ctypes import wintypes
 else:
@@ -129,12 +130,32 @@ def B(desc):
     return {"type": "boolean", "description": desc}
 
 
-def tool(name, category, desc, params, required=()):
+def L(desc, items=None):
+    return {"type": "array", "description": desc, "items": items or {"type": "string"}}
+
+
+def tool(name, category, desc, params, required=(), parallel=False):
+    """parallel=True: solo lee y no toca nada que comparta con otra llamada, así que varias pedidas a la vez se pueden
+    ejecutar a la vez (el agente las reparte y conserva el orden)."""
     def deco(fn):
-        TOOLS[name] = dict(name=name, category=category, description=desc,
+        TOOLS[name] = dict(name=name, category=category, description=desc, parallel=bool(parallel),
                            parameters={"type": "object", "properties": params, "required": list(required)}, fn=fn)
         return fn
     return deco
+
+
+def room(ctx, keep=0):
+    """Cuánto puede ocupar un resultado (caracteres): lo decide el agente según el modelo (`ctx.max_out`; 0 = sin decidir)."""
+    return max(1500, int(getattr(ctx, "max_out", 0) or MAX_OUT) - keep)
+
+
+def whole(n):
+    """Un número como lo mande el modelo («20», 20.0, "20 líneas"…) o None."""
+    try:
+        return int(float(n))
+    except (TypeError, ValueError):
+        m = re.search(r"-?\d+", str(n or ""))
+        return int(m.group(0)) if m else None
 
 
 # Nombres que los modelos traen aprendidos de otras herramientas (old_string, file_path, cmd…) -> el nuestro.
@@ -220,52 +241,6 @@ def schemas(allowed_categories=None):
 
 
 # ---------------------------------------------------------------- seguridad
-# (formatear un disco: «format C:» o Format-Volume; Format-Table/Format-List solo muestran datos y no deben pedir permiso)
-DANGEROUS_CMD = [r"\bRemove-Item\b", r"(^|[\s;|&(])(del|erase|rmdir|rd|rm|ri)\s", r"(^|[\s;|&(])format(\.com)?\s+[a-z]:", r"\bFormat-Volume\b", r"\bdiskpart\b",
-                 r"\bshutdown\b", r"\b(Stop|Restart)-Computer\b", r"\breg(\.exe)?\s+(delete|add|import)\b",
-                 r"\bSet-ItemProperty\b.*HK(LM|CU)", r"\bnet\s+user\b", r"\bInvoke-Expression\b|(^|[\s;|&(])iex(\s|$)",
-                 r"\bbcdedit\b", r"\bcipher\b.*/w", r"\b(takeown|icacls)\b", r"\bSet-ExecutionPolicy\b",
-                 r"-Verb\s+RunAs", r"\bpip3?\s+uninstall\b", r"\bSet-MpPreference\b|\bDisable-\w+", r"\bschtasks\b.*/create",
-                 r"\bsc(\.exe)?\s+(delete|config|create|stop)\b", r"\btaskkill\b", r"\bStop-Process\b", r"\bClear-Content\b",
-                 r"\bmove-item\b.*\\windows", r"\bwinget\s+(uninstall|install)\b", r"\bchoco\s+(uninstall|install)\b",
-                 # macOS / Linux
-                 r"\bsudo\b|\bdoas\b|(^|[\s;|&(])su(\s|$)", r"\bmkfs(\.\w+)?\b", r"\bdd\s+.*\bof=", r"\b(reboot|halt|poweroff)\b",
-                 r"\bsystemctl\s+(stop|disable|mask|restart|poweroff|reboot)\b", r"\blaunchctl\s+(unload|remove|bootout)\b",
-                 r"(^|[\s;|&(])(kill|pkill|killall)\s", r"\bchmod\s+(-R\s+)?\S+\s+/(\s|$)", r"\bchown\b", r"\bshred\b",
-                 r"\b(apt|apt-get|dnf|yum|pacman|zypper|snap|flatpak)\s+(install|remove|purge|-S|-R)", r"\bbrew\s+(install|uninstall|remove)\b",
-                 r"\bcrontab\s+-r\b", r"\bdefaults\s+(write|delete)\b", r"\bcsrutil\b", r"\bspctl\b", r"\bdiskutil\s+(erase|partition|unmount)",
-                 r"(curl|wget)\b.*\|\s*(sudo\s+)?(ba|z)?sh\b", r">\s*/dev/(sd|nvme|disk)", r"\bfind\b.*\s-delete\b",
-                 r"\bgit\s+(clean\s+-\w*f|reset\s+--hard|push\s+.*(--force|-f\b))"]
-PROTECTED_PATHS = osys.protected_paths()
-# Datos privados de Jayth: los ajustes (y sus respaldos) y la bóveda de credenciales. Las claves ya no están en claro
-# (van cifradas en la bóveda), pero el agente no tiene por qué leerlos sin que el usuario lo vea y lo apruebe.
-_PRIVATE_RX = re.compile(r"settings[^\\/\s\"']*\.json|[\\/]respaldos([\\/\s\"']|$)|[\\/]credenciales([\\/\s\"']|$)", re.I)
-
-
-def _private(p):
-    """True si la ruta (absoluta) es de los datos privados de Jayth."""
-    from . import paths
-    data = os.path.normcase(os.path.normpath(paths.DATA))
-    p = os.path.normcase(os.path.normpath(p))
-    if p == data:
-        return True                             # la carpeta entera (buscar en ella también lee los ajustes)
-    if not p.startswith(data + os.sep):
-        return False
-    rest = p[len(data) + 1:]
-    top = rest.split(os.sep)[0]
-    return top in ("respaldos", "credenciales") or (top.startswith("settings") and top.endswith(".json"))
-
-
-def _mentions_private(text):
-    """Un comando o script que nombra los datos privados de Jayth (su carpeta y uno de esos archivos)."""
-    from . import paths
-    t = str(text)
-    data = os.path.normpath(paths.DATA).lower()
-    low = t.lower().replace("/", os.sep) if os.sep == "\\" else t.lower()
-    near = data in low or "jayth_home" in low or re.search(r"jayth\W{1,3}data", low)
-    return bool(near and _PRIVATE_RX.search(t))
-
-
 # ---- contenido de terceros (páginas web, servicios conectados): datos, no órdenes
 EXTERNAL_TOOLS = {"web_search", "web_fetch", "browser_open", "browser_read", "browser_click", "browser_nav", "browser_type"}
 _INJECTION = re.compile(
@@ -298,94 +273,16 @@ def injection_hint(text):
     return " ".join(s.split())[:140]
 
 
-# Tipos de acción delicada. Cada uno dice hasta dónde se puede recordar el permiso que da el usuario:
-#   "always"  → «Siempre en esta conversación» o «Permitir siempre» (se guarda en Ajustes; se puede olvidar)
-#   "session" → solo «Siempre en esta conversación» (lo que no se deshace o toca el sistema no se guarda para siempre)
-#   "never"   → se pregunta cada vez (cambios graves del sistema, datos privados de Jayth, números de tarjeta)
-DANGER_KINDS = {
-    "borrar": (tr("Borrar archivos (van a la papelera)"), "always"),
-    "instalar": (tr("Instalar o desinstalar programas"), "always"),
-    "procesos": (tr("Cerrar programas o procesos"), "always"),
-    "script": (tr("Scripts que usan la red, archivos o programas"), "always"),
-    "abrir": (tr("Abrir programas con argumentos"), "always"),
-    "borrar_cmd": (tr("Borrar con comandos (sin papelera)"), "session"),
-    "git": (tr("Cambios de Git que no se deshacen"), "session"),
-    "programar": (tr("Tareas programadas"), "session"),
-    "carpeta_sistema": (tr("Escribir en carpetas del sistema"), "session"),
-    "sistema": (tr("Cambios graves en el sistema"), "never"),
-    "privado": (tr("Datos privados de Jayth"), "never"),
-    "tarjeta": (tr("Números de tarjeta"), "never"),
-    "clonar_voz": (tr("Clonar una voz a partir de un audio"), "never"),
-}
-_CMD_KINDS = [   # qué tipo es cada comando peligroso; los que no están aquí son «sistema» (se preguntan siempre)
-    ("borrar_cmd", (r"\bRemove-Item\b", r"(^|[\s;|&(])(del|erase|rmdir|rd|rm|ri)\s", r"\bClear-Content\b", r"\bfind\b.*\s-delete\b",
-                    r"\bshred\b")),
-    ("instalar", (r"\bpip3?\s+uninstall\b", r"\bwinget\s+(uninstall|install)\b", r"\bchoco\s+(uninstall|install)\b",
-                  r"\b(apt|apt-get|dnf|yum|pacman|zypper|snap|flatpak)\s+(install|remove|purge|-S|-R)", r"\bbrew\s+(install|uninstall|remove)\b")),
-    ("procesos", (r"\btaskkill\b", r"\bStop-Process\b", r"(^|[\s;|&(])(kill|pkill|killall)\s")),
-    ("git", (r"\bgit\s+(clean\s+-\w*f|reset\s+--hard|push\s+.*(--force|-f\b))",)),
-]
-
-
-def _cmd_kind(cmd):
-    """Tipo de un comando peligroso (None si no lo es). Si mezcla varios, manda el más estricto."""
-    kinds = set()
-    for p in DANGEROUS_CMD:
-        if re.search(p, cmd, re.I):
-            kinds.add(next((k for k, pats in _CMD_KINDS if p in pats), "sistema"))
-    if not kinds:
-        return None
-    order = {"never": 0, "session": 1, "always": 2}
-    return min(kinds, key=lambda k: order[DANGER_KINDS[k][1]])
-
-
-def danger_kind(name, args, ctx):
-    """Tipo de acción delicada (clave de DANGER_KINDS) o None si no lo es. Las delicadas se confirman también en el modo
-    automático, salvo que el usuario haya dicho que se permitan siempre (en la conversación o en Ajustes)."""
-    try:
-        if name in ("run_command", "run_python") and _mentions_private(args.get("command") or args.get("code") or ""):
-            return "privado"                    # leer los ajustes o la bóveda de Jayth: lo aprueba el usuario
-        if isinstance(args, dict):
-            ps = [v for k in ("path", "source", "dest", "folder") for v in [args.get(k)] if isinstance(v, str) and v]
-            ps += [v for v in args.get("paths") or [] if isinstance(v, str)] if isinstance(args.get("paths"), list) else []
-            if any(_private(ctx.path(p)) for p in ps):
-                return "privado"
-        if name == "run_command":
-            return _cmd_kind(str(args.get("command", "")))
-        if name == "browser_type":              # algo que parece un número de tarjeta: siempre lo confirma el usuario
-            return "tarjeta" if re.search(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)", str(args.get("text", ""))) else None
-        if name == "run_python":                # un script de análisis no debería borrar, lanzar programas ni usar la red
-            return "script" if re.search(r"\b(os\.(remove|unlink|rmdir|system|popen|startfile)|shutil\.(rmtree|move)|subprocess|socket|urllib|requests|"
-                                         r"ctypes|winreg|eval\(|exec\(|__import__)", str(args.get("code", ""))) else None
-        if name == "schedule_task":
-            return "programar"                  # una tarea que se ejecutará sola
-        if name == "create_voice" and args.get("audio"):
-            return "clonar_voz"                 # imitar la voz de una persona: lo confirma el usuario cada vez
-        if name == "delete_path":
-            return "borrar"
-        if name in ("write_file", "edit_file", "multi_edit", "download_file", "move_path"):
-            ps = [args.get("path") or args.get("dest") or args.get("source") or "x"] + ([args["dest"]] if args.get("dest") else [])
-            return "carpeta_sistema" if any(ctx.path(p).lower().startswith(x) for p in ps for x in PROTECTED_PATHS) else None
-        if name == "open_target":
-            return "abrir" if args.get("args") else None
-    except Exception:
-        return "sistema"
-    return None
-
-
-def is_dangerous(name, args, ctx):
-    """Acciones que piden confirmación incluso en modo automático (salvo que el usuario las haya permitido siempre)."""
-    return danger_kind(name, args, ctx) is not None
-
-
 # ---------------------------------------------------------------- archivos
-_SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".next", "target"}
+# carpetas generadas o de dependencias: no se recorren al buscar (salvo que se pida una de ellas por su ruta)
+_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", "dist", "build"}
+_SKIP = _SKIP_DIRS | {".next", "target"}
 
 
 def missing(p, ctx=None):
     """Error de archivo inexistente con sugerencias: los modelos pequeños suelen olvidar la subcarpeta
     («notas.md» en vez de «informe/notas.md»); buscar ese nombre en la carpeta de trabajo les ahorra pasos."""
-    msg = "No existe el archivo: " + p
+    msg = "No existe: " + p
     root = ctx.workspace if ctx is not None else os.path.dirname(p)
     name = os.path.basename(p).lower()
     found, t0 = [], time.time()
@@ -397,81 +294,371 @@ def missing(p, ctx=None):
                     found.append(os.path.relpath(os.path.join(r, f), root))
             if len(found) >= 3 or time.time() - t0 > 1.5 or r.count(os.sep) - root.count(os.sep) > 6:
                 break
+    if not found:                                    # ¿una letra cambiada u otra extensión en esa misma carpeta?
+        import difflib
+        try:
+            here = {n.lower(): n for n in os.listdir(os.path.dirname(p) or ".")}
+            stem = os.path.splitext(name)[0]
+            near = difflib.get_close_matches(name, list(here), n=3, cutoff=0.75) or [n for n in here if stem and os.path.splitext(n)[0] == stem][:3]
+            found = [os.path.join(os.path.dirname(p), here[n]) for n in near]
+        except OSError:
+            up = os.path.dirname(p)
+            while up and not os.path.isdir(up) and os.path.dirname(up) != up:
+                up = os.path.dirname(up)
+            if up and os.path.isdir(up):
+                msg += ". La carpeta que sí existe es %s" % up
     if found:
-        msg += ". ¿Quizás te refieres a: %s?" % ", ".join(found)
+        msg += ". ¿Quizás: %s?" % ", ".join(found)
     return ToolError(msg)
 
 
-@tool("read_file", "read", "Lee un archivo de texto y devuelve las líneas numeradas.",
-      {"path": S("Ruta del archivo"), "offset": I("Línea inicial (por defecto 1)"), "limit": I("Máximo de líneas (por defecto 400)")}, ["path"])
-def read_file(a, ctx):
-    p = ctx.path(a["path"])
-    if not os.path.isfile(p):
-        raise missing(p, ctx)
+def _decode_line(raw):
+    """Una línea leída sola: UTF-8 y, si no lo es, la página ANSI del equipo (así «Peña» se lee bien y se puede copiar)."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            return raw.decode(_ansi())
+        except UnicodeDecodeError:
+            return raw.decode("cp1252", "replace")
+
+
+def _text_source(f):
+    """Líneas (bytes o texto) de un archivo ya abierto en binario, sin cargarlo entero si es UTF-8 o ANSI. ValueError si es
+    binario."""
+    head = f.read(8192)
+    f.seek(0)
+    wide = head[:2] in (b"\xff\xfe", b"\xfe\xff") or (b"\0" in head and _utf16_guess(head))
+    if b"\0" in head and not wide:
+        raise ValueError("binario")
+    if wide or (b"\r" in head and b"\n" not in head):   # UTF-16, o fines de línea de Mac clásico
+        got = _decode_keep(f.read())
+        if got is None:
+            raise ValueError("binario")
+        return iter(got[0].replace("\r\n", "\n").replace("\r", "\n").splitlines(True))
+    return f
+
+
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
+
+
+def _numbered(p, off, lim, budget, char=0):
+    """Las líneas de un archivo desde `off` (negativo: las últimas), numeradas, hasta llenar `budget`."""
     size = os.path.getsize(p)
-    off = max(1, int(a.get("offset") or 1))
-    lim = max(1, int(a.get("limit") or 400))
-    budget = max(1500, int(getattr(ctx, "max_out", MAX_OUT)) - 300)      # que quepa en la respuesta sin recortes por el medio
-    out, used, n, nxt, scanned, capped = [], 0, 0, 0, 0, False
     with open(p, "rb") as f:
-        head = f.read(4096)
-        enc = "utf-16" if head[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8"
-        if enc == "utf-8" and b"\0" in head:
-            raise ToolError("Parece un archivo binario (%d bytes): read_file solo lee texto. Para ver sus primeros bytes usa "
-                            "run_command (%s)." % (size, "Format-Hex -Path 'archivo' | Select-Object -First 8" if osys.WIN else "xxd archivo | head"))
-        f.seek(0)
-        # por líneas y sin tope de tamaño: antes se leían solo los primeros 5 MB y del resto se decía «archivo vacío»
-        src = f if enc == "utf-8" else iter(f.read().decode("utf-16", errors="replace").splitlines(True))
+        try:
+            src = _text_source(f)
+        except ValueError:
+            raise ToolError("%s es un archivo binario (%s): read_file solo lee texto. Para ver sus primeros bytes usa run_command (%s)." % (
+                os.path.basename(p), _human(size), "Format-Hex -Path 'archivo' | Select-Object -First 8" if osys.WIN else "xxd archivo | head"))
+        if off < 0:                                      # «las 50 últimas»: se cuenta primero (un registro largo, sin guardarlo)
+            total = sum(1 for _ in src)
+            f.seek(0)
+            src = _text_source(f)
+            off = max(1, total + off + 1)
+        out, used, n, nxt = [], 0, 0, 0
         for raw in src:
             n += 1
             if n < off:
                 continue
-            if nxt:                                  # ya está lo pedido: solo se cuenta cuántas líneas quedan
-                scanned += len(raw)
-                if scanned > 64_000_000:             # …sin recorrer entero un archivo gigantesco
-                    capped = True
-                    break
-                continue
-            line = (raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw).rstrip("\r\n")
+            line = (_decode_line(raw) if isinstance(raw, bytes) else raw).rstrip("\r\n")
             if n == 1:
-                line = line.lstrip("﻿")
-            if len(line) > 2000:
-                line = line[:2000] + " …[línea de %d caracteres, recortada]" % len(line)
+                line = line.lstrip("\ufeff")
+            if n == off and char > 0:
+                line = line[char:]
+            most = max(2000, budget - 200) if not out else 2000    # una línea larguísima (JSON de una pieza): por partes
+            if len(line) > most:
+                at = (char if n == off else 0) + most
+                line = line[:most] + " …[la línea sigue: %d caracteres más; read_file con offset=%d y char=%d]" % (len(line) - most, n, at)
             text = "%d\t%s" % (n, line)
-            if out and (len(out) >= lim or used + len(text) + 1 > budget):
-                nxt = n                              # esta ya no entra: por aquí se sigue
-                continue
+            if out and ((lim and len(out) >= lim) or used + len(text) + 1 > budget):
+                nxt = n                                  # esta ya no entra: por aquí se sigue
+                break
             out.append(text)
             used += len(text) + 1
-    if not out:
-        if n == 0:
-            return "(archivo vacío)"
-        raise ToolError("El archivo tiene %d líneas: no existe la línea %d." % (n, off))
-    if nxt:
-        left = ("más de %d líneas más (archivo de %.1f MB)" % (n - nxt, size / 1e6)) if capped else "%d líneas más" % (n - nxt + 1)
-        out.append("...[%s; usa offset=%d]" % (left, nxt))
-    return "\n".join(out)
+        if not nxt:
+            if not out and n:
+                raise ToolError("%s tiene %d líneas: no existe la línea %d." % (os.path.basename(p), n, off))
+            return out or ["(archivo vacío)"]
+        rest, last, end = 0, b"\n", time.time() + 3       # cuántas quedan: contar saltos es mucho más rápido que leerlas
+        if src is f:
+            while time.time() < end:
+                b = f.read(4_000_000)
+                if not b:
+                    end = 0
+                    break
+                rest, last = rest + b.count(b"\n"), b[-1:]
+        else:
+            rest, end = sum(1 for _ in src), 0
+        left = 1 + rest + (last != b"\n")
+    out.append("...[quedan %s%d líneas; sigue con offset=%d]" % ("más de " if end else "", left, nxt))
+    return out
 
 
+@tool("read_file", "read", "Lee un archivo de texto con las líneas numeradas, o varios a la vez con paths. Si no cabe entero, dice por dónde seguir.",
+      {"path": S("Ruta del archivo"), "paths": L("Varios archivos, en vez de path"),
+       "offset": I("Línea inicial (por defecto 1; negativo: desde el final, -50 = las 50 últimas)"), "limit": I("Máximo de líneas (por defecto, las que quepan)"),
+       "char": I("Solo para seguir una línea larguísima: carácter inicial")}, parallel=True)
+def read_file(a, ctx):
+    many = a.get("paths") or (a.get("path") if isinstance(a.get("path"), list) else None)
+    if isinstance(many, str):
+        many = [x for x in re.split(r"\s*[\n;]\s*", many) if x]
+    if many and a.get("path") and isinstance(a["path"], str) and a["path"] not in many:
+        many = [a["path"]] + list(many)
+    if not many and not a.get("path"):
+        raise ToolError("Falta 'path': la ruta del archivo.")
+    off, lim, char = whole(a.get("offset")) or 1, max(0, whole(a.get("limit")) or 0), max(0, whole(a.get("char")) or 0)
+    if not many or len(many) == 1:
+        return _read_one(str(many[0] if many else a["path"]), off, lim, room(ctx, 300), ctx, char)
+    left, out, bad = room(ctx, 300), [], 0
+    for i, one in enumerate(many):
+        share = max(1200, left // (len(many) - i))         # lo que no gasta uno corto lo aprovechan los demás
+        if left < 400:
+            out.append("[Sin leer por falta de sitio: %s]" % ", ".join(map(str, many[i:])))
+            break
+        try:
+            txt = _read_one(str(one), off, lim, share, ctx, 0)
+        except ToolError as e:
+            txt, bad = "[Error: %s]" % e, bad + 1
+        out.append("== %s ==\n%s" % (one, txt))
+        left -= len(txt) + len(str(one)) + 8
+    if bad == len(many):
+        raise ToolError("\n".join(out))
+    return "\n\n".join(out)
+
+
+def _read_one(path, off, lim, budget, ctx, char=0):
+    p = ctx.path(path)
+    if os.path.isdir(p):
+        return "Es una carpeta. Contiene:\n" + list_dir({"path": p}, ctx)
+    if not os.path.isfile(p):
+        raise missing(p, ctx)
+    ext = os.path.splitext(p)[1].lower()
+    if ext in DOC_EXTS:                                    # Word, Excel, PDF…: su texto, no sus bytes
+        return read_document({"path": p}, ctx)
+    if ext in IMAGE_EXTS:
+        raise ToolError("%s es una imagen: mírala con view_image." % os.path.basename(p))
+    return "\n".join(_numbered(p, off, lim, budget, char))
+
+
+# ---- leer y guardar texto sin estropear el archivo: su codificación, su BOM y sus fines de línea
 BOM_EXTS = (".ps1", ".psm1", ".psd1")      # Windows PowerShell 5.1 lee un .ps1 sin BOM como ANSI: «ñ» sale «Ã±»
 ENCODINGS = {"utf-8": "utf-8", "utf-8-bom": "utf-8-sig", "utf-16": "utf-16", "ansi": "mbcs" if osys.WIN else "cp1252"}
+_BOMS = ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"))
 
 
-def _has_bom(p):
+def _ansi():
+    """Página de códigos ANSI de este equipo (cp1252 en Europa occidental y América, cp932 en Japón…)."""
+    if osys.WIN:
+        try:
+            cp = "cp%d" % ctypes.windll.kernel32.GetACP()
+            if cp != "cp65001":                            # (Windows en modo UTF-8: ahí un archivo ANSI es de otra época)
+                "".encode(cp)
+                return cp
+        except (LookupError, AttributeError, OSError):
+            pass
+    return "cp1252"
+
+
+def _utf16_guess(head):
+    """UTF-16 sin BOM: casi todos los bytes alternos son cero. '' si no lo parece (entonces, con ceros, es binario)."""
+    n = len(head) // 2
+    odd, even = head[1::2].count(0), head[0::2].count(0)
+    if n >= 2 and max(odd, even) > n * 0.6 and min(odd, even) < n * 0.05:
+        return "utf-16-le" if odd > even else "utf-16-be"
+    return ""
+
+
+def _decode_keep(raw):
+    """(texto, codificación, con BOM, modo de errores) de unos bytes. None si son binarios. Lo que se devuelve se puede
+    volver a codificar y da exactamente los mismos bytes: por eso no se usa nunca «replace», que perdía las tildes."""
+    for mark, enc in _BOMS:
+        if raw.startswith(mark):
+            errors = "surrogateescape" if enc == "utf-8" else "surrogatepass"
+            try:
+                return raw[len(mark):].decode(enc, errors), enc, True, errors
+            except UnicodeDecodeError:                     # UTF-16 cortado: no se puede devolver igual que estaba
+                return None
+    if b"\0" in raw[:8192]:
+        enc = _utf16_guess(raw[:8192])
+        return (raw.decode(enc, "surrogatepass"), enc, False, "surrogatepass") if enc and len(raw) % 2 == 0 else None
     try:
-        with open(p, "rb") as f:
-            return f.read(3) == b"\xef\xbb\xbf"
-    except OSError:
-        return False
+        return raw.decode("utf-8"), "utf-8", False, "strict"
+    except UnicodeDecodeError:
+        pass
+    # ¿UTF-8 con algún byte suelto (un registro cortado a mitad de letra) o ANSI? Manda lo que más haya
+    esc = raw.decode("utf-8", "surrogateescape")
+    bad = sum(1 for c in esc if "\udc80" <= c <= "\udcff")
+    if sum(1 for c in esc if c > "\x7f") - bad > bad:
+        return esc, "utf-8", False, "surrogateescape"
+    for enc in (_ansi(), "cp1252"):
+        try:
+            return raw.decode(enc), enc, False, "strict"
+        except UnicodeDecodeError:
+            pass
+    return raw.decode("latin-1"), "latin-1", False, "strict"           # todos los bytes tienen letra: nunca se pierde nada
 
 
-@tool("write_file", "write", "Crea o sobrescribe un archivo de texto (crea las carpetas necesarias). Se guarda en UTF-8; en "
-      "Windows, los scripts de PowerShell (.ps1, .psm1, .psd1) con BOM para que Windows PowerShell lea bien las tildes, y "
-      "un archivo que ya tenía BOM lo conserva.",
-      {"path": S("Ruta del archivo"), "content": S("Contenido completo"),
-       "encoding": S("Opcional: utf-8, utf-8-bom, utf-16 o ansi (por defecto, lo adecuado para ese archivo)")}, ["path", "content"])
+def _printable(s):
+    """Texto para enseñar: los bytes que no eran de su codificación, como «�» (dentro del archivo se conservan)."""
+    return s.encode("utf-8", "surrogatepass").decode("utf-8", "replace") if any("\ud800" <= c <= "\udfff" for c in s) else s
+
+
+def read_text_keep(path):
+    """Lee un archivo de texto y recuerda cómo estaba guardado. Devuelve (texto, info): el texto con «\\n» como fin de línea y
+    sin BOM, e info = {encoding, bom, eol, errors, mixed} para dársela tal cual a write_text_keep. ValueError si es binario."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    got = _decode_keep(raw)
+    if got is None:
+        raise ValueError("binario")
+    text, enc, bom, errors = got
+    crlf, lf = text.count("\r\n"), text.count("\n")
+    info = {"encoding": enc, "bom": bom, "errors": errors, "eol": "\n", "mixed": None}
+    if crlf:
+        info["eol"] = "\r\n" if crlf * 2 >= lf else "\n"
+        if crlf != lf:                             # mezcla de fines de línea: se recuerda para no tocar los de las demás líneas
+            info["mixed"] = text
+        text = text.replace("\r\n", "\n")
+    elif not lf and "\r" in text:                  # Mac clásico
+        info["eol"] = "\r"
+        text = text.replace("\r", "\n")
+    return text, info
+
+
+def _mixed_eol(text, before, eol):
+    """Pone a cada línea el fin que tenía: solo las líneas nuevas llevan el más usado del archivo."""
+    import difflib
+    old = before.split("\n")
+    ends = ["\r\n" if l.endswith("\r") else "\n" for l in old]
+    old = [l[:-1] if l.endswith("\r") else l for l in old]
+    new = text.split("\n")
+    out = [eol] * len(new)
+    top = 0                                            # lo que no cambió al principio y al final no hace falta compararlo
+    while top < min(len(old), len(new)) and old[top] == new[top]:
+        out[top] = ends[top]
+        top += 1
+    low = 0
+    while low < min(len(old), len(new)) - top and old[-1 - low] == new[-1 - low]:
+        out[-1 - low] = ends[-1 - low]
+        low += 1
+    old, ends = old[top:len(old) - low], ends[top:len(ends) - low]
+    for tag, a0, a1, b0, b1 in difflib.SequenceMatcher(None, old, new[top:len(new) - low]).get_opcodes():
+        for k in range(b1 - b0):
+            if tag == "equal" or a0 + k < a1:
+                out[top + b0 + k] = ends[a0 + k]
+    return "".join(l + e for l, e in zip(new[:-1], out)) + new[-1]
+
+
+def encode_keep(text, info=None):
+    """Los bytes con los que hay que guardar un texto según `info` (la de read_text_keep). Devuelve (bytes, aviso): si algún
+    carácter no cabe en la codificación del archivo se pasa a UTF-8, y el aviso lo dice."""
+    info = info or {"encoding": "utf-8", "bom": False, "eol": "\n", "errors": "strict", "mixed": None}
+    text = text.replace("\r\n", "\n")
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    if info.get("mixed") is not None:
+        text = _mixed_eol(text, info["mixed"], info.get("eol") or "\n")
+    elif info.get("eol") not in (None, "\n"):
+        text = text.replace("\n", info["eol"])
+    enc, bom, note = info.get("encoding") or "utf-8", bool(info.get("bom")), ""
+    try:
+        raw = text.encode(enc, info.get("errors") or "strict")
+    except UnicodeEncodeError as e:
+        if enc.startswith("utf"):                      # (medio emoji suelto: no se puede guardar en ninguna codificación)
+            return (next(m for m, e2 in _BOMS if e2 == enc) if bom else b"") + text.encode(enc, "replace"), ""
+        raw = _printable(text).encode("utf-8")
+        note = "el archivo estaba en %s, que no tiene «%s»: ahora está en UTF-8" % (
+            "ANSI (%s)" % enc if enc.startswith("cp") else enc, _printable(text[e.start:e.start + 1]))
+        # sin BOM, Excel y Windows PowerShell leerían como ANSI las tildes que antes veían bien
+        enc, bom = "utf-8", info.get("ext", "") in BOM_EXTS + (".csv", ".tsv")
+    if bom:
+        raw = next(m for m, e in _BOMS if e == enc) + raw
+    return raw, note
+
+
+def write_bytes_safe(path, raw):
+    """Guarda de una vez: escribe al lado y cambia un archivo por otro. Si se va la luz o se llena el disco a mitad, queda el
+    archivo de antes entero (escribir encima lo dejaba vacío o cortado). Conserva permisos, enlaces y demás."""
+    path = os.path.realpath(path) if os.path.islink(path) else path
+    exists = os.path.exists(path)
+    if exists and not os.access(path, os.W_OK):
+        raise PermissionError(13, "El archivo es de solo lectura", path)
+    if exists and os.stat(path).st_nlink > 1:              # con otros nombres (enlaces duros): cambiarlo los separaría
+        return _write_over(path, raw)
+    tmp = os.path.join(os.path.dirname(path) or ".", ".%s.%d-%d.tmp" % (os.path.basename(path)[:80], os.getpid(), threading.get_ident()))
+    try:
+        with open(tmp, "wb") as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        if exists:
+            if osys.WIN:                                   # ReplaceFile conserva permisos, fecha de creación y atributos
+                if ctypes.windll.kernel32.ReplaceFileW(ctypes.c_wchar_p(path), ctypes.c_wchar_p(tmp), None, 2, None, None):
+                    return
+            else:
+                import shutil
+                shutil.copymode(path, tmp)
+                try:
+                    st = os.stat(path)
+                    os.chown(tmp, st.st_uid, st.st_gid)
+                except (OSError, AttributeError):
+                    pass
+        os.replace(tmp, path)
+    except PermissionError:
+        if not exists:
+            raise
+        _write_over(path, raw)     # otro programa lo tiene abierto, o no se pueden crear archivos en esa carpeta
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _write_over(path, raw):
+    """Escribe encima (cuando no se puede cambiar un archivo por otro) y, si falla a mitad, repone lo que había."""
+    with open(path, "r+b") as f:
+        before = f.read()
+        try:
+            f.seek(0)
+            f.write(raw)
+            f.truncate()
+            f.flush()
+        except OSError:
+            f.seek(0)
+            f.write(before)
+            f.truncate()
+            raise
+
+
+def write_text_keep(path, texto, info=None):
+    """Guarda un texto como estaba guardado el archivo (`info` de read_text_keep: codificación, BOM y fines de línea), de una
+    sola vez. Devuelve "" o un aviso para el usuario (p. ej. que tuvo que pasar a UTF-8)."""
+    raw, note = encode_keep(texto, dict(info or {}, ext=os.path.splitext(path)[1].lower()) if info else None)
+    write_bytes_safe(path, raw)
+    return note
+
+
+def _kept_info(p):
+    """Cómo está guardado un archivo que se va a sobrescribir entero (None si no existe, está vacío o no es texto)."""
+    try:
+        if not os.path.getsize(p):
+            return None
+        return dict(read_text_keep(p)[1], mixed=None)
+    except (OSError, ValueError):
+        return None
+
+
+@tool("write_file", "write", "Crea un archivo de texto o lo sobrescribe entero (crea las carpetas). Para cambiar una parte usa edit_file. "
+      "Con append=true añade al final: así se escribe por partes un archivo muy largo. Conserva la codificación que ya tuviera.",
+      {"path": S("Ruta"), "content": S("Contenido completo"), "append": B("Añadir al final en vez de sobrescribir"),
+       "encoding": S("Solo si hace falta otra que UTF-8: utf-8-bom, utf-16 o ansi")}, ["path", "content"])
 def write_file(a, ctx):
     p = ctx.path(a["path"])
+    if os.path.isdir(p):
+        raise ToolError("%s es una carpeta: añade el nombre del archivo a la ruta." % p)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     data = str(a.get("content", ""))
     want = str(a.get("encoding") or "").strip().lower().replace("_", "-")
@@ -479,101 +666,277 @@ def write_file(a, ctx):
             "cp1252": "ansi", "windows-1252": "ansi", "latin-1": "ansi"}.get(want, want)
     if want and want not in ENCODINGS:
         raise ToolError("Codificación desconocida: %s. Usa utf-8, utf-8-bom, utf-16 o ansi." % a.get("encoding"))
+    append = truthy(a.get("append")) and os.path.isfile(p)
+    if append:
+        try:
+            before, info = read_text_keep(p)
+        except ValueError:
+            raise ToolError("%s es un archivo binario: no se le puede añadir texto." % p)
+        raw, note = encode_keep(before + data.replace("\r\n", "\n"), dict(info, ext=os.path.splitext(p)[1].lower()))
+        write_bytes_safe(p, raw)
+        return "Escrito %s (%d bytes): añadidas %d líneas al final, ahora tiene %d%s" % (
+            p, len(raw), data.count("\n") + 1, (before + data).count("\n") + 1, ("\n[Aviso: %s]" % note) if note else "")
+    if want:
+        enc = ENCODINGS[want]
+        if enc in ("utf-8-sig", "utf-16") and data.startswith("\ufeff"):
+            data = data[1:]                                 # el BOM ya lo pone la codificación: no dos veces
+        try:
+            raw = data.encode(enc)
+        except UnicodeEncodeError as e:
+            raise ToolError("El texto tiene caracteres que %s no puede guardar (%s): usa utf-8 o utf-8-bom." % (want, e.reason))
+        write_bytes_safe(p, raw)
+        return "Escrito %s (%d bytes)" % (p, len(raw))
     why = ""
-    if not want:
-        if _has_bom(p):
-            want, why = "utf-8-bom", " (UTF-8 con BOM, como ya estaba)"
-        elif osys.WIN and p.lower().endswith(BOM_EXTS):
-            want, why = "utf-8-bom", " (UTF-8 con BOM, para que Windows PowerShell lea bien las tildes)"
+    info = _kept_info(p)
+    if osys.WIN and p.lower().endswith(BOM_EXTS) and not (info and info["bom"]):
+        info = dict(info or {"eol": "\r\n" if "\r\n" in data else "\n", "mixed": None}, encoding="utf-8", bom=True, errors="strict")
+        why = " (UTF-8 con BOM, para que Windows PowerShell lea bien las tildes)"
+    elif info and info["bom"] and info["encoding"] == "utf-8":
+        why = " (UTF-8 con BOM, como ya estaba)"
+    elif info and info["encoding"] not in ("utf-8", "ascii"):
+        why = " (en %s, como ya estaba)" % info["encoding"]
+    if info is None:
+        raw, note = data.encode("utf-8", "replace"), ""
+    else:
+        raw, note = encode_keep(data, dict(info, ext=os.path.splitext(p)[1].lower()))
+    write_bytes_safe(p, raw)
+    return "Escrito %s (%d bytes)%s" % (p, len(raw), ("\n[Aviso: %s]" % note) if note else why)
+
+
+def truthy(v):
+    """Un sí/no como lo mande el modelo: true, "true", 1, "sí"…"""
+    return v is True or str(v).strip().lower() in ("true", "1", "yes", "si", "sí", "on")
+
+
+def _num_prefix(s):
+    """Quita los números de línea que read_file pone delante («12\\t…») si el modelo los copió con el texto. '' si no los hay."""
+    ls = s.split("\n")
+    body = [l for l in ls if l.strip()]
+    if not body or not all(re.match(r"\s*\d+\t", l) for l in body):
+        return ""
+    return "\n".join(re.sub(r"^\s*\d+\t", "", l) for l in ls)
+
+
+def _line_at(text, pos):
+    return text.count("\n", 0, pos) + 1
+
+
+def _loose_spans(text, old):
+    """Dónde está `old` sin contar los espacios al final de las líneas: [(inicio, fin)] en el texto de verdad, para cambiar solo
+    ese trozo (antes se «limpiaba» el archivo entero para poder encontrarlo)."""
+    want = "\n".join(l.rstrip() for l in old.split("\n"))
+    if not want.strip():
+        return []
+    starts, clean, at, pos = [], [], 0, 0             # por línea: (posición en el texto limpio, posición en el original, largo limpio)
+    for l in text.split("\n"):
+        r = l.rstrip()
+        starts.append((pos, at, len(r), len(l)))
+        clean.append(r)
+        pos += len(r) + 1
+        at += len(l) + 1
+    flat = "\n".join(clean)
+    import bisect
+    keys = [x[0] for x in starts]
+
+    def back(k, end=False):
+        p0, a0, n, full = starts[bisect.bisect_right(keys, k) - 1]
+        return a0 + (full if end and k - p0 == n else k - p0)
+    out, k = [], flat.find(want)
+    while k >= 0:
+        out.append((back(k), back(k + len(want), True)))
+        k = flat.find(want, k + len(want))
+    return out
+
+
+def _shifted(text, old, new):
+    """El mismo bloque con otra sangría (el modelo quitó o añadió los espacios del principio): [(inicio, fin, nuevo con la
+    sangría del archivo)]. Solo si todas las líneas están desplazadas lo mismo: así no se inventa la sangría de nadie."""
+    ol = old.strip("\n").split("\n")
+    keys = [l.strip() for l in ol]
+    if not any(keys) or sum(len(k) for k in keys) < 8:
+        return []
+    ls = text.split("\n")
+    ind = lambda l: l[:len(l) - len(l.lstrip())]
+    out, at = [], [0]
+    for l in ls:
+        at.append(at[-1] + len(l) + 1)
+    first = keys[0]
+    for i in range(len(ls) - len(ol) + 1):
+        if ls[i].strip() != first or [l.strip() for l in ls[i:i + len(ol)]] != keys:
+            continue
+        pairs = [(ind(f), ind(o)) for f, o in zip(ls[i:], ol) if o.strip()]
+        f0, o0 = pairs[0]
+        if f0.endswith(o0) and all(f == f0[:len(f0) - len(o0)] + o for f, o in pairs):
+            add = f0[:len(f0) - len(o0)]
+            fix = [add + l if l.strip() else l for l in new.strip("\n").split("\n")]
+        elif o0.endswith(f0) and all(o == o0[:len(o0) - len(f0)] + f for f, o in pairs):
+            cut = o0[:len(o0) - len(f0)]
+            if not all(l.startswith(cut) for l in new.strip("\n").split("\n") if l.strip()):
+                continue
+            fix = [l[len(cut):] if l.strip() else l for l in new.strip("\n").split("\n")]
         else:
-            want = "utf-8"
-    enc = ENCODINGS[want]
-    if enc in ("utf-8-sig", "utf-16") and data.startswith("\ufeff"):
-        data = data[1:]                                 # el BOM ya lo pone la codificación: no dos veces
-    try:
-        raw = data.encode(enc)
-    except UnicodeEncodeError as e:
-        raise ToolError("El texto tiene caracteres que %s no puede guardar (%s): usa utf-8 o utf-8-bom." % (want, e.reason))
-    with open(p, "wb") as f:
-        f.write(raw)
-    return "Escrito %s (%d bytes)%s" % (p, len(raw), why)
+            continue
+        out.append((at[i], at[i + len(ol)] - 1, "\n".join(fix) if new.strip("\n") else ""))
+    return out
+
+
+def _nearest(text, old, room=1800):
+    """La parte del archivo que más se parece a `old`, con sus números de línea, para que el modelo copie lo que hay de verdad."""
+    import difflib
+    ls, ol = text.split("\n"), [l.strip() for l in old.strip("\n").split("\n")]
+    real = [l for l in ol if len(l) > 2]
+    if not real:
+        return ""
+    keys = [l.strip() for l in ls]
+    want, best, at = set(real), 0, -1
+    hits = [k in want for k in keys]
+    if any(hits):
+        run = sum(hits[:len(ol)])
+        best, at = run, 0
+        for i in range(1, len(ls)):
+            run += (hits[i + len(ol) - 1] if i + len(ol) - 1 < len(ls) else 0) - hits[i - 1]
+            if run > best:
+                best, at = run, i
+    else:
+        probe = max(real[:6], key=len)
+        near = difflib.get_close_matches(probe, list(dict.fromkeys(k for k in keys if k))[:20000], n=1, cutoff=0.55)
+        if not near:
+            return ""
+        at = max(0, keys.index(near[0]) - ol.index(probe))
+    a, b = max(0, at - 1), min(len(ls), at + len(ol) + 1)
+    out, used = [], 0
+    for i in range(a, b):
+        row = "%d\t%s" % (i + 1, ls[i][:300])
+        used += len(row)
+        if used > room:
+            out.append("… (sigue: read_file con offset=%d)" % (i + 1))
+            break
+        out.append(row)
+    return "Lo más parecido que hay, líneas %d-%d (copia de aquí, sin los números):\n%s" % (a + 1, a + len(out), _printable("\n".join(out)))
 
 
 def _apply_edit(text, old, new, replace_all=False):
-    """Reemplazo exacto; si falla, tolera diferencias de espacios al final de linea y saltos CRLF (frecuentes en modelos locales)."""
-    n = text.count(old)
-    if n == 0:
-        norm = lambda s: "\n".join(l.rstrip() for l in s.replace("\r\n", "\n").split("\n"))
-        nt, no = norm(text), norm(old)
-        k = nt.count(no) if no.strip() else 0
-        if k == 1 or (k > 1 and replace_all):
-            crlf = "\r\n" in text
-            out = nt.replace(no, new.replace("\r\n", "\n")) if replace_all else nt.replace(no, new.replace("\r\n", "\n"), 1)
-            return (out.replace("\n", "\r\n") if crlf else out), k
-        import difflib
-        first = old.strip().splitlines()[0] if old.strip() else ""
-        near = difflib.get_close_matches(first.strip(), [l.strip() for l in text.splitlines()], n=2, cutoff=0.6)
-        hint = (" Líneas parecidas en el archivo: %s" % " | ".join(near)) if near else ""
-        raise ToolError("No se encontró el texto 'old'. Vuelve a leer el archivo (read_file) y copia el fragmento exacto." + hint)
-    if n > 1 and not replace_all:
-        raise ToolError("'old' aparece %d veces; añade líneas de contexto para que sea único, o usa replace_all." % n)
-    return (text.replace(old, new) if replace_all else text.replace(old, new, 1)), (n if replace_all else 1)
+    """Cambia `old` por `new` en un texto con fines de línea «\\n». Devuelve (texto, veces, líneas donde se cambió). Si no está
+    tal cual, tolera lo que los modelos suelen confundir (números de línea copiados, espacios al final, otra sangría), y
+    siempre toca solo ese trozo."""
+    old, new = old.replace("\r\n", "\n"), new.replace("\r\n", "\n")
+    if not old:
+        if not text.strip():
+            return new, 1, [1]                             # archivo vacío: escribirlo
+        raise ToolError("'old' está vacío. Para añadir texto al final usa write_file con append=true; para insertarlo en un sitio, pon en "
+                        "'old' una línea que ya exista y en 'new' esa misma línea con lo nuevo.")
+    spans, k = [], text.find(old)
+    while k >= 0:
+        spans.append((k, k + len(old), new))
+        k = text.find(old, k + len(old))
+    if not spans:
+        bare = _num_prefix(old)
+        if bare:
+            return _apply_edit(text, bare, _num_prefix(new) or new, replace_all)
+        spans = [(i, j, new) for i, j in _loose_spans(text, old)] or _shifted(text, old, new)
+    if not spans:
+        if new.strip() and len(new.strip()) > 8 and new in text:
+            raise ToolError("No está el texto 'old', pero 'new' ya aparece en la línea %d: puede que este cambio ya esté hecho." % _line_at(text, text.find(new)))
+        near = _nearest(text, old)
+        raise ToolError("No se encontró el texto 'old'. " + (near or "No hay nada parecido: comprueba con read_file que es este archivo."))
+    if len(spans) > 1 and not replace_all:
+        at = [str(_line_at(text, s0[0])) for s0 in spans[:12]]
+        raise ToolError("'old' aparece %d veces (líneas %s%s): añade líneas de contexto para que sea única, o usa replace_all=true." % (
+            len(spans), ", ".join(at), "…" if len(spans) > 12 else ""))
+    out, last, where, nl = [], 0, [], 0
+    for i, j, by in spans:
+        out += [text[last:i], by]
+        nl += text.count("\n", last, i)
+        where.append(nl + 1)
+        nl += by.count("\n")
+        last = j
+    return "".join(out) + text[last:], len(spans), where
 
 
-def _read_text(p, ctx=None):
+def _open_text(p, ctx=None):
+    """(texto, info) de un archivo que se va a cambiar, con errores que el modelo entienda."""
     if not os.path.isfile(p):
         raise missing(p, ctx)
-    with open(p, "r", encoding="utf-8", errors="replace", newline="") as f:
-        return f.read()
+    try:
+        return read_text_keep(p)
+    except ValueError:
+        raise ToolError("%s es un archivo binario, no de texto. Para Word, Excel, PowerPoint o PDF usa read_document y "
+                        "create_document, o run_python." % p)
+
+
+def _save_text(p, text, info):
+    """Guarda un cambio del agente. Devuelve el aviso para el modelo ('' casi siempre)."""
+    if osys.WIN and p.lower().endswith(BOM_EXTS) and info["encoding"] == "utf-8" and any(ord(c) > 127 for c in text):
+        info = dict(info, bom=True)                   # .ps1 con tildes: con BOM o Windows PowerShell 5.1 las lee mal
+    try:
+        note = write_text_keep(p, text, info)
+    except PermissionError:
+        raise ToolError("No se puede escribir en %s: es de solo lectura o lo tiene abierto otro programa." % p)
+    return ("\n[Aviso: %s]" % note) if note else ""
 
 
 def _write_text(p, text):
-    if osys.WIN and p.lower().endswith(BOM_EXTS) and not text.startswith("\ufeff") and any(ord(c) > 127 for c in text):
-        text = "\ufeff" + text                        # .ps1 con tildes: con BOM o Windows PowerShell 5.1 las lee mal
-    with open(p, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
+    """Archivo nuevo en UTF-8 (lo usa el lienzo)."""
+    _save_text(p, text, {"encoding": "utf-8", "bom": False, "eol": "\n", "errors": "replace", "mixed": None})
 
 
 NO_CHANGE = ("Sin cambios: el archivo ya tenía exactamente ese texto ('old' y 'new' dan lo mismo). No hace falta repetirlo; "
              "si querías cambiar otra cosa, revisa 'new'.")
 
 
-@tool("edit_file", "write", "Reemplaza un fragmento de un archivo. 'old' debe aparecer una vez (añade contexto) salvo replace_all.",
-      {"path": S("Ruta del archivo"), "old": S("Texto a reemplazar (cópialo del archivo)"), "new": S("Texto nuevo"), "replace_all": B("Reemplazar todas las apariciones")},
+def _where(lines):
+    ls = sorted(set(lines))
+    return "%s %s%s" % ("línea" if len(ls) == 1 else "líneas", ", ".join(map(str, ls[:8])), "…" if len(ls) > 8 else "")
+
+
+@tool("edit_file", "write", "Cambia un fragmento de un archivo: 'old' debe estar en él una sola vez (añade líneas de contexto) o con replace_all.",
+      {"path": S("Ruta"), "old": S("Texto que hay ahora, copiado del archivo sin los números de línea"), "new": S("Texto que lo sustituye"),
+       "replace_all": B("Cambiar todas las apariciones")},
       ["path", "old", "new"])
 def edit_file(a, ctx):
     p = ctx.path(a["path"])
-    orig = _read_text(p, ctx)
-    text, n = _apply_edit(orig, str(a["old"]), str(a["new"]), bool(a.get("replace_all")))
+    orig, info = _open_text(p, ctx)
+    text, n, at = _apply_edit(orig, str(a["old"]), str(a["new"]), truthy(a.get("replace_all")))
     if text == orig:
         raise ToolError(NO_CHANGE)
-    _write_text(p, text)
-    return "Editado %s (%d reemplazo%s)" % (p, n, "s" if n > 1 else "")
+    note = _save_text(p, text, info)
+    return "Editado %s (%d reemplazo%s, %s)%s" % (p, n, "s" if n > 1 else "", _where(at), note)
 
 
-@tool("multi_edit", "write", "Varios reemplazos en un mismo archivo de una vez (todos o ninguno). Más eficiente que varios edit_file.",
-      {"path": S("Ruta del archivo"), "edits": {"type": "array", "description": "Lista de {old, new, replace_all}",
-                                               "items": {"type": "object", "properties": {"old": S("Texto a reemplazar"), "new": S("Texto nuevo"),
-                                                                                          "replace_all": B("Todas las apariciones")}, "required": ["old", "new"]}}},
+@tool("multi_edit", "write", "Varios cambios en un mismo archivo de una vez, en orden (todos o ninguno).",
+      {"path": S("Ruta"), "edits": {"type": "array", "description": "Lista de cambios, como los de edit_file",
+                                    "items": {"type": "object", "properties": {"old": S("Texto que hay ahora"), "new": S("Texto que lo sustituye"),
+                                                                               "replace_all": B("Todas las apariciones")}, "required": ["old", "new"]}}},
       ["path", "edits"])
 def multi_edit(a, ctx):
     p = ctx.path(a["path"])
-    text = orig = _read_text(p, ctx)
+    orig, info = _open_text(p, ctx)
+    text = orig
     edits = a.get("edits") or []
     if isinstance(edits, str):
-        edits = json.loads(edits)
-    total = 0
-    for i, e in enumerate(edits, 1):
         try:
-            text, n = _apply_edit(text, str(e["old"]), str(e["new"]), bool(e.get("replace_all")))
+            edits = json.loads(edits)
+        except ValueError as e:
+            raise ToolError("'edits' no es una lista válida (%s). Debe ser [{\"old\": \"…\", \"new\": \"…\"}, …]." % e)
+    if isinstance(edits, dict):
+        edits = [edits]
+    if not edits:
+        raise ToolError("'edits' está vacía: pon al menos un {old, new}.")
+    total, lines = 0, []
+    for i, e in enumerate(edits, 1):
+        if not isinstance(e, dict) or e.get("old") is None or e.get("new") is None:
+            raise ToolError("Edición %d de %d: le falta 'old' o 'new' (no se aplicó ningún cambio)." % (i, len(edits)))
+        try:
+            text, n, at = _apply_edit(text, str(e["old"]), str(e["new"]), truthy(e.get("replace_all")))
         except ToolError as err:
-            raise ToolError("Edición %d de %d: %s (no se aplicó ningún cambio)" % (i, len(edits), err))
+            raise ToolError("Edición %d de %d (no se aplicó ningún cambio): %s" % (i, len(edits), err))
         total += n
+        lines += at
     if text == orig:
         raise ToolError(NO_CHANGE)
-    _write_text(p, text)
-    return "Editado %s (%d %s, %d %s)" % (p, len(edits), "edición" if len(edits) == 1 else "ediciones",
-                                          total, "reemplazo" if total == 1 else "reemplazos")
+    note = _save_text(p, text, info)
+    return "Editado %s (%d %s, %d %s, %s)%s" % (p, len(edits), "edición" if len(edits) == 1 else "ediciones",
+                                                total, "reemplazo" if total == 1 else "reemplazos", _where(lines), note)
 
 
 @tool("move_path", "write", "Mueve o renombra un archivo o carpeta.", {"source": S("Ruta actual"), "dest": S("Ruta nueva")}, ["source", "dest"])
@@ -600,43 +963,112 @@ def delete_path(a, ctx):
     return "Enviado a la papelera: " + p
 
 
-@tool("list_dir", "read", "Lista el contenido de una carpeta.",
-      {"path": S("Carpeta (por defecto la de trabajo)"), "depth": I("Profundidad 1-4 (por defecto 1)")})
+def _glob_match(spec):
+    """Filtro de nombres: «*.py», varios («*.ts,*.tsx» o «*.{ts,tsx}»), por ruta («src/**/*.ts») y excluir («!*.min.js»).
+    Devuelve una función(ruta relativa) -> bool."""
+    spec = str(spec or "").strip().replace("\\", "/")
+    parts, depth, cur = [], 0, ""
+    for ch in spec:                                    # las comas de dentro de {…} no separan
+        depth += (ch == "{") - (ch == "}")
+        if ch in ",; " and depth <= 0:
+            parts, cur = parts + [cur], ""
+        else:
+            cur += ch
+    parts = [p for p in parts + [cur] if p]
+
+    def rx(p):
+        p, out, i = p.lstrip("/").removeprefix("./").lower(), "", 0
+        while i < len(p):
+            if p.startswith("**/", i):
+                out, i = out + r"(?:.*/)?", i + 3
+            elif p.startswith("**", i):
+                out, i = out + ".*", i + 2
+            else:
+                c = p[i]
+                end = p.find("]", i + 2) if c == "[" else -1
+                if end > 0:
+                    out, i = out + "[" + p[i + 1:end].replace("!", "^", 1).replace("\\", "") + "]", end
+                else:
+                    out += {"*": "[^/]*", "?": "[^/]", "{": "(?:", "}": ")", ",": "|"}.get(c) or re.escape(c)
+                i += 1
+        try:
+            return re.compile(out + r"\Z"), "/" in p
+        except re.error:
+            return re.compile(re.escape(p) + r"\Z"), "/" in p
+    yes = [rx(p) for p in parts if not p.startswith("!") and p not in ("*", "**", "*.*", "**/*")]
+    no = [rx(p[1:]) for p in parts if p.startswith("!")]
+
+    def ok(rel):
+        rel = rel.replace("\\", "/").lower()
+        base = rel.rsplit("/", 1)[-1]
+        hit = lambda r: r[0].match(rel if r[1] else base)
+        return (not yes or any(hit(r) for r in yes)) and not any(hit(r) for r in no)
+    ok.all = not yes and not no
+    return ok
+
+
+def _short(ctx):
+    """Función que acorta rutas: relativas a la carpeta de trabajo (ahorran contexto y valen igual para las demás herramientas)."""
+    ws = os.path.abspath(ctx.workspace).rstrip("\\/") + os.sep
+    low = os.path.normcase(ws)
+
+    def short(fp):
+        return fp[len(ws):] if os.path.normcase(fp).startswith(low) else fp
+    return short
+
+
+@tool("list_dir", "read", "Lista una carpeta (con el tamaño de los archivos). Con glob, busca archivos por nombre dentro de ella.",
+      {"path": S("Carpeta (por defecto, la de trabajo)"), "depth": I("Niveles de subcarpetas (por defecto 1)"),
+       "glob": S("Solo los archivos que encajen, en cualquier nivel: *.py, src/**/*.ts, *.{jpg,png}")}, parallel=True)
 def list_dir(a, ctx):
     p = ctx.path(a.get("path") or ".")
+    if os.path.isfile(p):
+        return "%s es un archivo (%s): léelo con read_file." % (p, _human(os.path.getsize(p)))
     if not os.path.isdir(p):
-        raise ToolError("No existe la carpeta: " + p)
-    try:
-        if not os.listdir(p):
-            return p + "\n  (carpeta vacía)"
-    except OSError:
-        pass
-    depth = min(max(int(a.get("depth") or 1), 1), 4)
-    out, cnt = [p], [0]
+        raise missing(p, ctx)
+    if a.get("glob") and str(a["glob"]).strip() not in ("*", "**", "**/*", "*.*"):
+        return search_files({"path": p, "glob": a["glob"]}, ctx)
+    depth = max(1, min(whole(a.get("depth")) or 1, 12))
+    budget = room(ctx, 200)
+    out, used, left = [p], [len(p)], [0]
+
+    def add(line):
+        if used[0] + len(line) > budget:
+            left[0] += 1
+            return False
+        out.append(line)
+        used[0] += len(line) + 1
+        return True
 
     def walk(d, lvl):
+        pad = "  " * lvl
         try:
-            ents = sorted(os.scandir(d), key=lambda e: (not e.is_dir(), e.name.lower()))
-        except Exception as e:
-            out.append("  " * lvl + "[sin acceso: %s]" % e)
+            with os.scandir(d) as it:
+                ents = sorted(it, key=lambda e: (not e.is_dir(), e.name.lower()))
+        except OSError as e:
+            add(pad + "[sin acceso: %s]" % (e.strerror or e))
             return
-        for e in ents:
-            if cnt[0] >= 300:
-                return
-            cnt[0] += 1
+        if not ents:
+            add(pad + "(carpeta vacía)")
+        # con varios niveles, una carpeta con miles de archivos no se come el sitio de las demás
+        most = len(ents) if lvl == depth == 1 else 60
+        for e in ents[:most]:
             if e.is_dir():
-                out.append("  " * lvl + e.name + "\\")
-                if lvl < depth:
+                gen = e.name in _SKIP_DIRS and lvl < depth
+                add(pad + e.name + os.sep + ("  (generada: no se recorre)" if gen else ""))
+                if lvl < depth and not gen and not e.is_symlink():
                     walk(e.path, lvl + 1)
             else:
                 try:
-                    sz = e.stat().st_size
-                except Exception:
-                    sz = 0
-                out.append("  " * lvl + "%s  (%s)" % (e.name, _human(sz)))
+                    sz = _human(e.stat().st_size)
+                except OSError:
+                    sz = "?"
+                add(pad + "%s  (%s)" % (e.name, sz))
+        if len(ents) > most:
+            add(pad + "… y %d más" % (len(ents) - most))
     walk(p, 1)
-    if cnt[0] >= 300:
-        out.append("...[lista truncada a 300 entradas]")
+    if left[0]:
+        out.append("...[no cabían %d entradas más: pide una subcarpeta con path, filtra con glob o baja depth]" % left[0])
     return "\n".join(out)
 
 
@@ -647,35 +1079,90 @@ def _human(n):
         n /= 1024
 
 
-DOC_EXTS = (".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pdf")
+DOC_EXTS = (".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm", ".pdf")
 
 
 class _Skip(Exception):
     """Un archivo en el que no se pudo buscar (el motivo va en el mensaje)."""
 
 
-def _lines_of(fp, deadline=None):
-    """Líneas de texto de un archivo para buscar, poco a poco (un archivo grande no se carga entero: antes, los de más de
-    2 MB se saltaban en silencio y la búsqueda decía «sin resultados»). Documentos por su texto real. Si no se puede
-    buscar en él (binario, documento enorme, sin tiempo), lanza _Skip con el motivo."""
-    ext = os.path.splitext(fp)[1].lower()
-    if ext in DOC_EXTS:
-        if os.path.getsize(fp) > 30_000_000:
-            raise _Skip("documentos de más de 30 MB")
-        from . import harness
-        yield from harness.read_document(fp, 400000).splitlines()
-        return
+def _plain(pattern):
+    """El texto fijo de un patrón que no usa nada de expresiones regulares, en bytes y minúsculas ('' si usa algo o tiene
+    letras que cambian con la codificación): con él se descartan archivos sin descodificarlos."""
+    if re.search(r"[\\^$.|?*+()\[\]{}]", pattern) or not pattern.isascii():
+        return b""
+    return pattern.lower().encode("ascii")
+
+
+def _text_of(fp):
+    """El texto de un archivo para buscar en él (documentos, por su texto real). _Skip con el motivo si no se puede."""
+    if os.path.splitext(fp)[1].lower() in DOC_EXTS:
+        if os.path.getsize(fp) > 100_000_000:
+            raise _Skip("documentos de más de 100 MB")
+        from . import lectura
+        try:
+            return lectura.full_text(fp)
+        except RuntimeError:
+            raise _Skip("documentos que no se pudieron abrir")
     with open(fp, "rb") as f:
-        if b"\0" in f.read(8192):
-            raise _Skip("binarios")                 # imagen, ejecutable… (o texto UTF-16)
-        f.seek(0)
-        for i, raw in enumerate(f):
-            if deadline and not i % 20000 and time.time() > deadline:
+        head = f.read(8192)
+        if b"\0" in head and head[:2] not in (b"\xff\xfe", b"\xfe\xff") and not _utf16_guess(head):
+            raise _Skip("binarios")                 # imagen, ejecutable…: no hace falta leerlo entero
+        return head + f.read()
+
+
+def _hits_in(raw, rx, plain):
+    """([(nº de línea, línea)], líneas del archivo) de un archivo ya leído. Se busca en el texto de una vez y solo se separan
+    las líneas donde hay algo: en un repositorio grande es varias veces más rápido que ir línea a línea."""
+    if isinstance(raw, bytes):
+        if plain and plain not in raw.lower() and raw[:2] not in (b"\xff\xfe", b"\xfe\xff") and b"\0" not in raw[:64]:
+            return [], None
+        got = _decode_keep(raw)
+        if got is None:
+            raise _Skip("binarios")
+        raw = got[0]
+    if "\r" in raw:
+        raw = raw.replace("\r\n", "\n")
+    m = rx.search(raw)
+    if not m:
+        return [], None
+    lines, out, pos, n = raw.split("\n"), [], 0, 1
+    while m and not (m.start() >= len(raw) and raw.endswith("\n")):
+        n += raw.count("\n", pos, m.start())
+        out.append((n, lines[n - 1]))
+        pos = raw.find("\n", m.start()) + 1           # se sigue por la línea siguiente: un patrón que cruza líneas no se salta ninguna
+        if not pos:
+            break
+        n += 1
+        m = rx.search(raw, pos)
+    return out, lines
+
+
+BIG_FILE = 150_000_000
+
+
+def _hits_big(fp, rx, plain, hard):
+    """Lo mismo en un archivo enorme (un registro de varios GB), por trozos y sin cargarlo entero."""
+    out, n = [], 0
+    with open(fp, "rb") as f:
+        while True:
+            block = f.readlines(32_000_000)
+            if not block:
+                return out, None
+            if time.time() > hard:
                 raise _Skip("sin tiempo para terminar de leerlos")
-            try:
-                yield raw.decode("utf-8").rstrip("\r\n")
-            except UnicodeDecodeError:
-                yield raw.decode("cp1252", "replace").rstrip("\r\n")
+            out += [(n + k, line) for k, line in _hits_in(b"".join(block), rx, plain)[0]]
+            n += len(block)
+
+
+def _around(line, rx, width=240):
+    """La línea, sin sangría y, si es muy larga, solo lo que rodea al resultado."""
+    s = _printable(line.strip())
+    if len(s) <= width:
+        return s
+    m = rx.search(s)
+    a = max(0, (m.start() if m else 0) - width // 3)
+    return ("…" if a else "") + s[a:a + width] + ("…" if a + width < len(s) else "")
 
 
 def _skipped_note(skipped, short):
@@ -689,69 +1176,201 @@ def _skipped_note(skipped, short):
     return "\n[No se miraron %d archivos: %s]" % (sum(len(v) for v in skipped.values()), "; ".join(parts))
 
 
-@tool("search_files", "read", "Busca texto (regex, sin distinguir mayúsculas) dentro de archivos, también dentro de documentos "
-      "Word, Excel, PowerPoint y PDF; o lista archivos por patrón glob si no das 'pattern'.",
-      {"pattern": S("Expresión regular a buscar (opcional)"), "path": S("Carpeta base"), "glob": S("Filtro de nombre, ej. *.py"), "max_results": I("Máximo de resultados (50)")})
+def _ripgrep(pattern, base, ignore_case, limit):
+    """Los archivos de `base` que contienen el patrón según ripgrep, si está instalado: descarta miles de archivos en un
+    instante y los resultados los saca igual el código de abajo. None si no está, no entiende el patrón o tarda."""
+    import shutil
+    exe = shutil.which("rg")
+    if not exe or not pattern.isascii():               # con tildes: ripgrep no las encuentra en los archivos ANSI
+        return None
+    cmd = [exe, "--files-with-matches", "--null", "--no-messages", "--no-ignore", "--hidden", "--no-config"]
+    cmd += ["--ignore-case"] if ignore_case else []
+    for d in sorted(_SKIP_DIRS):
+        cmd += ["--glob", "!**/%s/**" % d]
+    try:
+        r = subprocess.run(cmd + ["--regexp", pattern, "--", "."], cwd=base, capture_output=True, timeout=limit, stdin=subprocess.DEVNULL,
+                           **osys.popen_kwargs())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode not in (0, 1):
+        return None
+    return {os.path.normcase(os.path.normpath(os.path.join(base, x))) for x in r.stdout.decode("utf-8", "surrogateescape").split("\0") if x}
+
+
+SEARCH_SECONDS = 40      # tope de una búsqueda: una carpeta enorme no la deja colgada (y se dice lo que quedó sin mirar)
+
+
+def _walk_files(base, match, ctx, hard, dropped):
+    """Archivos de una carpeta en orden, sin las generadas ni los datos privados de Jayth (se apuntan en `dropped`)."""
+    top = len(base.rstrip("\\/")) + 1
+    secret = private_filter(base)
+    for root, dirs, files in os.walk(base):
+        keep = []
+        for d in sorted(dirs):
+            if d in _SKIP_DIRS:
+                dropped.setdefault("generadas", []).append(os.path.join(root, d))
+            else:
+                keep.append(d)
+        dirs[:] = keep
+        if secret:                                      # los ajustes y las claves de Jayth no se miran de paso
+            dirs[:] = [d for d in keep if not secret(os.path.join(root, d))]
+            seen = [f for f in files if not secret(os.path.join(root, f))]
+            if len(seen) < len(files) or len(dirs) < len(keep):
+                dropped.setdefault("privados", []).append(root)
+            files = seen
+        for fn in sorted(files):
+            fp = os.path.join(root, fn)
+            if match.all or match(fp[top:]):
+                yield fp
+        if time.time() > hard or ctx.stop.is_set():
+            dropped["tiempo"] = [root]
+            return
+
+
+@tool("search_files", "read", "Busca un texto o expresión regular dentro de los archivos (también Word, Excel, PowerPoint y PDF). Sin 'pattern', "
+      "lista los archivos que encajen con 'glob'.",
+      {"pattern": S("Texto o expresión regular"), "path": S("Carpeta o archivo (por defecto, la carpeta de trabajo)"),
+       "glob": S("Filtro de archivos: *.py, src/**/*.ts, *.{js,ts}, !*.min.js"),
+       "mode": S("content: las líneas (por defecto); files: solo qué archivos; count: cuántas por archivo"),
+       "context": I("Líneas de contexto antes y después"), "case_sensitive": B("Distinguir mayúsculas (por defecto no)"),
+       "max_results": I("Tope de resultados (por defecto, los que quepan)")}, parallel=True)
 def search_files(a, ctx):
     base = ctx.path(a.get("path") or ".")
-    if not os.path.isdir(base):
+    if not os.path.exists(base):
         raise missing(base, ctx)
-    pat = None
-    if a.get("pattern"):
+    pattern, rx, note = str(a.get("pattern") or ""), None, ""
+    flags = re.M | (0 if truthy(a.get("case_sensitive")) else re.I)
+    if pattern:
         try:
-            pat = re.compile(a["pattern"], re.I)
-        except re.error:                            # p. ej. «precio (con IVA»: se busca tal cual
-            pat = re.compile(re.escape(a["pattern"]), re.I)
-    gl = a.get("glob") or "*"
-    mx = int(a.get("max_results") or 50)
-    skip = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", "dist", "build"}
-    ws = os.path.abspath(ctx.workspace)
+            rx = re.compile(pattern, flags)
+        except re.error as e:                        # p. ej. «precio (con IVA»: se busca tal cual
+            rx, pattern = re.compile(re.escape(pattern), flags), re.escape(pattern)
+            note = "\n[No es una expresión regular válida (%s): se buscó tal cual.]" % e
+    mode = str(a.get("mode") or "content").strip().lower()
+    mode = {"files_with_matches": "files", "names": "files", "archivos": "files", "matches": "content", "lines": "content"}.get(mode, mode)
+    ctx_n = max(0, min(whole(a.get("context")) or 0, 50))
+    most = whole(a.get("max_results")) or 0
+    short, match = _short(ctx), _glob_match(a.get("glob"))
+    hard = time.time() + SEARCH_SECONDS
+    skipped, dropped = {}, {}
+    files = [base] if os.path.isfile(base) else _walk_files(base, match, ctx, hard, dropped)
+    budget = room(ctx, 700)
 
-    def short(fp):                                  # rutas cortas (relativas a la carpeta de trabajo) ahorran contexto
-        r = os.path.relpath(fp, ws) if os.path.abspath(fp).lower().startswith(ws.lower() + os.sep) else fp
-        return r
-    t0 = time.time()
-    res, seen, total, t_end, cut, skipped, timeout = [], 0, 0, t0 + 6, False, {}, False
-    hard = t0 + 25                                  # tope total: una carpeta enorme no deja la búsqueda colgada
-    for root, dirs, files in os.walk(base):
-        dirs[:] = sorted(d for d in dirs if d not in skip)
-        for fn in sorted(files):
-            if not fnmatch.fnmatch(fn.lower(), gl.lower()):
-                continue
-            fp = os.path.join(root, fn)
-            if pat is None:
-                total += 1
-                if len(res) < mx:
-                    res.append(short(fp))
-            else:
-                if time.time() > hard:
-                    timeout = True
-                    break
-                try:
-                    for i, line in enumerate(_lines_of(fp, hard), 1):
-                        if pat.search(line):
-                            total += 1              # pasado el máximo se sigue contando: saber cuántos hay ayuda a afinar
-                            if len(res) < mx:
-                                res.append("%s:%d: %s" % (short(fp), i, line.strip()[:200]))
-                    seen += 1
-                except _Skip as e:
-                    skipped.setdefault(str(e), []).append(fp)
-                except Exception as e:
-                    skipped.setdefault("no se pudieron leer", []).append(fp)
-            if total > mx and time.time() > t_end:   # …sin eternizarse en una carpeta enorme
-                cut = True
+    def why_not():
+        """Lo que se dejó fuera: que «sin resultados» no parezca más seguro de lo que es."""
+        w = note + _skipped_note(skipped, short)
+        if dropped.get("privados"):
+            w += "\n[No se miran los ajustes ni las claves de Jayth.]"
+        if dropped.get("generadas") and not total:
+            w += "\n[Sin mirar, por ser carpetas generadas: %s. Para buscar en una, pásala en path.]" % ", ".join(
+                [short(d) for d in dropped["generadas"][:6]] + (["…"] if len(dropped["generadas"]) > 6 else []))
+        if dropped.get("tiempo"):
+            w += "\n[Se paró a los %d s, por %s: el resto queda sin mirar. Acota con path o glob.]" % (SEARCH_SECONDS, short(dropped["tiempo"][0]))
+        return w
+
+    def finish(rows, unit):
+        """Junta lo que cabe; si algo no cabe, la lista entera queda en un archivo."""
+        text, used, n = [], 0, 0
+        for r in rows:
+            if (most and n >= most) or used + len(r) > budget:
                 break
-        if cut or timeout:
-            break
-    note = _skipped_note(skipped, short)
-    if timeout:
-        note += "\n[La búsqueda se paró a los 25 s con %d archivos revisados: quedan sin mirar. Acota con path o glob.]" % seen
-    if not res:
-        return "Sin resultados%s.%s" % (" (revisados %d archivos)" % seen if pat else "", note)
-    if total > mx:
-        return "\n".join(res) + "\n...[se muestran %d de %s%d resultados: afina la búsqueda con path o glob, o sube max_results]" % (
-            len(res), "más de " if cut or timeout else "", total) + note
-    return "\n".join(res) + note
+            text.append(r)
+            used += len(r) + 1
+            n += 1
+        if n == len(rows):
+            return "\n".join(text) + why_not()
+        full = spill("\n".join(rows), "busqueda") if len(rows) - n > 5 else ""
+        return "\n".join(text) + "\n...[%d de %d %s. Afina con glob o path%s]" % (
+            n, len(rows), unit, ("; la lista entera está en %s (read_file)" % full) if full else "") + why_not()
+
+    total = 0
+    if rx is None:
+        rows = [short(fp) for fp in files]
+        total = len(rows)
+        return finish(rows, "archivos") if rows else "Ningún archivo encaja%s.%s" % ((" con «%s»" % a["glob"]) if a.get("glob") else "", why_not())
+
+    plain = _plain(pattern)
+    only = _ripgrep(pattern, base, not truthy(a.get("case_sensitive")), SEARCH_SECONDS) if os.path.isdir(base) else None
+    seen, found = 0, []                                # found: [(ruta, [(línea, texto)], líneas del archivo)]
+
+    def look(fp):
+        try:
+            if only is not None and os.path.normcase(fp) not in only and not fp.lower().endswith(DOC_EXTS):
+                return fp, [], None, ""
+            if time.time() > hard:
+                raise _Skip("sin tiempo para mirarlos")
+            if not fp.lower().endswith(DOC_EXTS) and os.path.getsize(fp) > BIG_FILE:
+                return (fp,) + _hits_big(fp, rx, plain, hard) + ("",)
+            return (fp,) + _hits_in(_text_of(fp), rx, plain) + ("",)
+        except _Skip as e:
+            return fp, [], None, str(e)
+        except (OSError, MemoryError):
+            return fp, [], None, "no se pudieron leer"
+    # abrir archivos es casi todo espera (disco y antivirus): varios a la vez, en orden
+    from concurrent.futures import ThreadPoolExecutor
+    import itertools
+    pool = ThreadPoolExecutor(8)
+    try:
+        while True:
+            batch = list(itertools.islice(files, 256)) if not isinstance(files, list) else files
+            for fp, hits, lines, bad in pool.map(look, batch):
+                if bad:
+                    skipped.setdefault(bad, []).append(fp)
+                    continue
+                seen += 1
+                if hits:
+                    total += len(hits)
+                    found.append((fp, hits, lines if ctx_n else None))
+            if isinstance(files, list) or len(batch) < 256:
+                break
+            if time.time() > hard or ctx.stop.is_set():
+                dropped["tiempo"] = [batch[-1]]
+                break
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    if not found:
+        return "Sin resultados de «%s» (revisados %d archivos).%s" % (a["pattern"], seen, why_not())
+    if mode in ("files", "count"):
+        rows = [short(fp) + (": %d" % len(hits) if mode == "count" else "") for fp, hits, _l in found]
+        return finish(rows, "archivos") + ("\n[%d resultados en %d archivos]" % (total, len(found)) if mode == "count" else "")
+
+    # líneas: la ruta una sola vez por archivo y debajo sus resultados (repetirla en cada línea gastaba el doble)
+    out, used, shown, everything = [], 0, 0, []
+    full_up = False
+    for fp, hits, lines in found:
+        head, rows, last = short(fp), [], 0
+        for n, line in hits:
+            if ctx_n and lines:
+                a0, b0 = max(last + 1, n - ctx_n), min(len(lines), n + ctx_n)
+                if last and a0 > last + 1:
+                    rows.append((0, "  --"))
+                marks = {h for h, _t in hits}
+                for k in range(a0, b0 + 1):
+                    rows.append((1 if k in marks else 0, "%d%s %s" % (k, ":" if k in marks else "-", _printable(lines[k - 1])[:400])))
+                last = max(last, b0)
+            else:
+                rows.append((1, "  %d: %s" % (n, _around(line, rx))))
+        everything += [head] + [r for _k, r in rows]
+        if full_up:
+            continue
+        put = False
+        for k, r in rows:
+            if used + len(r) + len(head) > budget or (most and shown >= most):
+                full_up = True
+                break
+            if not put:
+                out.append(head)
+                used += len(head) + 1
+                put = True
+            out.append(r)
+            used += len(r) + 1
+            shown += k
+    tail = ""
+    if shown < total:
+        full = spill("\n".join(everything), "busqueda")
+        tail = "\n...[%d de %d resultados (en %d archivos). Afina con glob o path, o usa mode=files%s]" % (
+            shown, total, len(found), ("; todos están en %s (read_file)" % full) if full else "")
+    return "\n".join(out) + tail + why_not()
 
 
 # ---------------------------------------------------------------- ejecucion
@@ -809,70 +1428,59 @@ def pip_hint(out, cmd):
             "del módulo.]" % (mod, mod))
 
 
-_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", "dist", "build"}
-
-
 def replace_plan(a, ctx):
-    """Qué cambiaría replace_in_files: [(ruta, texto nuevo, codificación, nº de reemplazos, [(línea, antes, después)])],
+    """Qué cambiaría replace_in_files: [(ruta, texto nuevo, cómo estaba guardado, nº de reemplazos, [(línea, antes, después)])],
     archivos revisados, {motivo: [archivos que no se miraron]}. No escribe nada."""
     base = ctx.path(a.get("path") or ".")
-    if not os.path.isdir(base):
+    if not os.path.exists(base):
         raise missing(base, ctx)
     pattern = str(a.get("pattern") or "")
     if not pattern:
         raise ToolError("Falta 'pattern': el texto que hay que buscar.")
     repl = str(a.get("replacement") if a.get("replacement") is not None else "")
-    is_re = bool(a.get("regex"))
-    whole = bool(a.get("whole_word")) if a.get("whole_word") is not None else not is_re
+    is_re = truthy(a.get("regex"))
+    word = truthy(a.get("whole_word")) if a.get("whole_word") is not None else not is_re
     flags = 0 if a.get("case_sensitive", True) not in (False, "false", 0) else re.I
     src = pattern if is_re else re.escape(pattern)
-    if whole:                                          # «palabra completa» también para nombres con puntos o guiones
+    if word:                                           # «palabra completa» también para nombres con puntos o guiones
         src = r"(?<![\w])(?:%s)(?![\w])" % src
     try:
         rx = re.compile(src, flags | re.M)
     except re.error as e:
         raise ToolError("La expresión regular no es válida: %s" % e)
     rep = repl if is_re else (lambda m: repl)
-    gl = str(a.get("glob") or "*").lower()
     plan, seen, skipped = [], 0, {}
-    for root, dirs, files in os.walk(base):
-        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith("."))
-        for fn in sorted(files):
-            if not fnmatch.fnmatch(fn.lower(), gl):
+    hidden = os.sep + "."                              # (las carpetas ocultas, como .git o .vscode, no se tocan)
+    files = [base] if os.path.isfile(base) else _walk_files(base, _glob_match(a.get("glob")), ctx, float("inf"), {})
+    top = len(base.rstrip("\\/"))
+    for fp in files:
+        if hidden in os.path.dirname(fp)[top:]:
+            continue
+        try:
+            if os.path.getsize(fp) > 50_000_000:
+                skipped.setdefault("de más de 50 MB", []).append(fp)
                 continue
-            fp = os.path.join(root, fn)
-            try:
-                if os.path.getsize(fp) > 20_000_000:
-                    skipped.setdefault("de más de 20 MB", []).append(fp)
-                    continue
-                with open(fp, "rb") as f:
-                    raw = f.read()
-            except OSError:
-                skipped.setdefault("no se pudieron leer", []).append(fp)
-                continue
-            if b"\0" in raw[:4096]:
-                skipped.setdefault("binarios", []).append(fp)
-                continue
-            for enc in ("utf-8", "cp1252"):
-                try:
-                    text = raw.decode(enc)
-                    break
-                except UnicodeDecodeError:
-                    text = None
-            if text is None:
-                skipped.setdefault("con una codificación desconocida", []).append(fp)
-                continue
-            seen += 1
+            text, info = read_text_keep(fp)
+        except OSError:
+            skipped.setdefault("no se pudieron leer", []).append(fp)
+            continue
+        except ValueError:
+            skipped.setdefault("binarios", []).append(fp)
+            continue
+        seen += 1
+        try:
             new, n = rx.subn(rep, text)
-            if not n or new == text:
-                continue
-            samples = []
-            for i, (old_l, new_l) in enumerate(zip(text.splitlines(), new.splitlines()), 1):
-                if old_l != new_l:
-                    samples.append((i, old_l.strip()[:120], new_l.strip()[:120]))
-                    if len(samples) >= 2:
-                        break
-            plan.append((fp, new, enc, n, samples))
+        except (re.error, IndexError) as e:
+            raise ToolError("'replacement' no es válido: %s. Los grupos se ponen como \\1; una barra invertida, como \\\\." % e)
+        if not n or new == text:
+            continue
+        samples = []
+        for i, (old_l, new_l) in enumerate(zip(text.split("\n"), new.split("\n")), 1):
+            if old_l != new_l:
+                samples.append((i, _printable(old_l.strip()[:120]), _printable(new_l.strip()[:120])))
+                if len(samples) >= 2:
+                    break
+        plan.append((fp, new, info, n, samples))
     return plan, seen, skipped
 
 
@@ -889,23 +1497,32 @@ def replace_plan(a, ctx):
       ["pattern", "replacement"])
 def replace_in_files(a, ctx):
     plan, seen, skipped = replace_plan(a, ctx)
-    ws = os.path.abspath(ctx.workspace)
-    short = lambda fp: os.path.relpath(fp, ws) if os.path.abspath(fp).lower().startswith(ws.lower() + os.sep) else fp
+    short = _short(ctx)
     skipped.pop("binarios", None) if a.get("glob") in (None, "", "*") else None   # con «todos», los binarios no interesan
     note = _skipped_note(skipped, short)
     if not plan:
         return "Sin coincidencias de «%s» (revisados %d archivos): no se cambió nada.%s" % (a.get("pattern"), seen, note)
-    if len(plan) > 300:
+    if len(plan) > 2000:
         raise ToolError("Cambiaría %d archivos: demasiados para un solo reemplazo. Acota con glob o path." % len(plan))
-    preview = bool(a.get("preview"))
+    preview = truthy(a.get("preview"))
     if not preview:
-        for fp, new, enc, n, samples in plan:
-            with open(fp, "w", encoding=enc, newline="") as f:
-                f.write(new)
+        done, failed = [], []                          # uno de solo lectura a mitad no deja el resto a medias ni en silencio
+        for one in plan:
+            try:
+                warn = _save_text(one[0], one[1], one[2])
+                note += warn.replace("[Aviso: ", "[Aviso: %s: " % short(one[0])) if warn else ""
+                done.append(one)
+            except (OSError, ToolError) as e:
+                failed.append("%s (%s)" % (short(one[0]), getattr(e, "strerror", None) or e))
+        if failed:
+            note += "\n[No se pudieron cambiar %d archivos, siguen como estaban: %s]" % (len(failed), "; ".join(failed[:10]))
+        if not done:
+            raise ToolError("No se cambió ningún archivo." + note)
+        plan = done
     total = sum(p[3] for p in plan)
     lines = [("Cambiaría %d apariciones en %d archivos (vista previa: no se tocó nada):" if preview else
               "Reemplazadas %d apariciones en %d archivos:") % (total, len(plan))]
-    for fp, new, enc, n, samples in plan[:60]:
+    for fp, _new, _info, n, samples in plan[:60]:
         lines.append("%s: %d" % (short(fp), n))
         for i, old_l, new_l in samples[:1 if len(plan) > 8 else 2]:
             lines.append("    %d: %s  →  %s" % (i, old_l, new_l))
@@ -1082,21 +1699,29 @@ def run_python(a, ctx):
     return {"text": text, "images": figs} if figs else text
 
 
-@tool("open_target", "exec", "Abre un programa, archivo, carpeta o URL con la aplicación predeterminada del sistema (no espera a que termine).",
-      {"target": S("Ruta del programa/archivo, o URL"), "args": S("Argumentos (opcional, solo para programas)")}, ["target"])
+@tool("open_target", "exec", "Abre un programa, archivo, carpeta o enlace con la aplicación predeterminada (no espera a que termine).",
+      {"target": S("Ruta, nombre de un programa o URL"), "args": S("Argumentos, solo para programas")}, ["target"])
 def open_target(a, ctx):
-    t = str(a["target"])
-    if re.match(r"^[a-z]+://", t, re.I):
+    t = str(a["target"]).strip()
+    link = re.match(r"([a-z][a-z0-9+.-]+):", t, re.I)
+    if link and link.group(1).lower() != "file":
         osys.open_path(t)
         return "Abierto: " + t
+    if link:                                               # file:///C:/… → la ruta normal
+        t = urllib.request.url2pathname(urllib.parse.urlparse(t).path)
     local = ctx.path(t) if os.path.exists(ctx.path(t)) else t
-    if a.get("args"):
-        osys.run_program(local, str(a["args"]))
-    else:
-        try:
-            osys.open_path(local)
-        except OSError:
-            osys.run_program(local)
+    try:
+        if a.get("args"):
+            osys.run_program(local, str(a["args"]))
+        elif os.path.exists(local) or not re.search(r"[\\/]", t):
+            try:
+                osys.open_path(local)
+            except OSError:
+                osys.run_program(local)
+        else:
+            raise missing(ctx.path(t), ctx)
+    except OSError as e:
+        raise ToolError("No se pudo abrir «%s»: %s. Comprueba el nombre o da la ruta completa." % (t, e.strerror or e))
     return "Abierto: " + t
 
 
@@ -3297,8 +3922,7 @@ def show_canvas(a, ctx):
         p = ctx.path(str(a["path"]))
         if not os.path.isfile(p):
             raise missing(p, ctx)
-        with open(p, "r", encoding="utf-8", errors="replace") as f:
-            content = f.read()
+        content = _printable(_open_text(p, ctx)[0])
         ext = os.path.splitext(p)[1].lower()
         if not a.get("kind"):
             a = dict(a, kind={".html": "html", ".htm": "html", ".svg": "svg", ".md": "markdown", ".markdown": "markdown",
@@ -3341,11 +3965,11 @@ def edit_canvas(a, ctx):
     it = canvas_find(sid, a.get("title"))
     if it is None:
         raise _canvas_missing(sid, a.get("title"))
-    old = _canvas_read(it["path"])
+    old = _canvas_read(it["path"]).replace("\r\n", "\n")
     try:
-        text, n = _apply_edit(old, str(a["old"]), str(a["new"]), bool(a.get("replace_all")))
+        text, n, _at = _apply_edit(old, str(a["old"]), str(a["new"]), truthy(a.get("replace_all")))
     except ToolError as e:
-        msg = str(e).replace("Vuelve a leer el archivo (read_file)", "Vuelve a leerlo (read_canvas)").replace("en el archivo", "en el lienzo")
+        msg = str(e).replace("comprueba con read_file que es este archivo", "léelo con read_canvas").replace("read_file", "read_canvas")
         raise ToolError("%s (en el lienzo «%s», versión %d)" % (msg, it["title"], it["version"]))
     if text == old:
         raise ToolError(NO_CHANGE)
