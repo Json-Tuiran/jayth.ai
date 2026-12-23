@@ -7,7 +7,7 @@
 - FlowLayout: coloca botones en fila y baja a la siguiente linea los que no caben.
 - OptionRow: opcion clicable de ancho completo con texto que se ajusta (preguntas del agente, sugerencias).
 """
-import math
+import math, re
 from html import escape as _escape
 from PySide6.QtCore import Qt, QSize, QRect, QPoint, Signal, QTimer
 from PySide6.QtGui import (QTextOption, QTextCursor, QColor, QTextFormat, QDesktopServices, QPainter, QLinearGradient, QTextCharFormat,
@@ -124,6 +124,41 @@ def elide_list(lst):
 _CODE_FENCE = int(getattr(getattr(QTextFormat, "Property", QTextFormat), "BlockCodeFence", 0x1060))   # bloque ``` del Markdown
 
 
+BREAK = "\u2063"              # marca invisible de «aquí hay un salto de línea» mientras se importa el Markdown
+QUOTE_STEP = 14
+_QUOTE = re.compile(r"^\s{0,3}(?:>\s?)+")
+_STARTS = re.compile(r"\s*(?:[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|#{1,6}(?:\s|$)|>|`{3}|~{3}|</?[a-zA-Z!]|(?:[-*_]\s*){3,}$|=+\s*$|-+\s*$)")
+_ALONE = re.compile(r"\s*(?:#{1,6}(?:\s|$)|`{3}|~{3}|</?[a-zA-Z!]|(?:[-*_]\s*){3,}$)")
+_TABLE = re.compile(r"\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$|\s*\|\s*:?-+:?\s*\|\s*$")
+
+
+def line_breaks(md):
+    """Los saltos de línea sueltos de una respuesta, marcados para que se vean. Markdown los convierte en un espacio y juntaba
+    los versos de un poema o las opciones «A) … B) …» en un solo renglón; en un chat, lo que el modelo escribe en otra línea
+    va en otra línea. No se tocan títulos, tablas ni código, ni un texto cortado a lo ancho («…una frase larga que / sigue»)."""
+    lines, out, table = (md or "").split("\n"), [], False
+    for i, l in enumerate(lines):
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+        q, qn = _QUOTE.match(l), _QUOTE.match(nxt)
+        a, b = l[q.end():] if q else l, nxt[qn.end():] if qn else nxt
+        if not a.strip():
+            table = False
+        elif "|" in a and _TABLE.match(b):
+            table = True
+        ahead = i + 2 < len(lines) and "|" in b and _TABLE.match(_QUOTE.sub("", lines[i + 2]))
+        if a.strip() and ahead and not table and "|" not in a:       # una tabla pegada al texto de arriba: Qt no la reconocería
+            out += [l, q.group().rstrip() if q else ""]
+            continue
+        hard = a.endswith("  ") or a.endswith("\\") and not a.endswith("\\\\")
+        if not a.strip() or not b.strip() or table or ahead or _ALONE.match(a) or _STARTS.match(b) \
+                or (qn and (not q or q.group().count(">") != qn.group().count(">"))) \
+                or (not hard and len(a) >= 68 and b.lstrip()[:1].islower()):
+            out.append(l)
+            continue
+        out.append((l.rstrip()[:-1] if hard and a.endswith("\\") else l.rstrip()) + " " + BREAK + "  ")
+    return "\n".join(out)
+
+
 class TextView(QTextBrowser):
     """Texto de solo lectura que nunca ensancha a su contenedor: se ajusta al ancho disponible y crece en alto."""
 
@@ -163,10 +198,13 @@ class TextView(QTextBrowser):
 
     def setText(self, text):
         text = text or ""
+        self._quotes = []
         if self.fmt == "md":
-            self.setMarkdown(text)
+            self.setMarkdown(line_breaks(text))
+            self._join_breaks()
             self._wrap_code_blocks()
             self._style_tables()
+            self._style_quotes()
         elif self.fmt == "html":
             self.setHtml(text)
         else:
@@ -236,6 +274,68 @@ class TextView(QTextBrowser):
                     cf.setBackground(head)
                     cell.setFormat(cf)
             b = b.next()
+
+    def _join_breaks(self):
+        """Los saltos marcados por line_breaks: Qt los importa como otro párrafo (y, en una lista, como otro punto); aquí
+        vuelven a ser un salto de línea dentro del mismo."""
+        doc = self.document()
+        at = []
+        b = doc.begin()
+        while b.isValid():
+            t = b.text()
+            if t.endswith(" " + BREAK) and b.next().isValid():
+                at.append(b.position() + b.length() - 3)
+            b = b.next()
+        for pos in reversed(at):                     # de atrás hacia delante: las posiciones anteriores no se mueven
+            c = QTextCursor(doc)
+            c.setPosition(pos)
+            c.setPosition(pos + 3, QTextCursor.KeepAnchor)
+            c.insertText("\u2028")
+        c = doc.find(BREAK)
+        while not c.isNull():                        # alguna que cayó donde no era un salto
+            c.removeSelectedText()
+            c = doc.find(BREAK, c)
+
+    def _style_quotes(self):
+        """Citas (>): con sangría corta, algo más tenues y una línea a la izquierda (la pinta paintEvent)."""
+        doc = self.document()
+        dim = QTextCharFormat()
+        dim.setForeground(QColor(C["mut"]))
+        b = doc.begin()
+        while b.isValid():
+            level = b.blockFormat().intProperty(QTextFormat.BlockQuoteLevel)
+            if level > 0:
+                f = b.blockFormat()
+                f.setLeftMargin(QUOTE_STEP * level)
+                f.setRightMargin(0)
+                c = QTextCursor(b)
+                c.setBlockFormat(f)
+                it = b.begin()
+                while not it.atEnd():
+                    frag = it.fragment()
+                    if frag.isValid() and not frag.charFormat().isAnchor():
+                        c.setPosition(frag.position())
+                        c.setPosition(frag.position() + frag.length(), QTextCursor.KeepAnchor)
+                        c.mergeCharFormat(dim)
+                    it += 1
+                self._quotes.append((b.blockNumber(), level))
+            b = b.next()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if not self._quotes:
+            return
+        doc, p = self.document(), QPainter(self.viewport())
+        lay, prev = doc.documentLayout(), (-2, 0, 0)          # (bloque, fin, nivel) de la línea de cita anterior
+        for n, level in self._quotes:
+            b = doc.findBlockByNumber(n)
+            r = lay.blockBoundingRect(b)
+            left = r.left() + b.layout().lineAt(0).x() - QUOTE_STEP * level
+            for i in range(level):                            # párrafos seguidos de la misma cita: una sola línea, sin cortes
+                top = prev[1] if prev[0] == n - 1 and i < prev[2] else r.top()
+                p.fillRect(QRectF(left + QUOTE_STEP * i, top, 3, r.bottom() - top), QColor(C["acc"]))
+            prev = (n, r.bottom(), level)
+        p.end()
 
     def _open_link(self, url):
         """Enlaces de una respuesta: web y correo en el navegador; rutas de archivo existentes con su programa."""

@@ -959,5 +959,78 @@ class Comodidad(unittest.TestCase):
             self.assertLessEqual(fin.x(), 1092)
 
 
+class Respuestas(unittest.TestCase):
+    """Cómo se ve lo que escribe el modelo."""
+
+    def _texto(self, md):
+        from jayth.chatview import MessageView
+        v = MessageView()
+        self.addCleanup(v.deleteLater)
+        v.setText(md)
+        return v.parts[0][2]
+
+    def test_cada_linea_en_su_linea(self):
+        casos = {"¿Qué prefieres?\nA) Un informe\nB) Una presentación": ["¿Qué prefieres?", "A) Un informe", "B) Una presentación"],
+                 "Verde que te quiero verde.\nVerde viento. Verdes ramas.": ["Verde que te quiero verde.", "Verde viento. Verdes ramas."],
+                 "**A)** uno\n**¿B?** dos": ["A) uno", "¿B? dos"],
+                 "uno  \ndos\\\ntres": ["uno", "dos", "tres"],
+                 "> cita\n> sigue": ["cita", "sigue"]}
+        for md, lineas in casos.items():
+            v = self._texto(md)
+            self.assertEqual(v.toPlainText().split("\n"), lineas, md)
+            self.assertEqual(v.document().blockCount(), 1, "es un solo párrafo, sin aire entre líneas")
+            self.assertEqual(v.plain(), md, "al copiar la respuesta sale el Markdown tal cual")
+
+    def test_un_salto_no_crea_otro_punto_de_la_lista(self):
+        v = self._texto("1. **Pan**\n   con harina\n2. Leche  \n   entera\n- a\n- b")
+        b, puntos = v.document().begin(), []
+        while b.isValid():
+            puntos.append(b.text().replace("\u2028", "/"))
+            b = b.next()
+        self.assertEqual(puntos, ["Pan/con harina", "Leche/entera", "a", "b"])
+
+    def test_no_toca_titulos_tablas_ni_texto_cortado_a_lo_ancho(self):
+        self.assertEqual(self._texto("# Título\ntexto").document().blockCount(), 2)
+        t = self._texto("Mira:\n| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |")
+        from PySide6.QtGui import QTextCursor
+        c = QTextCursor(t.document())
+        c.movePosition(QTextCursor.End)
+        c.movePosition(QTextCursor.PreviousBlock)
+        self.assertEqual((c.currentTable().rows(), c.currentTable().columns()), (3, 2))
+        larga = "Esta frase la cortó el modelo a lo ancho, a los ochenta caracteres más o menos, y\nsigue aquí."
+        self.assertNotIn("\n", self._texto(larga).toPlainText())
+
+    def test_las_citas_se_distinguen(self):
+        from PySide6.QtGui import QColor, QImage
+        v = self._texto("normal\n\n> una cita\n\nnormal")
+        self.assertEqual(len(v._quotes), 1)
+        b = v.document().findBlockByNumber(v._quotes[0][0])
+        self.assertEqual(b.begin().fragment().charFormat().foreground().color().name(), QColor(theme.C["mut"]).name())
+        v.resize(300, v.height())
+        im = QImage(300, v.height(), QImage.Format_ARGB32)
+        im.fill(QColor(theme.C["bg"]))
+        v.viewport().render(im)
+        r = v.document().documentLayout().blockBoundingRect(b)
+        self.assertEqual(im.pixelColor(1, int(r.center().y())).name(), QColor(theme.C["acc"]).name())
+
+    def test_una_ruta_de_red_no_para_la_ventana(self):
+        import threading
+        from jayth import rutas
+        sigue, existe = threading.Event(), os.path.exists
+
+        def lento(p):
+            if str(p).startswith("\\\\"):
+                sigue.wait(10)
+                return True
+            return existe(p)
+        with mock.patch.object(os.path, "exists", lento), mock.patch.object(os.path, "isdir", lambda p: False if str(p).startswith("\\\\") else existe(p)):
+            t = time.time()
+            v = self._texto("Está en `\\\\servidor\\facturas\\enero.pdf` y nada más.")
+            self.assertLess(time.time() - t, 2)
+            sigue.set()
+            vueltas(hasta=lambda: "\ufffc\u2009" in v.toPlainText().split("nada")[0].split("servidor")[0])
+        self.assertIn("\ufffc", v.toPlainText().split("servidor")[0], "al saber que existe, sale con su icono")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
