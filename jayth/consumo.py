@@ -15,15 +15,17 @@ from . import paths, APP_NAME
 FILE = os.path.join(paths.DATA, "consumo.jsonl")
 _LOCK = threading.Lock()
 LIMITS = {}                # dirección del servicio → {"t", "requests": (quedan, tope, cuándo se repone), "tokens": (…)}
-PRICES_DATE = "2026-11-03"     # fecha de los precios de lista de abajo (US$ por millón de tokens: entrada, salida)
+PRICES_DATE = "2026-12-23"     # fecha de los precios de lista de abajo (US$ por millón de tokens: entrada, salida)
 LIST_PRICES = (("anthropic.com", r"claude-fable-5-2|claude-mythos-5-2", 8.0, 40.0),
                ("anthropic.com", r"claude-(fable|mythos)-5", 10.0, 50.0),
-               ("anthropic.com", r"claude-opus-5-5", 4.0, 20.0),
+               ("anthropic.com", r"claude-opus-5-[56]", 4.0, 20.0),
                ("anthropic.com", r"claude-opus-(5|4-[678])", 5.0, 25.0),
                ("anthropic.com", r"claude-sonnet-5", 2.0, 10.0),
                ("anthropic.com", r"claude-sonnet-4-6", 3.0, 15.0),
                ("anthropic.com", r"claude-haiku-5-5", 0.10, 0.50),
                ("anthropic.com", r"claude-haiku-4-5", 1.0, 5.0))
+# lo que cuesta leer de la caché, en proporción al precio de entrada (lo demás, 0,1)
+_CACHE_READ = ((r"claude-(fable|mythos)-5-[12]", 0.025), (r"claude-(opus|sonnet)-5-[56]", 0.05))
 USAGE_PAGES = (("openrouter.ai", "https://openrouter.ai/activity"), ("anthropic.com", "https://console.anthropic.com/settings/usage"),
                ("openai.com", "https://platform.openai.com/usage"), ("deepseek.com", "https://platform.deepseek.com/usage"),
                ("mistral.ai", "https://console.mistral.ai/usage"), ("groq.com", "https://console.groq.com/"),
@@ -108,8 +110,14 @@ def record(base, model, usage, headers=None, sid=""):
             usd, src = float(usage["cost"]), "servicio"            # el servicio dice lo que costó (OpenRouter)
         else:
             pr = price(base, model)
-            if pr:                                                 # lo leído de caché se cobra a una fracción: se estima al 10 %
-                usd, src = ((pin - cached) * pr[0] + cached * pr[0] * 0.1 + pout * pr[1]) / 1e6, pr[2]
+            if pr:                                                 # lo leído de caché se cobra a una fracción
+                # …y guardar en la caché de Claude, un 25 % más que leer sin ella
+                wrote = int(usage.get("cache_creation_input_tokens") or 0)
+                low = (model or "").lower()
+                read = next((x for rx, x in _CACHE_READ if re.search(rx, low)), 0.1)
+                usd, src = ((pin - cached) * pr[0] + cached * pr[0] * read + wrote * pr[0] * 0.25 + pout * pr[1]) / 1e6, pr[2]
+                if "claude-haiku-5-5" in low and pin > 100000 and src == "lista":      # a partir de 100 000 tokens, cinco veces más
+                    usd *= 5
         row = {"t": int(time.time()), "u": base, "m": model or "", "i": pin, "o": pout}
         if cached:
             row["c"] = cached
@@ -126,22 +134,45 @@ def record(base, model, usage, headers=None, sid=""):
         return None
 
 
+_READ = {"pos": 0, "rows": [], "file": ""}        # lo ya leído del archivo: solo se lee lo que se añadió después
+
+
+def _all():
+    """Todas las filas. El archivo solo crece por el final, así que se lee una vez y luego solo lo nuevo: con un aviso de
+    gasto puesto se consulta en cada paso del agente, y releer un año de consumo tardaba más que el propio paso."""
+    with _LOCK:
+        try:
+            size = os.path.getsize(FILE)
+        except OSError:
+            _READ.update(pos=0, rows=[], file=FILE)
+            return []
+        if _READ["file"] != FILE or size < _READ["pos"]:                       # otro archivo, o se recortó (prune)
+            _READ.update(pos=0, rows=[], file=FILE)
+        if size > _READ["pos"]:
+            try:
+                with open(FILE, "rb") as f:
+                    f.seek(_READ["pos"])
+                    data = f.read()
+            except OSError:
+                return list(_READ["rows"])
+            end = data.rfind(b"\n") + 1                                        # (sin una última línea a medio escribir)
+            new = []
+            for line in data[:end].splitlines():
+                try:
+                    r = json.loads(line)
+                    if isinstance(r, dict):
+                        new.append(r)
+                except ValueError:
+                    continue
+            _READ["rows"] = _READ["rows"] + new
+            _READ["pos"] += end
+        return list(_READ["rows"])
+
+
 def rows(base=None, since=0):
     """Las peticiones anotadas (de un servicio, desde una fecha), de la más antigua a la más nueva."""
     base = _norm(base) if base else None
-    out = []
-    try:
-        with open(FILE, "r", encoding="utf-8") as f:
-            for line in f:
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    continue
-                if (base is None or r.get("u") == base) and r.get("t", 0) >= since:
-                    out.append(r)
-    except OSError:
-        pass
-    return out
+    return [r for r in _all() if (base is None or r.get("u") == base) and r.get("t", 0) >= since]
 
 
 def total(rs):
@@ -222,8 +253,8 @@ def prune(keep_days=400):
     """Quita lo anotado hace más de un año largo (se llama de vez en cuando)."""
     try:
         cut = time.time() - keep_days * 86400
+        rs = rows()
         with _LOCK:
-            rs = rows()
             if rs and rs[0].get("t", cut) < cut:
                 tmp = FILE + ".tmp"
                 with open(tmp, "w", encoding="utf-8") as f:
@@ -231,5 +262,6 @@ def prune(keep_days=400):
                         if r.get("t", 0) >= cut:
                             f.write(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n")
                 os.replace(tmp, FILE)
+                _READ.update(pos=0, rows=[])
     except Exception:
         pass
