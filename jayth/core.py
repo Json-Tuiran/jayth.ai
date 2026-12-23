@@ -2860,7 +2860,7 @@ def attachments_text(files, limit=TEXT_LIMIT):
             else:
                 with open(p, "rb") as f:
                     raw = f.read(limit * 4 + 4)
-                txt = A.T.decode_file(raw)
+                txt = A.T.decode_file(raw, cut=len(raw) > limit * 4)
                 if txt is None:
                     txt = "(archivo binario: no se puede leer como texto; ruta %s)" % p
                 else:

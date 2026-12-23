@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Herramientas que el agente puede usar. Biblioteca estandar de Python; el control del PC usa la API de Windows
 directamente y, en macOS y Linux, mss + pynput (ver control_posix)."""
-import os, re, sys, json, time, html, struct, zlib, ctypes, hashlib, shutil, tempfile, subprocess, threading, base64
+import codecs, os, re, sys, json, time, html, struct, zlib, ctypes, hashlib, shutil, tempfile, subprocess, threading, base64
 import urllib.request, urllib.parse, urllib.error
 from collections import Counter, OrderedDict, deque
 from . import osys
@@ -531,17 +531,16 @@ def _printable(s):
     return s.encode("utf-8", "surrogatepass").decode("utf-8", "replace") if any("\ud800" <= c <= "\udfff" for c in s) else s
 
 
-def decode_file(raw):
-    """El principio de un archivo de texto (sus primeros bytes), con sus tildes, también si es ANSI o UTF-16. None si es binario."""
-    for cut in range(4):                                 # (la última letra pudo quedar partida)
-        got = _decode_keep(raw[:len(raw) - cut])
-        if got and got[1] == "utf-8" and got[3] == "strict":
-            break
-    else:
-        got = _decode_keep(raw) or _decode_keep(raw[:len(raw) // 2 * 2])
-    if got is None:
-        return None
-    return re.sub("[\ud800-\udfff]", "\ufffd", got[0]).replace("\r\n", "\n")
+def decode_file(raw, cut=False):
+    """Los bytes de un archivo de texto, con sus tildes, también si es ANSI o UTF-16. `cut`: es solo el principio, y la última
+    letra puede haber quedado partida. None si es binario."""
+    if cut:
+        try:
+            return codecs.getincrementaldecoder("utf-8-sig")().decode(raw).replace("\r\n", "\n") if b"\0" not in raw[:8192] else decode_file(raw[:len(raw) // 2 * 2])
+        except UnicodeDecodeError:
+            pass                                         # no es UTF-8: ANSI, donde cada letra es un byte
+    got = _decode_keep(raw)
+    return re.sub("[\ud800-\udfff]", "\ufffd", got[0]).replace("\r\n", "\n") if got else None
 
 
 def read_text_keep(path):
