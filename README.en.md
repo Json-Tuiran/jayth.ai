@@ -207,16 +207,16 @@ mouse control instantly, move the pointer to the top-left corner of the screen.
 Files (read, write, edit, move, trash, search) · system terminal (PowerShell on Windows, zsh/bash on macOS and Linux)
 and background processes · open programs/files/URLs · documents and images · web (search, read pages, download) and the
 built-in browser · computer control (screenshots of the screen or a window, reading any program's buttons and fields
-through accessibility, click, drag, keyboard, windows, clipboard) · creating and editing images on the computer itself · voice, music and video ·
-transcribing audio · scheduled tasks · helpers for subtasks · MCP connectors.
+through accessibility, click, drag, keyboard, windows, clipboard) · creating and editing images on the computer itself ·
+voice, music and video · transcribing audio · scheduled tasks · helpers for subtasks · MCP connectors.
 
-Web search uses DuckDuckGo. If it asks for a captcha, the app does not bypass it and falls back to Wikipedia. For full
-web search, add a Brave Search key or your own SearXNG instance in Settings.
+Web search works with nothing to set up: it uses DuckDuckGo and, if that asks for a captcha (the app does not bypass it),
+Bing. If you prefer, add a Brave Search key or your own SearXNG instance in Settings.
 
 **Computer control outside Windows:**
 - **macOS:** give Jayth *Screen Recording* and *Accessibility* in *System Settings → Privacy & Security*.
-- **Linux:** works in X11 sessions. On Wayland, global mouse and keyboard control is limited by design (choose «Ubuntu on
-  Xorg» at login). To list and focus windows install `wmctrl` (`sudo apt install wmctrl`).
+- **Linux:** on X11 you only need `wmctrl` or `xdotool` to list and focus windows. On Wayland, the mouse and keyboard need
+  `dotool` or `ydotool`; on GNOME, windows can't be managed (choose “Ubuntu on Xorg” at login).
 
 ## Where everything is stored
 
@@ -267,7 +267,7 @@ and with whatever reasoning effort it supports).
 
 What always asks for permission (even in Automatic mode), how hidden instructions in web pages are handled, where keys are
 stored and how to report a problem: **[SECURITY.md](SECURITY.md)**. Those protections have automated tests
-([`tests/test_seguridad.py`](tests/test_seguridad.py)) that run on every build.
+([`tests/`](tests)) that run on every change and every build.
 
 What leaves your computer and when (nothing you didn't ask for; no accounts or usage analytics): **[PRIVACY.md](PRIVACY.md)**.
 

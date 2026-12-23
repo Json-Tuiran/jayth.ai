@@ -86,7 +86,8 @@ Cada enlace baja directamente la última versión para ese sistema. Todas las ve
   bucles, resumen del contexto al llenarse y reparación de llamadas mal formadas. Los límites se deducen de cada modelo.
 - **Proyectos:** lee `AGENTS.md`, `JAYTH.md` y `CLAUDE.md`, y recuerda tus preferencias. Añade habilidades `SKILL.md` y
   conectores MCP.
-- **Siempre al día:** Jayth, sus motores y sus modelos se actualizan en segundo plano, con vuelta atrás si algo falla.
+- **Siempre al día:** Jayth se actualiza en segundo plano; sus motores y modelos, solos o cuando tú digas, con vuelta atrás si algo
+  falla.
 
 </details>
 
@@ -208,13 +209,13 @@ campos de cualquier programa por accesibilidad, clic, arrastrar, teclado, ventan
 imágenes en el propio equipo · voz, música y vídeo · transcribir audio · tareas programadas · ayudantes para subtareas ·
 conectores MCP.
 
-La búsqueda web usa DuckDuckGo. Si este pide un captcha, la app no lo salta y cae a Wikipedia. Para una búsqueda web
-completa añade una clave de Brave Search o tu propio SearXNG en Ajustes.
+La búsqueda web funciona sin configurar nada: usa DuckDuckGo y, si este pide un captcha (la app no se lo salta), Bing. Si lo
+prefieres, añade una clave de Brave Search o tu propio SearXNG en Ajustes.
 
 **Control del PC fuera de Windows:**
 - **macOS:** concede a Jayth *Grabación de pantalla* y *Accesibilidad* en *Ajustes del Sistema → Privacidad y seguridad*.
-- **Linux:** funciona en sesiones X11. En Wayland el control global del ratón y el teclado está limitado por diseño
-  (elige «Ubuntu on Xorg» al iniciar sesión). Para listar y enfocar ventanas instala `wmctrl` (`sudo apt install wmctrl`).
+- **Linux:** en sesiones X11 solo hace falta `wmctrl` o `xdotool` para listar y enfocar ventanas. En Wayland, el ratón y el
+  teclado necesitan `dotool` o `ydotool`; en GNOME no se pueden manejar las ventanas (elige «Ubuntu on Xorg» al iniciar sesión).
 
 ## Dónde se guarda todo
 
@@ -287,7 +288,7 @@ Cada script comprueba el paquete antes de terminar (`Jayth --selftest`).
 
 Lo que siempre pide permiso (también en modo Automático), cómo se tratan las instrucciones escondidas en páginas web, dónde
 se guardan las claves y cómo informar de un fallo: **[SECURITY.md](SECURITY.md)**. Esas protecciones tienen pruebas
-automáticas ([`tests/test_seguridad.py`](tests/test_seguridad.py)) que se ejecutan en cada compilación.
+automáticas ([`tests/`](tests)) que se ejecutan con cada cambio y en cada compilación.
 
 Qué sale de tu ordenador y cuándo (nada sin que lo pidas; sin cuentas ni estadísticas de uso): **[PRIVACY.md](PRIVACY.md)**.
 
@@ -328,23 +329,32 @@ compile GitHub Actions y cada versión la aprobará a mano el autor. Detalles, e
 ```
 app.py                  entrada de la app de escritorio
 jayth/
-  desktop.py            ventana principal
+  desktop.py            ventana principal (piezas.py: mensajes, tarjetas y caja de escribir)
   chatview.py           cómo se ve el trabajo del agente (actividad, código, comandos y rutas)
+  codeview.py           editor y terminal de Jayth Code (explorer.py: explorador; docview.py: vistas previas; cambios.py: Git)
+  canvas.py             lienzo · browser.py: navegador integrado que usa el agente
   overlay.py            brillo y puntero del agente mientras controla el equipo
-  browser.py            navegador integrado que usa el agente
-  codeview.py           editor y terminal de Jayth Code (explorer.py: explorador; docview.py: vistas previas)
-  wizard.py             asistente y gestor de modelos
-  settings_ui.py        ajustes
-  agent.py              bucle del agente (API compatible con OpenAI)
+  settings_ui.py        ajustes · wizard.py: asistente y gestor de modelos
+  agent.py              bucle del agente (API compatible con OpenAI; claude.py: API nativa de Claude)
+  capacidad.py          límites de cada modelo: pasos, salida, imágenes, lecturas en paralelo y ayudantes
+  permisos.py           qué acciones piden permiso y por qué
   harness.py            arnés: contexto, memoria, deshacer, procesos, MCP
   tools.py              herramientas (control_posix.py: control del PC en macOS/Linux)
+  lectura.py            lectura de documentos, también escaneados · office.py: Word, Excel, PowerPoint y PDF
+  conocimiento.py       búsqueda por significado en tus carpetas
+  voice.py / habla.py   dictado, transcripción y voces (voces.py) · qué se lee en voz alta y cómo
+  imagegen.py           imágenes · musica.py: música · video.py: montaje de vídeos
+  schedule.py           tareas programadas
   core.py               ajustes, conversaciones y proceso del motor
   provision.py          descargas (llama.cpp y Hugging Face)
+  componentes.py        versiones de motores, modelos y entornos, con vuelta atrás
   hardware.py           detección de hardware y recomendaciones
   osys.py               todo lo que cambia entre Windows, macOS y Linux
   updater.py            actualizaciones de Jayth y novedades de modelos
-  paths.py / theme.py   rutas y tema
-assets/                 logo, iconos de la app (.ico, .icns, .png) e iconos de la interfaz
+  i18n.py / theme.py    idiomas y tema
+assets/                 logo, iconos, traducciones (i18n/) y la guía que consulta el agente (guia/)
+catalogo/               lista de modelos y versiones que Jayth consulta para ofrecer novedades
+tests/                  pruebas automáticas (python -m unittest discover -s tests)
 packaging/              PyInstaller (jayth.spec), instalador de Windows, .dmg de macOS y AppImage de Linux
 install.ps1 / .bat      instalador desde el código (Windows) · uninstall.ps1
 ```
