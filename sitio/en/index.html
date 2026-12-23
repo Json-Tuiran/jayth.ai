@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Jayth · Your free AI agent, on your computer</title>
-<meta name="description" content="Jayth is a free AI agent that does the work on your computer: it codes, creates documents, and uses your apps and the web. With a free cloud AI that is fast on any computer, or a model on your computer that works offline. You approve every action. Open source. Windows, macOS and Linux.">
+<meta name="description" content="Jayth is a free AI agent that does the work on your computer: it codes, creates documents, videos and music, and uses your apps and the web. With a free cloud AI that is fast on any computer, or a model on your computer that works offline. You approve every action. Open source. Windows, macOS and Linux.">
 <link rel="canonical" href="https://json-tuiran.github.io/jayth.ai/en/">
 <link rel="alternate" hreflang="es" href="https://json-tuiran.github.io/jayth.ai/">
 <link rel="alternate" hreflang="en" href="https://json-tuiran.github.io/jayth.ai/en/">
@@ -55,9 +55,9 @@
     <div class="wrap">
       <span class="eyebrow"><span class="dot" aria-hidden="true"></span>Free · Open source · On any computer</span>
       <h1>Your AI agent,<br><span class="grad">on your computer</span></h1>
-      <p class="rotor" aria-live="off">Ask it to <span class="typed" data-rotate='["build an app and check that it works","write a sales report in Word","make a website for your business","tidy up your Downloads folder","search the web and sum it up","fill in that form for you"]'>build an app and check that it works</span></p>
+      <p class="rotor" aria-live="off">Ask it to <span class="typed" data-rotate='["analyze your sales and write the report","make a video ad with your voice","build an app and check that it works","make a website for your business","transcribe the meeting and list the tasks","compare suppliers on the web"]'>analyze your sales and write the report</span></p>
       <p class="lead">Jayth turns AI into an agent that <strong>does the work on your computer</strong>: it codes, creates
-        documents, and uses your apps and the web. No subscription, and <strong>you approve every action</strong>; with a model on
+        documents, videos and music, and uses your apps and the web. No subscription, and <strong>it asks before anything that matters</strong>; with a model on
         your computer, it even works offline.</p>
       <div class="cta" data-download data-github="View the code on GitHub">
         <a class="btn btn-main" href="#download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14"/></svg><span>Download Jayth<small>Windows · macOS · Linux</small></span></a>
@@ -147,14 +147,14 @@
           <p>It creates Word, Excel, PowerPoint and PDF files. On the canvas you see web pages, documents, audio and video; edit them or ask for changes, and export them.</p>
         </article>
         <article class="card reveal" style="--d:.08s">
-          <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></div>
-          <h3>On any computer</h3>
-          <p>On a modest computer, use a free cloud AI and it's fast. On a powerful one, a model on your computer that works offline and uses NVIDIA, AMD, Intel Arc or Apple Silicon.</p>
+          <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></svg></div>
+          <h3>Voice, music and video</h3>
+          <p>It records voice-overs with natural voices or your own, composes music and puts it all together in a video with subtitles. It transcribes meetings too. All on your computer.</p>
         </article>
         <article class="card reveal" style="--d:.16s">
           <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0zM12 16v5"/></svg></div>
           <h3>Any model you like</h3>
-          <p>Download GGUF models from the app (it marks the ones that fit), use your own, Ollama or LM Studio, or an API model such as Claude or Gemini.</p>
+          <p>On your computer, offline, using NVIDIA, AMD, Intel Arc or Apple Silicon: the app marks the ones that fit. In the cloud, free with Gemini or Groq, or with your key. Or your own from Ollama or LM Studio.</p>
         </article>
         <article class="card reveal">
           <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg></div>
@@ -169,7 +169,7 @@
         <article class="card reveal" style="--d:.16s">
           <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h9M8.5 3v2c0 4-2 7-5 8M6 9c1.5 2.5 3.5 4 6 4.5M13 21l4-10 4 10M14.5 17.5h5"/></svg></div>
           <h3>In your language</h3>
-          <p>English, Spanish, Portuguese, French, German, Italian, Japanese and Chinese. It answers in the language you write in and reads its answers aloud with natural voices, offline.</p>
+          <p>English, Spanish, Portuguese, French, German, Italian, Japanese and Chinese. It answers in the language you write in and reads its answers aloud with natural voices, offline. You can dictate to it too.</p>
         </article>
       </div>
     </div>
@@ -193,16 +193,16 @@
       </div>
       <div role="tabpanel" id="p-ofi" aria-labelledby="t-ofi" hidden>
         <div class="chat">
-          <div class="bubble user">Summarize this quarter's sales from this Excel file in a Word report with a table.</div>
+          <div class="bubble user">From these twelve sales spreadsheets, tell me which products make the most margin and write a Word report with charts.</div>
           <div class="bubble agent"><span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>
-            <ol><li>I read the spreadsheet.</li><li>I work out the monthly totals.</li><li>I create the Word report with the table and the conclusions.</li><li>I open it on the canvas so you can review and download it.</li></ol></div>
+            <ol><li>I read all twelve files and combine the data.</li><li>I work out the margin per product and month, and check that the totals add up.</li><li>I create the Word report with charts and conclusions.</li><li>I open it on the canvas so you can review and download it.</li></ol></div>
         </div>
       </div>
       <div role="tabpanel" id="p-neg" aria-labelledby="t-neg" hidden>
         <div class="chat">
-          <div class="bubble user">Make a website for my café with the menu and opening hours, and show it to me on a phone.</div>
+          <div class="bubble user">Make a 30-second vertical ad for my café, with my voice, music and subtitles.</div>
           <div class="bubble agent"><span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>
-            <ol><li>I write the page and its design.</li><li>I show it on the canvas.</li><li>I switch to the phone view and check the console.</li><li>I export it or save it to your project.</li></ol></div>
+            <ol><li>I write the script and show it to you.</li><li>I create the images and record the voice-over with your voice.</li><li>I compose the music and set its volume under the voice.</li><li>I put the video together with subtitles and open it for you to review.</li></ol></div>
         </div>
       </div>
       <div role="tabpanel" id="p-apr" aria-labelledby="t-apr" hidden>
@@ -410,7 +410,7 @@
         <div>
           <h2>Built in the open, by one person</h2>
           <p>Jayth is built and maintained by Ing. Jeison Tuiran. No company or investors behind it: the code is public, every
-            release can be verified, and what you ask stays on your computer. Your ideas and the bugs you find go straight to the
+            release can be verified and, with a local model, what you ask stays on your computer. Your ideas and the bugs you find go straight to the
             person who writes it.</p>
         </div>
       </div>
@@ -457,7 +457,7 @@
           <tbody>
             <tr><td>Windows 10/11 (64-bit)</td><td><a href="https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-Setup-x64.exe">Installer (.exe)</a></td><td>Open it and follow the steps. It installs for your user, no admin rights needed.</td></tr>
             <tr><td>Windows, no install</td><td><a href="https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-windows-x64-portable.zip">Portable version (.zip)</a></td><td>Unzip and open <code>Jayth.exe</code>. Great for a USB stick.</td></tr>
-            <tr><td>Mac with Apple chip (M1–M4)</td><td><a href="https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-macos-arm64.dmg">Jayth for Apple Silicon (.dmg)</a></td><td>Open the .dmg and drag Jayth to Applications.</td></tr>
+            <tr><td>Mac with Apple chip (M1 or later)</td><td><a href="https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-macos-arm64.dmg">Jayth for Apple Silicon (.dmg)</a></td><td>Open the .dmg and drag Jayth to Applications.</td></tr>
             <tr><td>Mac with Intel</td><td><a href="https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-macos-x64.dmg">Jayth for Intel (.dmg)</a></td><td>Same as above.</td></tr>
             <tr><td>Linux x86_64</td><td><a href="https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-linux-x86_64.AppImage">AppImage</a> · <a href="https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-linux-x86_64.tar.gz">.tar.gz</a></td><td><code>chmod +x Jayth-*.AppImage</code> and open it.</td></tr>
           </tbody>
@@ -472,7 +472,7 @@
       <div class="head reveal"><h2>Frequently asked questions</h2></div>
       <details>
         <summary>Is it free?</summary>
-        <p>Yes. Jayth is free and open source (GPL-3.0 license), with no ads and no accounts, for companies too. Local models are free as well. If you choose an API model such as Claude or Gemini, that service charges you for what you use.</p>
+        <p>Yes. Jayth is free and open source (GPL-3.0 license), with no ads and no accounts, for companies too. Local models are free as well. In the cloud, Gemini and Groq have a free plan with daily limits; other services, such as Claude, charge for what you use.</p>
       </details>
       <details>
         <summary>Why is it slow on my computer?</summary>
@@ -488,7 +488,7 @@
       </details>
       <details>
         <summary>How is it different from Ollama or LM Studio?</summary>
-        <p>Ollama and LM Studio let you chat with local models. Jayth also takes action: it creates and edits files, runs commands, and uses apps and the web, always with your approval. If you already use Ollama or LM Studio, Jayth can use them as its engine.</p>
+        <p>Ollama runs models, and LM Studio is mainly for trying them out and chatting, although it has an agent too. Jayth is an agent from start to finish: it uses your apps and the web, creates documents, images, voice, music and video on your computer, and undoes whatever you don't like. If you already use Ollama or LM Studio, Jayth can use them as its engine.</p>
       </details>
       <details>
         <summary>Can it break something on my computer?</summary>

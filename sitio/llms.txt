@@ -1,12 +1,13 @@
 # Jayth
 
-> Jayth is a free, open-source (GPL-3.0) desktop app for Windows, macOS and Linux that turns a local AI model (GGUF, run with llama.cpp) into an agent that codes, creates documents (Word, Excel, PowerPoint, PDF), runs commands, uses other apps and the web, and controls the computer. It works offline once the model is downloaded, runs on laptops without a graphics card, and the user approves its actions. Created by Ing. Jeison Tuiran.
+> Jayth is a free, open-source (GPL-3.0) desktop app for Windows, macOS and Linux that turns a local or cloud AI model into an agent that codes, creates documents (Word, Excel, PowerPoint, PDF), images, voice-overs, music and MP4 videos, transcribes audio, runs commands, uses other apps and the web, and controls the computer. With a local model (GGUF, run with llama.cpp) it works offline once downloaded, even on laptops without a graphics card. The user chooses how much it can do without asking; sensitive actions always ask. Created by Ing. Jeison Tuiran.
 
 - Interface in Spanish, English, Portuguese, French, German, Italian, Japanese and Simplified Chinese.
 - Models: downloads GGUF models from Hugging Face inside the app, uses local .gguf files, Ollama or LM Studio, self-hosted OpenAI-compatible servers (llama.cpp, vLLM, SGLang) on the local network or over Tailscale, or API models (Claude, Gemini, Kimi, OpenRouter and other OpenAI-compatible services).
 - Two modes: Chat for any task, and Jayth Code for projects (file explorer, editor, terminal and agent).
 - Canvas and file viewer: preview web pages, documents and code the agent creates, and play audio and video; the user can edit, ask for changes and export to PDF, Word, HTML or PNG.
-- Voice: dictation (Whisper, local) and reading answers aloud with natural offline voices (Kokoro: female and male, English and Spanish), Microsoft Azure voices with the user's key, or the system voices.
+- Voice, all local: dictation and audio transcription (Whisper), reading answers aloud and creating voice-overs in 8 languages, including the user's own cloned voice (ZONOS3, VoxCPM2, Kokoro); Microsoft Azure voices with the user's key are optional.
+- Media, all local: images (stable-diffusion.cpp), songs and instrumental music (YuE2, MiniMax Music 3) and MP4 videos that combine images, voice, music and subtitles.
 - Safety: permission modes (read-only to automatic); sensitive actions (deleting, installing software, acting on connected accounts) ask even in automatic mode until the user answers "always in this conversation" or "always allow"; serious ones (formatting, sudo, system changes, Jayth's private data, card numbers) ask every time; an unanswered request is denied after a configurable time (10 minutes by default) and the agent carries on. Content from websites is treated as data, and suspected prompt injection triggers a warning and approvals.
 - Privacy: no accounts, no usage statistics; API keys are kept in an encrypted vault on Windows.
 - Measured speed on an Intel Core i5-8250U laptop with 20 GB RAM and no GPU: Gemma 4 E4B reads 22 tokens/s and writes 4.9 tokens/s.

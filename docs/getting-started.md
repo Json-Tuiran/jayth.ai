@@ -6,13 +6,14 @@ A short guide for non-technical people. *Español: [primeros-pasos.md](primeros-
 
 Jayth is an AI assistant that **works on your computer**: it doesn't just answer, it does things. For example:
 
-- "Sort the photos in my Downloads folder by date."
-- "Make a Word report from the sales in this Excel file."
-- "Find the best price for this laptop online."
+- "From these sales spreadsheets, write a Word report with charts and tell me which product makes the most margin."
+- "Transcribe this meeting and list the tasks and who does each one."
+- "Make a short video ad for my business, with my voice and music."
 - "Build a web page for my business and show it to me."
 
-It can use a **local** AI (on your computer, free and offline) or an **online** AI (Claude, Gemini, ChatGPT…), faster and
-smarter but paid, and the conversation is sent to that service.
+It can use a **local** AI (on your computer, free and offline) or an **online** AI, faster on modest
+computers. Gemini and Groq have a free plan with daily limits; Claude, ChatGPT and others are paid. With an online AI, the
+conversation is sent to that service.
 
 ## 2. Install
 
@@ -30,7 +31,7 @@ card it works, but more slowly and with small models; with a graphics card or an
 faster. At minimum: a 4-core processor (2018 or newer), 8 GB of memory and about 10 GB of free disk space.
 
 - **Little memory (8 GB) or no graphics card:** use a small model (the wizard picks it). It will answer slowly — that's
-  normal. For speed, add an online AI in **Your profile → API models…** (you need a paid key from that service).
+  normal. For speed, add an online AI in **Your profile → API models…** (Gemini and Groq give you a free key in a minute).
 - **16 GB or more, or a graphics card:** you can use bigger, smarter models (**Your profile → Models**).
 
 You can switch AI any time with the **model chip** next to the message box.
@@ -52,7 +53,7 @@ Tips:
 Next to the message box is the **permissions chip**:
 
 - **Ask** (recommended at first): Jayth asks before changing anything. You click **Allow** or **Deny**.
-- **Automatic:** works without asking, except for sensitive things (deleting, installing software, touching the
+- **Automatic** (the default): works without asking, except for sensitive things (deleting, installing software, touching the
   system…), which ask until you answer **Always in this conversation** or **Always allow**; serious ones (formatting,
   `sudo`, system changes) ask every time. If nobody answers within 10 minutes, that action is skipped and Jayth carries on.
 

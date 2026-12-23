@@ -9,14 +9,14 @@
   var es = (doc.lang || "es").slice(0, 2) === "es";
   var T = es ? {
     win: "Descargar para Windows", winS: "Instalador .exe · Windows 10/11",
-    macA: "Descargar para Mac con chip Apple", macAS: ".dmg · M1 a M4",
+    macA: "Descargar para Mac con chip Apple", macAS: ".dmg · M1 o posterior",
     macI: "Mac con Intel", macIS: ".dmg",
     lin: "Descargar para Linux", linS: "AppImage · x86_64",
     mobile: "Jayth es una app de ordenador (Windows, macOS y Linux). Abre esta página en tu ordenador para descargarla.",
     ver: "Última versión: ", flo: "Descargar"
   } : {
     win: "Download for Windows", winS: ".exe installer · Windows 10/11",
-    macA: "Download for Mac with Apple chip", macAS: ".dmg · M1 to M4",
+    macA: "Download for Mac with Apple chip", macAS: ".dmg · M1 or later",
     macI: "Mac with Intel", macIS: ".dmg",
     lin: "Download for Linux", linS: "AppImage · x86_64",
     mobile: "Jayth is a desktop app (Windows, macOS and Linux). Open this page on your computer to download it.",

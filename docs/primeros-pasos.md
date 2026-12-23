@@ -6,13 +6,14 @@ Una guía corta para empezar, sin conocimientos técnicos. *English: [getting-st
 
 Jayth es un asistente de IA que **trabaja en tu ordenador**: no solo responde, también hace cosas. Por ejemplo:
 
-- «Ordena las fotos de mi carpeta Descargas por fecha.»
-- «Hazme un Word con el informe de ventas de este Excel.»
-- «Busca en internet el mejor precio de este portátil.»
+- «Con estos Excel de ventas, hazme un informe en Word con gráficos y dime qué producto deja más margen.»
+- «Transcribe esta reunión y saca una lista de tareas con sus responsables.»
+- «Prepara un vídeo corto para anunciar mi negocio, con mi voz y música.»
 - «Crea una página web para mi negocio y enséñamela.»
 
-Puede usar una IA **local** (en tu ordenador, gratis y sin internet) o una IA **por internet** (Claude, Gemini, ChatGPT…),
-más rápida y lista, pero de pago y enviando la conversación a ese servicio.
+Puede usar una IA **local** (en tu ordenador, gratis y sin internet) o una IA **por internet**, más rápida en equipos
+modestos. Gemini y Groq tienen un plan gratis con límites diarios; Claude, ChatGPT y otros son de pago. Con una IA por
+internet, la conversación se envía a ese servicio.
 
 ## 2. Instalar
 
@@ -31,7 +32,7 @@ Como mínimo: un procesador de 4 núcleos (de 2018 o posterior), 8 GB de memoria
 
 - **Tu ordenador tiene poca memoria (8 GB) o no tiene tarjeta gráfica:** usa un modelo pequeño (el asistente lo elige
   solo). Responderá despacio: es normal. Si quieres rapidez, añade una IA por internet en **Tu perfil → Modelos por API…**
-  (necesitas una clave de pago de ese servicio).
+  (Gemini y Groq dan una clave gratis en un minuto).
 - **16 GB o más, o una tarjeta gráfica:** puedes usar modelos más grandes y listos (**Tu perfil → Modelos**).
 
 Puedes cambiar de IA cuando quieras con el **chip del modelo**, junto al cuadro donde escribes.
@@ -53,7 +54,7 @@ Consejos:
 Junto al cuadro de mensaje está el **chip de permisos**:
 
 - **Preguntar** (recomendado al principio): Jayth te pide permiso antes de cambiar nada. Pulsas **Permitir** o **Denegar**.
-- **Automático:** trabaja sin preguntar, salvo en lo delicado (borrar, instalar programas, tocar el sistema…), que te
+- **Automático** (así viene de fábrica): trabaja sin preguntar, salvo en lo delicado (borrar, instalar programas, tocar el sistema…), que te
   pregunta hasta que respondas **Siempre en esta conversación** o **Permitir siempre**; lo grave (formatear, `sudo`,
   cambios del sistema) pregunta cada vez. Si nadie responde en 10 minutos, esa acción no se hace y Jayth sigue.
 
