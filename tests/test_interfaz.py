@@ -1118,6 +1118,23 @@ class Apertura(unittest.TestCase):
             self.assertTrue(ensena.called)
 
 
+class Temporizadores(unittest.TestCase):
+    def test_un_plegable_borrado_no_se_recoloca(self):
+        """Al cerrar una conversación con mensajes largos quedaba una recolocación pendiente de algo ya borrado."""
+        import contextlib, io
+        from PySide6.QtWidgets import QLabel
+        from jayth import widgets as W
+        salida = io.StringIO()
+        with contextlib.redirect_stderr(salida):
+            p = W.Collapsible(QLabel("uno"))
+            p.child.setText("dos\n" * 40)
+            APP.sendEvent(p.child, QEvent(QEvent.Type.LayoutRequest))
+            import shiboken6
+            shiboken6.delete(p)
+            vueltas(10)
+        self.assertEqual(salida.getvalue(), "")
+
+
 class Paginas(unittest.TestCase):
     def test_una_pagina_corta_no_ensena_barra_por_culpa_de_las_largas(self):
         from PySide6.QtWidgets import QLabel, QStackedWidget
