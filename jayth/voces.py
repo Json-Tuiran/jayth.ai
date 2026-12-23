@@ -654,7 +654,7 @@ def _open(req, timeout, cut):
                 sel.register(self.sock, selectors.EVENT_READ)
                 while not sel.select(0.1):
                     if cut.off:
-                        raise ConnectionAbortedError(tr("Lectura detenida."))
+                        raise ConnectionAbortedError(tr("Cancelado."))
                     if time.time() > end:
                         raise TimeoutError(tr("El servidor de voz no respondió a tiempo."))
             return super().getresponse()
@@ -699,7 +699,7 @@ def tts_request(url, text, lang, out, voice="", ref="", speed=1.0, key="", model
         raise RuntimeError(tr("El servidor de voz respondió con un error (HTTP %d): %s") % (e.code, detail[:200]))
     except Exception as e:
         if cut is not None and cut.off:
-            raise RuntimeError(tr("Lectura detenida."))
+            raise RuntimeError(tr("Cancelado."))
         raise RuntimeError(tr("No se pudo conectar con el servidor de voz: %s") % e)
     if len(data) < 64:
         raise RuntimeError(tr("El servidor de voz no devolvió audio."))

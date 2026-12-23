@@ -1,10 +1,10 @@
 # Voz, música, vídeo, imágenes, componentes, conocimiento y tareas programadas: un fallo corregido, una prueba. Sin
 # pantalla, sonido, internet ni modelos: los motores son un servidor de mentira que se arranca con el propio Python.
-import os, re, sys, json, time, shutil, tempfile, threading, unittest
+import os, re, sys, json, time, wave, shutil, tempfile, threading, unittest, importlib.util
 HOME = os.environ.get("JAYTH_HOME") if "jayth" in sys.modules else tempfile.mkdtemp(prefix="jayth_medios_")
 os.environ.update(JAYTH_HOME=HOME, QT_QPA_PLATFORM="offscreen", JAYTH_LANG="es")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from jayth import core, osys, paths, componentes as CP, conocimiento as KN, imagegen, musica, provision as P, schedule as SC, voces, voice
+from jayth import core, hardware, osys, paths, componentes as CP, conocimiento as KN, imagegen, musica, provision as P, schedule as SC, tools, voces, voice
 
 TMP = tempfile.mkdtemp(prefix="jayth_medios_t_")
 
@@ -591,7 +591,7 @@ KOKORO_FALSO = {
                 "    def tobytes(s): return b'\\0\\0' * len(s)\nint16 = 0\ndef clip(a, *_): return A(a)\n",
     "onnxruntime.py": "class RunOptions:\n    terminate = False\n",
     "kokoro_onnx.py": """
-import time
+import re, time
 class S:
     def run(self, outs, feed, opts=None):
         for _ in range(feed * 20):
@@ -602,6 +602,7 @@ class T:
 class Kokoro:
     def __init__(self, *a): self.sess, self.tokenizer = S(), T()
     def create(self, text, **kw):
+        assert max(len(x) for x in re.split("[.,!?;]", text)) < 510, "se comia el final"
         self.sess.run(None, 6 if "larga" in text else 0)
         return [0] * 240, 24000
 """}
@@ -640,6 +641,7 @@ class PararLectura(Base):
         pid = k.proc.pid
         self.assertEqual(k.synth("Corta.", "ef_dora", "es", 1.0, out), out)      # y sirve la siguiente, sin reiniciarse
         self.assertEqual(k.proc.pid, pid)
+        k.synth("cuarenta y dos mil " * 40, "ef_dora", "es", 1.0, out)          # sin una coma: no se pierde el final
 
     def test_el_modelo_de_voz_suelta_el_trozo_a_medias(self):
         self.fake_server(tarda=5)
@@ -664,6 +666,233 @@ class PararLectura(Base):
         self.assertEqual(hecho, [1])
         with self.assertRaises(RuntimeError):                       # lo que llegue tarde con ese interruptor no empieza
             c.bind(lambda: None)
+
+
+# ---------------------------------------------------------------- dictado y transcripción
+# un reconocedor de mentira con el mismo protocolo: «cuda» falla si se le pide; el archivo dice lo que responde
+OIDO = r'''
+import sys, json, time
+device = sys.argv[2]
+print("JAYTH_READY", flush=True)
+for line in sys.stdin:
+    q = json.loads(line)
+    if device == "cuda":
+        print("JAYTH_ERR RuntimeError: Library cublas64_12.dll is not found or cannot be loaded", flush=True); continue
+    t = open(q["path"], encoding="utf-8").read() if q.get("path") else ""
+    if t == "mudo":
+        print("JAYTH_ERR ValueError: JAYTH_NO_AUDIO", flush=True); continue
+    for i, x in enumerate(t.split("|") if t else []):
+        if x.startswith("espera"): time.sleep(20)
+        print("JAYTH_SEG " + json.dumps({"start": i * 10.0, "end": i * 10.0 + 4, "text": x}), flush=True)
+        print("JAYTH_POS " + json.dumps({"pos": i * 10.0 + 4, "total": 40.0}), flush=True)
+    print("JAYTH_JSON " + json.dumps({"language": q.get("lang") or "es", "seconds": 40.0}), flush=True)
+'''
+
+
+class Dictado(Base):
+    def setUp(self):
+        self.home = self.put(voice, "HOME", self.folder())
+        self.models = {"base"}
+        self.put(voice, "model_ready", lambda m="base": m in self.models)
+        self.put(voice, "stt_ready", lambda: True)
+        self.put(voice, "env_python", lambda: sys.executable)
+        self.put(voice, "WHISPER", OIDO)
+        self.put(voice, "_GPU", {"bad": False})
+        self.settings(voice_model="base", voice_lang="", backend="cpu", threads=2)
+        self.addCleanup(lambda: (voice.DICTATION.close(), time.sleep(0.3)))
+
+    def file(self, text, name="a.mp3"):
+        p = os.path.join(self.folder(), name)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+        return p
+
+    def nvidia(self, free=9000):
+        """Una gráfica NVIDIA de mentira con `free` megas libres y las bibliotecas que trae el motor de Jayth."""
+        d = os.path.join(paths.RUNTIME_DIR, "llama-b1-cuda12")
+        os.makedirs(d, exist_ok=True)
+        self.addCleanup(shutil.rmtree, d, True)
+        open(os.path.join(d, "cublas64_12.dll" if osys.WIN else "libcublas.so.12"), "w").close()
+        self.put(hardware, "_nvidia_smi", lambda: "nvidia-smi")
+        self.put(hardware, "_run", lambda cmd, timeout=10: "300\n%d\n" % free)
+        self.settings(backend="cuda", llama_exe="")
+        return d
+
+    def test_el_dictado_usa_todos_los_nucleos(self):
+        self.put(core, "_hardware", lambda: {"cores": 16, "ram": 64 << 30, "vram": 0})
+        self.settings(threads=0)
+        self.assertEqual(voice.device_for(1500)["threads"], 16)
+        self.settings(threads=12)                                   # medido o elegido en Ajustes: manda
+        self.assertEqual(voice.device_for(1500)["threads"], 12)
+        self.assertIn("cpu_threads=threads", SCRIPT)
+
+    @unittest.skipIf(osys.MAC, "en Mac no hay NVIDIA")
+    def test_la_grafica_solo_si_cabe(self):
+        d = self.nvidia(9000)
+        got = voice.device_for(1500)
+        self.assertEqual((got["device"], got["index"], got["dirs"][0]), ("cuda", 1, d))
+        self.nvidia(1200)                                           # la tiene llena el modelo de texto
+        self.assertEqual(voice.device_for(1500)["device"], "cpu")
+        self.nvidia(9000)
+        self.settings(backend="cpu")                                # el usuario eligió no usarla
+        self.assertEqual(voice.device_for(1500)["device"], "cpu")
+
+    @unittest.skipIf(osys.MAC, "en Mac no hay NVIDIA")
+    def test_si_la_grafica_falla_sigue_con_el_procesador(self):
+        self.nvidia()
+        self.assertEqual(voice.transcribe(self.file("hola|mundo"), "base"), "hola mundo")
+        self.assertTrue(voice._GPU["bad"])
+        self.assertFalse(voice.DICTATION.gpu)
+
+    def test_lo_que_se_descargara_de_verdad(self):
+        self.models.clear()
+        self.settings(voice_model="medium")
+        self.assertEqual(voice.dictation_size(core.SET.snapshot()), 1530)
+        self.put(voice, "stt_ready", lambda: False)
+        self.assertEqual(voice.dictation_size({"voice_model": "medium"}), 1530 + voice.ENV_MB)
+        self.put(voice, "stt_ready", lambda: True)
+        self.models.add("medium")
+        self.assertEqual(voice.dictation_size(core.SET.snapshot()), 0)
+
+    def test_la_grabacion_del_dictado_se_borra(self):
+        from PySide6.QtMultimedia import QAudioFormat
+        fmt = QAudioFormat()
+        fmt.setSampleRate(16000)
+        fmt.setChannelCount(1)
+        fmt.setSampleFormat(QAudioFormat.Int16)
+        names = []
+        for _ in range(2):
+            r = voice.Recorder()
+            r.src, r.fmt = type("S", (), {"stop": lambda s: None})(), fmt
+            r.buf = type("B", (), {"data": lambda s: b"\0" * 32000})()
+            names.append(r.stop())
+        self.assertNotEqual(names[0], names[1])
+        with open(names[0], "w") as f:
+            f.write("hola")
+        self.assertEqual(voice.transcribe(names[0], "base"), "hola")
+        with open(names[1], "w") as f:
+            f.write("mudo")
+        self.assertRaises(RuntimeError, voice.transcribe, names[1], "base")
+        self.assertFalse(os.path.exists(names[0]) or os.path.exists(names[1]))
+        mine = self.file("hola")
+        voice.transcribe(mine, "base")
+        self.assertTrue(os.path.exists(mine))                       # un archivo del usuario no se toca
+
+    def test_transcribir_un_archivo(self):
+        seen = []
+        r = voice.transcribe_file(self.file("Hola a todos.|Empezamos ya.|" + "Una frase larga de verdad. " * 6),
+                                  progress=lambda *a: seen.append(a))
+        self.assertEqual((r["lang"], r["seconds"], len(r["segments"])), ("es", 40.0, 3))
+        self.assertTrue(r["text"].startswith("[00:00] Hola a todos.\n\n[00:10] Empezamos ya."))
+        self.assertEqual(seen[1], (14.0, 40.0, "Empezamos ya."))
+        self.assertNotIn("[00", voice.transcribe_file(self.file("Hola."), stamps=False)["text"])
+        s = voice.srt(r["segments"])
+        self.assertIn("1\n00:00:00,000 --> 00:00:04,000\nHola a todos.\n\n2\n00:00:10,000", s)
+        self.assertLessEqual(max(len(x) for x in s.splitlines()), 84)
+        self.assertEqual(voice.clock(3725), "1:02:05")
+
+    def test_la_herramienta_guarda_el_texto_y_los_subtitulos(self):
+        ws, src = self.folder(), self.file("Hola a todos.|" + "|".join("Punto %d del día." % i for i in range(400)), "reunión 1.mp4")
+        ctx = tools.Ctx(ws, threading.Event(), ws, max_out=3000)
+        ctx.call_id = "c1"
+        fn = tools.TOOLS["transcribe_audio"]["fn"]
+        r = fn({"file": src, "srt": True}, ctx)
+        txt = os.path.join(ws, "transcripciones", "reunión_1.txt")
+        with open(txt, encoding="utf-8") as f:
+            whole = f.read()
+        self.assertIn("Punto 399 del día.", whole)
+        self.assertTrue(os.path.isfile(txt[:-4] + ".srt"))
+        self.assertLess(len(r), 3000)
+        self.assertIn("read_file", r)                               # no cabe entero: dice cómo seguir
+        self.assertNotIn("c1", tools.PROGRESS)
+        self.assertIn("reunión_1_2.txt", fn({"path": src, "timestamps": False}, ctx))    # sin pisar el anterior
+        with self.assertRaisesRegex(tools.ToolError, "No existe"):
+            fn({"file": "nada.mp3"}, ctx)
+        self.models.clear()
+        with self.assertRaisesRegex(tools.ToolError, "micrófono"):
+            fn({"file": src}, ctx)
+
+    def test_un_archivo_sin_sonido_se_explica(self):
+        with self.assertRaisesRegex(RuntimeError, "no tiene sonido"):
+            voice.transcribe_file(self.file("mudo", "a.mp4"))
+        self.assertIsNotNone(voice.FILES.proc)                      # el modelo sigue cargado: la culpa no era suya
+
+    def test_transcribir_se_cancela_y_no_bloquea_el_microfono(self):
+        stop, r = threading.Event(), []
+
+        def go():
+            try:
+                r.append(voice.transcribe_file(self.file("uno|espera|dos"), stop=stop))
+            except RuntimeError as e:
+                r.append(e)
+        h = threading.Thread(target=go)
+        h.start()
+        time.sleep(0.8)
+        self.assertEqual(voice.transcribe(self.file("dictado"), "base"), "dictado")
+        self.assertTrue(h.is_alive())
+        t = time.time()
+        stop.set()
+        h.join(10)
+        self.assertLess(time.time() - t, 3)
+        self.assertIsInstance(r[0], RuntimeError)
+
+    def test_transcribir_no_descarga_nada(self):
+        self.models.clear()
+        self.put(voice.subprocess, "Popen", lambda *a, **k: self.fail("no debía descargar nada"))
+        with self.assertRaisesRegex(RuntimeError, "micrófono"):
+            voice.transcribe_file(self.file("hola"))
+
+    def test_la_descarga_del_modelo_avisa_y_se_cancela(self):
+        self.models.clear()
+        d = os.path.join(voice.model_dir("base"), "blobs")
+        self.put(voice, "DOWNLOAD", "import os, sys, time\nd = %r\nos.makedirs(d)\nfor i in range(40):\n"
+                                    "    open(os.path.join(d, str(i)), 'wb').write(b'x' * 50000)\n    time.sleep(0.25)\n" % d)
+        seen, stop = [], threading.Event()
+
+        def progress(done, total, phase):
+            seen.append(done)
+            if done:
+                stop.set()
+        with self.assertRaises(P.Cancelled):
+            voice.ensure_model("base", progress=progress, stop=stop)
+        self.assertTrue(seen[-1] > 0)
+
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "sin numpy")
+    def test_un_audio_largo_va_por_tramos_cortando_en_silencio(self):
+        self.put(voice, "WHISPER", SCRIPT.replace("16000, 300", "16000, 20"))
+        with open(os.path.join(self.home, "faster_whisper.py"), "w", encoding="utf-8") as f:
+            f.write(OREJA)
+        p = os.path.join(self.folder(), "largo.wav")
+        with wave.open(p, "wb") as w:                               # 50 s: 3 s de voz (un tono) y 1 s de silencio
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(8000)
+            voz, nada = b"\x00\x30\x00\x30\x00\xd0\x00\xd0" * 12000, b"\0" * 32000
+            w.writeframes((voz + nada) * 12 + voz[:64000])
+        r = voice.transcribe_file(p)
+        self.assertEqual(r["seconds"], 50.0)
+        self.assertEqual([round(g["start"]) for g in r["segments"]], list(range(0, 50, 4)))
+        self.assertTrue(all(2.9 < g["end"] - g["start"] < 3.3 for g in r["segments"][:-1]), r["segments"])
+
+
+SCRIPT = voice.WHISPER
+OREJA = r'''
+import sys, types, numpy as np
+__path__ = []
+utils = sys.modules["faster_whisper.utils"] = types.ModuleType("u")
+utils.download_model = lambda repo, **k: repo
+class WhisperModel:
+    def __init__(self, path, device, compute_type, cpu_threads): assert cpu_threads >= 1
+    def transcribe(self, x, **kw):
+        assert len(x) <= 16000 * 51, "el archivo entero en memoria"
+        e, out, i = np.abs(x[:len(x) // 1600 * 1600]).reshape(-1, 1600).max(axis=1) > 0.1, [], 0
+        while i < len(e):
+            j = i
+            while j < len(e) and e[j]: j += 1
+            if j > i: out.append(types.SimpleNamespace(start=i / 10, end=j / 10, text=" voz %.1f" % ((j - i) / 10)))
+            i = max(j, i + 1)
+        return iter(out), types.SimpleNamespace(language="es", language_probability=1.0)
+'''
 
 
 if __name__ == "__main__":

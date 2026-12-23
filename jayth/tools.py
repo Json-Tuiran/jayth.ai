@@ -50,6 +50,7 @@ TOOL_LABELS = {
     "browser_type": tr("Escribir en el navegador"), "browser_nav": tr("Navegar (atrás, recargar, desplazar)"), "browser_screenshot": tr("Capturar el navegador"),
     "generate_image": tr("Crear imágenes"), "connect_service": tr("Proponer conectar un servicio"), "search_knowledge": tr("Buscar en tu conocimiento"),
     "list_voices": tr("Ver las voces"), "generate_speech": tr("Crear audios con voz"), "create_voice": tr("Crear voces"),
+    "transcribe_audio": tr("Transcribir audio y vídeo"),
     "generate_music": tr("Crear música"), "create_video": tr("Crear vídeos"),
     "replace_in_files": tr("Reemplazar en varios archivos"), "delegate": tr("Encargar subtareas a un ayudante"),
     "undo_changes": tr("Deshacer sus propios cambios"),
@@ -57,7 +58,8 @@ TOOL_LABELS = {
 CATEGORIES = {"read": tr("Lectura"), "write": tr("Escritura"), "exec": tr("Ejecución"), "net": tr("Red"), "control": tr("Control del PC"),
               "agent": tr("Agente"), "mcp": tr("Conector")}
 WRITE_TOOLS = {"write_file", "edit_file", "multi_edit", "replace_in_files", "move_path", "delete_path", "create_document",
-               "generate_image", "generate_speech", "generate_music", "create_video"}   # crean punto de restauracion
+               "generate_image", "generate_speech", "generate_music", "create_video",
+               "transcribe_audio"}   # crean punto de restauracion
 
 
 _CLIPPED = re.compile(r"\n\.\.\.\[recortad[oa]s? [^\]\n]*\]\.\.\.\n")
@@ -2936,6 +2938,72 @@ def _speech_file(text, out, cfg, voice=None, lang=None, speed=None, ctx=None, la
             PROGRESS.pop(ctx.call_id, None)
         shutil.rmtree(tmp, ignore_errors=True)
     return secs, V.describe(p)
+
+
+def _new_file(ctx, given, folder, name, ext):
+    """Dónde guardar lo creado: la ruta pedida (con su extensión) o un nombre libre en `folder` de la carpeta de trabajo."""
+    if given:
+        out = ctx.path(given)
+        return out if os.path.splitext(out)[1].lower() == ext else os.path.splitext(out)[0] + ext
+    base = os.path.join(ctx.workspace, folder, re.sub(r"[^\w-]+", "_", name)[:60].strip("_") or folder)
+    out, n = base + ext, 2
+    while os.path.exists(out):                        # dos creaciones con el mismo comienzo no se pisan
+        out, n = "%s_%d%s" % (base, n, ext), n + 1
+    return out
+
+
+@tool("transcribe_audio", "write",
+      "Pasa a texto un audio o un vídeo (reunión, entrevista, clase, nota de voz) en este equipo, dure lo que dure. Guarda un "
+      ".txt con la hora de cada párrafo y, con srt, también subtítulos .srt. Devuelve el texto; si no cabe entero, sigue en "
+      "el .txt con read_file.",
+      {"file": S("El audio o vídeo (MP3, M4A, WAV, OGG, MP4, MKV, MOV…)"),
+       "lang": S("Idioma en que se habla: es, en, pt… (opcional; se detecta)"),
+       "srt": B("Guardar también los subtítulos .srt"),
+       "timestamps": B("Hora de cada párrafo en el texto (por defecto sí)"),
+       "path": S("Archivo .txt donde guardarlo (opcional; por defecto en «transcripciones»)")}, ["file"])
+def transcribe_audio(a, ctx):
+    from . import voice as V
+    src, given = a.get("file"), a.get("path")
+    if not src and given and os.path.splitext(str(given))[1].lower() in V.MEDIA_EXT:
+        src, given = given, None                      # el archivo venía en path
+    if not src:
+        raise ToolError("Falta el audio o el vídeo (file).")
+    src = ctx.path(src)
+    if not os.path.isfile(src):
+        raise ToolError("No existe %s. Búscalo con list_dir o search_files, o pide la ruta al usuario." % src)
+    t0 = time.time()
+
+    def prog(pos, total, _last=""):
+        if ctx.call_id:
+            PROGRESS[ctx.call_id] = {"text": "%s / %s" % (V.clock(pos), V.clock(total)) if total else V.clock(pos)}
+    try:
+        r = V.transcribe_file(src, str(a.get("lang") or ""), a.get("timestamps") is not False, prog, ctx.stop)
+    except RuntimeError as e:
+        if ctx.stop is not None and ctx.stop.is_set():
+            raise ToolError("Cancelado por el usuario.")
+        raise ToolError(str(e))
+    finally:
+        PROGRESS.pop(ctx.call_id, None)
+    if not r["segments"]:
+        return "En %s (%s) no se entiende ninguna voz: no hay nada que transcribir." % (src, V.clock(r["seconds"]))
+    out = _new_file(ctx, given, "transcripciones", os.path.splitext(os.path.basename(src))[0], ".txt")
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write(r["text"] + "\n")
+    subs = os.path.splitext(out)[0] + ".srt" if a.get("srt") else ""
+    if subs:
+        with open(subs, "w", encoding="utf-8", newline="\n") as f:
+            f.write(V.srt(r["segments"]))
+    head = "Transcrito %s (%s, idioma %s, %d palabras) en %d s. Texto: %s%s" % (
+        src, V.clock(r["seconds"]), r["lang"], len(r["text"].split()), time.time() - t0, out,
+        ". Subtítulos: " + subs if subs else "")
+    room = max(1000, (getattr(ctx, "max_out", 0) or MAX_OUT) - len(head) - 200)
+    if len(r["text"]) > room:
+        cut = r["text"].rfind("\n\n", 0, room)
+        cut = cut if cut > room // 2 else room
+        return "%s\nPrincipio (%d de %d caracteres; el resto, con read_file en ese .txt):\n\n%s" % (
+            head, cut, len(r["text"]), r["text"][:cut])
+    return head + "\n\n" + r["text"]
 
 
 @tool("generate_music", "write",
