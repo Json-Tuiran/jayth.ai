@@ -9,7 +9,7 @@ proyectos) sin tener que leerlas enteras, algo clave con los contextos pequeños
   línea, y su vector (los primeros 384 valores, renormalizados: el modelo los admite, MRL) para buscar rápido sin numpy.
 - Al actualizar solo se vuelven a leer los archivos que cambiaron."""
 import os, json, time, math, array, heapq, locale, socket, sqlite3, threading, subprocess, urllib.request
-from . import osys, paths, core, provision as P
+from . import osys, paths, core, lectura, provision as P
 from .i18n import tr
 
 EMB = {"repo": "Qwen/Qwen3-Embedding-0.6B-GGUF", "file": "Qwen3-Embedding-0.6B-Q8_0.gguf", "size": 639150592,
@@ -23,7 +23,7 @@ MAX_TEXT = 3_000_000              # archivos de texto más grandes no se indexan
 TEXT_EXT = {".txt", ".md", ".markdown", ".rst", ".tex", ".org", ".py", ".js", ".ts", ".tsx", ".jsx", ".json", ".csv", ".tsv", ".html",
             ".htm", ".css", ".scss", ".java", ".kt", ".c", ".h", ".cpp", ".hpp", ".cs", ".go", ".rs", ".rb", ".php", ".swift", ".sql",
             ".yaml", ".yml", ".toml", ".ini", ".cfg", ".xml", ".sh", ".ps1", ".bat", ".lua", ".r", ".m", ".vue", ".svelte", ".dart"}
-DOC_EXT = {".docx", ".pdf", ".pptx", ".xlsx"}
+DOC_EXT = set(lectura.EXTS)
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".next", "target", ".idea", ".vscode", "env"}
 
 
@@ -221,11 +221,10 @@ def stats():
         return {"files": 0, "chunks": 0}
 
 
-def read_text(path):
+def read_text(path, stop=None):
     ext = os.path.splitext(path)[1].lower()
-    if ext in DOC_EXT:
-        from . import harness
-        return harness.read_document(path, 400_000)
+    if ext in DOC_EXT:                            # (también las páginas escaneadas: se lee su texto una sola vez)
+        return lectura.open_document(path).read(MAX_TEXT, stop=stop)["text"]
     with open(path, "rb") as f:
         raw = f.read(MAX_TEXT + 1)
     if len(raw) > MAX_TEXT:
@@ -359,12 +358,14 @@ def _index(c, cfg, progress, stop):
         if progress:
             progress(k, len(todo), os.path.basename(p))
         try:
-            parts = chunks_of(read_text(p))
+            parts = chunks_of(read_text(p, stop))
         except OSError:                           # abierto por otro programa o la unidad se fue: se conserva lo que había
             failed.append(p)                      # y se vuelve a intentar la próxima vez
             continue
         except Exception:                         # dañado: no se reintenta hasta que cambie
             parts = []
+        if halted():                              # cortado a media lectura: este archivo se lee entero la próxima vez
+            raise Cancelled()
         vecs = []
         for b in range(0, len(parts), 16):
             if halted():

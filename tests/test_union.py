@@ -54,5 +54,36 @@ class Imagenes(ConModelo):
             self.assertEqual(vistas, llegan, ctx)
 
 
+class Conocimiento(unittest.TestCase):
+    def test_el_indice_lee_todos_los_formatos_y_enteros(self):
+        from jayth import conocimiento as KN
+        d = carpeta()
+        p = os.path.join(d, "manual.docx")
+        office.write_docx(p, "\n\n".join("Párrafo %06d con bastante texto para que el manual sea muy largo de verdad." % i for i in range(9000)))
+        t = KN.read_text(p)
+        self.assertGreater(len(t), 500_000)
+        self.assertIn("Párrafo 008999", t)
+        self.assertIn("Señor", KN.read_text(escribe(os.path.join(d, "carta.rtf"), rb"{\rtf1\ansi\ansicpg1252 Se\'f1or}")))
+        for e in (".odt", ".epub", ".rtf", ".pdf"):
+            self.assertIn(e, KN.DOC_EXT)
+
+
+class Lectura(unittest.TestCase):
+    def test_pesos_o_dolares_segun_el_pais(self):
+        from unittest import mock
+        from jayth import habla, osys
+        for pais, texto, dice in (("CO", "$1.250.000", "1.250.000 pesos"), ("CO", "$35/mes", "35 dólares al mes"), ("MX", "$35", "35 pesos"),
+                                  ("ES", "$1.250.000", "1.250.000 dólares"), ("CO", "$3 millones", "3 millones de pesos"), ("CO", "US$900", "900 dólares")):
+            with mock.patch.object(osys, "region", lambda: pais):
+                self.assertEqual(habla.say(texto, "es"), dice)
+        with mock.patch.object(osys, "region", lambda: "CO"):
+            self.assertEqual(habla.say("$1,250", "en"), "1,250 dollars")
+
+    def test_numero_o_no(self):
+        from jayth import habla
+        self.assertEqual(habla.say("el Decreto No. 5 y la casa Nro. 8", "es"), "el Decreto número 5 y la casa número 8")
+        self.assertEqual(habla.say("¿Va bien? No. 5 pruebas fallan.", "es"), "¿Va bien? No. 5 pruebas fallan.")
+
+
 if __name__ == "__main__":
     unittest.main()

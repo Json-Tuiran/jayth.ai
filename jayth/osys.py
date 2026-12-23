@@ -277,6 +277,27 @@ def data_home(app="Jayth"):
     return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), app.lower())
 
 
+_REGION = []
+
+
+def region():
+    """País que tiene puesto el equipo, con dos letras («CO», «ES»), o «» si no se sabe."""
+    if not _REGION:
+        code = ""
+        try:
+            if WIN:
+                buf = ctypes.create_unicode_buffer(16)
+                if ctypes.windll.kernel32.GetUserDefaultGeoName(buf, 16):
+                    code = buf.value
+            if not code:
+                from PySide6.QtCore import QLocale
+                code = QLocale.territoryToCode(QLocale.system().territory())
+        except Exception:
+            pass
+        _REGION.append(code.upper() if len(code) == 2 else "")
+    return _REGION[0]
+
+
 def documents_dir():
     if WIN:
         try:

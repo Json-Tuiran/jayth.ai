@@ -3977,7 +3977,7 @@ def generate_image(a, ctx):
 
 @tool("list_voices", "read",
       "Lista las voces para generate_speech y create_video (las del modelo de voz y «Mis voces» del usuario) y si el modelo "
-      "de voz está listo.", {"lang": S("Solo las de un idioma: es, en, pt, fr, de, it, ja o zh")})
+      "de voz está listo.", {"lang": S("Solo las de un idioma: es, en, pt, fr, de, it, ja o zh")}, parallel=True)
 def list_voices(a, ctx):
     from . import voces as VS, voice as V, core
     cfg = core.SET.snapshot()
@@ -4716,7 +4716,7 @@ def connect_service(a, ctx):
       "fragmentos más parecidos con su archivo y línea. Úsalo antes de responder sobre algo que pueda estar en ellos; para "
       "ver más, read_file (offset=línea) o read_document.",
       {"query": S("Una pregunta o un tema, con tus palabras"),
-       "k": I("Cuántos fragmentos (por defecto 6; más para un tema amplio)")}, ["query"])
+       "k": I("Cuántos fragmentos (por defecto 6; más para un tema amplio)")}, ["query"], parallel=True)
 def search_knowledge(a, ctx):
     from . import conocimiento as KN
     q = str(a.get("query") or "").strip()

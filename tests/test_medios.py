@@ -292,7 +292,7 @@ class Conocimiento(Base):
         with open(os.path.join(d, "a.txt"), "w") as f:
             f.write("mi gato y mi perro")
         real = KN.read_text
-        self.put(KN, "read_text", lambda p: (_ for _ in ()).throw(PermissionError("ocupado")))
+        self.put(KN, "read_text", lambda p, stop=None: (_ for _ in ()).throw(PermissionError("ocupado")))
         self.assertEqual(KN.index()["failed"], 1)
         self.assertEqual(KN.search("gato", 1)[0]["text"], "mi gato")       # se conserva lo que había
         KN.read_text = real

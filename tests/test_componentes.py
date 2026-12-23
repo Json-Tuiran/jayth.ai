@@ -27,6 +27,13 @@ class Catalogo(unittest.TestCase):
         with open(os.path.join(RAIZ, "catalogo", "componentes.json"), encoding="utf-8") as f:
             CP.validate(json.load(f))           # el del repositorio tiene el formato que esta versión entiende
 
+    def test_modelos_recomendados_publicados(self):
+        with open(os.path.join(RAIZ, "catalogo", "modelos.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        ok = P.check_short_list(d)
+        self.assertEqual(len(ok["modelos"]), len(d["modelos"]))              # ninguna entrada se descarta
+        self.assertGreaterEqual(d["fecha"], P.SHORT_LIST["fecha"])
+
     def test_descarta_lo_peligroso_o_desconocido(self):
         malas = [img("ruta-mala", files=[{"role": "model", "repo": "org/x", "file": "../../evil.exe", "size": 1, "sha256": SHA}]),
                  img("sin-huella", files=[{"role": "model", "repo": "org/x", "file": "a.gguf", "size": 1, "sha256": "x"}]),

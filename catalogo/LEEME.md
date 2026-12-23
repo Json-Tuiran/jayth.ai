@@ -38,4 +38,17 @@ las que no entiende.
 }]
 ```
 
-Antes de publicar un cambio, comprueba el archivo con `python tests/test_componentes.py`.
+# Lista corta de modelos
+
+`modelos.json` son los modelos de texto que el asistente recomienda (★), uno o dos por tamaño. Jayth lee este archivo al
+buscar modelos y usa el más nuevo entre él y el que trae dentro, así que al cambiarlo hay que poner la `fecha` del día.
+De cada modelo:
+
+- `repo`: repositorio de Hugging Face con los GGUF;
+- `params` y `active`: parámetros en total y activos por palabra (`active` solo en los modelos por expertos, MoE);
+- `q4`: bytes de la variante Q4 (la suma, si va en varios archivos);
+- `vision`, `audio`, `ctx`, `created`: lo que admite, su contexto y su fecha de salida.
+
+Solo entran modelos que sepan usar herramientas. Una entrada que no se entiende se descarta y las demás siguen valiendo.
+
+Antes de publicar un cambio, comprueba los dos archivos con `python tests/test_componentes.py`.

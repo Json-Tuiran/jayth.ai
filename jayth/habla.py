@@ -9,6 +9,7 @@ Dos reglas valen para todo el módulo:
 - Nada se pierde. Lo que no se reconoce con seguridad se deja como está: es mejor leer un signo raro que callarse una
   palabra o cambiarla por otra."""
 import re
+from . import osys
 
 # letra o cifra de una palabra latina. No se usa \\w: en japonés y chino el texto va pegado («価格は$35です») y para \\w eso
 # también son letras
@@ -190,6 +191,16 @@ _MONEY = {  # moneda: (singular, plural) en cada idioma; lo que falte se deja co
 }
 _SIGN = {"US$": "USD", "R$": "BRL", "MX$": "MXN", "COL$": "COP", "AR$": "ARS", "CLP$": "CLP", "S/": "PEN", "$": "USD", "€": "EUR", "£": "GBP",
          "¥": "JPY", "￥": "JPY", "₹": "INR"}
+# en estos países «$» es su peso. Donde un dólar son cientos o miles de pesos, una cifra pequeña («$35 al mes») sigue siendo en dólares
+_PESO = {"MX": 0, "UY": 0, "DO": 0, "CU": 0, "CO": 500, "CL": 500, "AR": 500}
+
+
+def peso(num, mult, lang):
+    """¿«$» son pesos? Solo en español y según el país que tenga puesto el equipo."""
+    least = _PESO.get(osys.region()) if lang == "es" else None
+    return least is not None and (bool(mult) or value(num) >= least)
+
+
 # si detrás ya se dice la moneda («$20.000 pesos», «$35 dólares»), el signo sobra
 _COIN_WORD = re.compile(r"\s?(?:de\s+)?(?:d[oó]lar|dollar|dollaro|dollari|peso|euro|sol(?:es)?\b|real|reais|yen|yuan|libra|pound|pfund|bol[ií]var|"
                         r"col[oó]n|quetzal|lempira|guaran)", re.I)
@@ -232,6 +243,7 @@ _ABBR = {
     "es": {"p. ej.": "por ejemplo", "etc.": "etcétera|e", "aprox.": "aproximadamente", "Sr.": "señor|N", "Sra.": "señora|N",
            "Srta.": "señorita|N", "Dr.": "doctor|N", "Dra.": "doctora|N", "Prof.": "profesor|N", "Ing.": "ingeniero|N", "Lic.": "licenciado|N",
            "núm.": "número|n", "n.º": "número|n", "nº": "número|n", "n°": "número|n", "n.": "número|n", "pág.": "página|n", "págs.": "páginas|n",
+           "No.": "número|nm", "Nro.": "número|n",
            "cap.": "capítulo|n", "fig.": "figura|n", "art.": "artículo|n", "vol.": "volumen|n", "tel.": "teléfono", "máx.": "máximo",
            "max.": "máximo", "mín.": "mínimo", "min.": "mínimo|x", "vs.": "contra", "EE. UU.": "Estados Unidos|e", "Ud.": "usted", "Uds.": "ustedes",
            "Vd.": "usted", "a. C.": "antes de Cristo|pe", "d. C.": "después de Cristo|pe", "a. m.": "a eme|pe", "p. m.": "pe eme|pe",
@@ -437,6 +449,8 @@ def abbreviations(t, lang):
             ends = not nxt or after[:1] == "\n" or nxt[0] in "\x02)" and not nxt[1:].strip()
             if "n" in when and not re.match(r"[ \u00a0]?#?\d", after):
                 return m.group(0)
+            if "m" in when and not re.search(r"[^\s.:;!?…]\s?$", before):      # «el Decreto No. 5» es un número; «¿Va bien? No. 5 pruebas fallan», no
+                return m.group(0)
             if "N" in when:
                 name = re.match(r"\s?([A-ZÀ-ÞĀ-Ž][%s'’-]*)" % W, after)
                 if not name or name.group(1) in _STARTS:
@@ -493,7 +507,7 @@ def money(t, lang):
         forms = _MONEY[code].get(lang)
         if not forms:
             return None
-        forms = _forms(forms)
+        forms = _forms("peso,pesos" if cur == "$" and peso(num, mult, lang) else forms)
         mult = scale.get(mult or "", "") or mult or ""
         if mult:
             if value(num) == 1:
