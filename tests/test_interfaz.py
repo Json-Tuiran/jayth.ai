@@ -1,8 +1,10 @@
 # La interfaz: que no se pierda lo que escribes, que los textos digan la verdad y que las ventanas se usen con comodidad.
 # Sin ventanas a la vista, sin internet y sin modelos: la ventana principal se crea fuera de la pantalla y se maneja por código.
-import os, sys, time, shutil, tempfile, unittest
+import os, sys, time, atexit, shutil, tempfile, unittest
 from unittest import mock
-os.environ.setdefault("JAYTH_HOME", tempfile.mkdtemp(prefix="jayth_interfaz_"))
+if not os.environ.get("JAYTH_HOME"):
+    os.environ["JAYTH_HOME"] = tempfile.mkdtemp(prefix="jayth_interfaz_")
+    atexit.register(shutil.rmtree, os.environ["JAYTH_HOME"], True)       # (solo el perfil que se crea aquí, nunca uno que ya venía)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("JAYTH_LANG", "es")
 os.environ["JAYTH_NO_HOTKEY"] = "1"
