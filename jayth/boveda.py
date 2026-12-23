@@ -57,10 +57,14 @@ def put(key, value):
     os.makedirs(DIR, exist_ok=True)
     p = _file(key)
     tmp = p + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(_seal(json.dumps({"key": key, "value": value}).encode("utf-8")))
-    if not osys.WIN:
-        os.chmod(tmp, 0o600)
+    raw = _seal(json.dumps({"key": key, "value": value}).encode("utf-8"))
+    try:                                      # uno que quedara a medias conservaría sus permisos de entonces
+        os.remove(tmp)
+    except OSError:
+        pass
+    # solo para el usuario desde que se crea: ponerlo después dejaba un instante en que otra cuenta podía leerlo
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600), "wb") as f:
+        f.write(raw)
     os.replace(tmp, p)
 
 

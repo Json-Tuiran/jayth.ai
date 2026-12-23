@@ -683,5 +683,60 @@ class ControlDelEquipo(Base):
         self.assertIn("Notas - prueba", self.usa("wait", seconds=20, window="notas"))
 
 
+class CuentasConectadas(Base):
+    """Iniciar sesión en un conector: lo que publica el servicio no manda en el equipo."""
+
+    def test_direcciones_que_no_son_paginas(self):
+        from jayth import oauth
+        datos = {"authorization_endpoint": "https://x.test/a", "token_endpoint": "https://x.test/t"}
+        self.cambia(oauth, "_get_json", lambda url, timeout=15: dict(datos))
+        self.assertEqual(oauth.discover("https://x.test/mcp", "Bearer")["meta"], datos)
+        for mala in ("file:///C:/Windows/System32/calc.exe", "ms-settings:", "http://x.test/a", "https:///a"):
+            datos["authorization_endpoint"] = mala
+            with self.assertRaises(oauth.OAuthError, msg=mala):
+                oauth.discover("https://x.test/mcp", "Bearer")
+        datos["authorization_endpoint"] = "http://127.0.0.1:9/a"                   # un conector propio sin cifrar, en este equipo
+        self.assertTrue(oauth.discover("http://127.0.0.1:9/mcp", "Bearer"))
+
+    def test_respuesta_de_otro(self):
+        import urllib.error
+        import urllib.request
+        from jayth import oauth
+        srv = oauth._catcher(0)
+        srv.state = "bueno"
+        base = "http://127.0.0.1:%d/callback?" % srv.server_address[1]
+
+        def pide(q):
+            hilo = threading.Thread(target=srv.handle_request)
+            hilo.start()
+            try:
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(base + q, timeout=5) as r:
+                    return r.read().decode("utf-8")
+            except urllib.error.HTTPError as e:
+                e.close()
+                return e.code
+            finally:
+                hilo.join()
+        srv.timeout = 5
+        try:
+            self.assertEqual(pide("code=1&state=otro"), 400)
+            self.assertIsNone(srv.result)                                          # se sigue esperando la de verdad
+            self.assertNotIn("<b>", pide("error=%3Cb%3Eno%3C/b%3E"))
+            self.assertIn("Listo", pide("code=1&state=bueno"))
+            self.assertEqual(srv.result["code"], "1")
+        finally:
+            srv.server_close()
+
+    def test_boveda(self):
+        from jayth import boveda
+        self.cambia(boveda, "DIR", os.path.join(self.d, "boveda"))
+        boveda.put("x", {"v": "uno"})
+        boveda.put("x", {"v": "dos"})
+        self.assertEqual(boveda.get("x"), {"v": "dos"})
+        self.assertEqual(len(os.listdir(boveda.DIR)), 1)
+        if not osys.WIN:
+            self.assertEqual(os.stat(boveda._file("x")).st_mode & 0o077, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -183,13 +183,6 @@ def install_crash_capture(app, on_crash):
     sys.excepthook = hook
 
 
-def dismiss_crash():
-    try:
-        os.remove(CRASH)
-    except OSError:
-        pass
-
-
 def crash_text(d):
     return tr("Jayth tuvo un error inesperado el %s.\n\nQué estaba haciendo: ") % d["date"] + "\n\n```\n" + d["trace"].strip() + "\n```"
 

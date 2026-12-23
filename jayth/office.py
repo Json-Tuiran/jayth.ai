@@ -1258,12 +1258,6 @@ def md_html(md, title=""):
             "<title>%s</title><style>%s</style></head>\n<body>\n%s\n</body></html>\n" % (x(title or "Documento"), HTML_CSS, "\n".join(body)))
 
 
-def write_html(path, md, title=""):
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(md_html(md, title))
-    return {"path": path}
-
-
 WRITERS = {".docx": write_docx, ".xlsx": write_xlsx, ".pptx": write_pptx, ".pdf": write_pdf}
 
 
