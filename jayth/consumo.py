@@ -134,7 +134,7 @@ def record(base, model, usage, headers=None, sid=""):
         return None
 
 
-_READ = {"pos": 0, "rows": [], "file": ""}        # lo ya leído del archivo: solo se lee lo que se añadió después
+_READ = {"pos": 0, "rows": [], "file": "", "sid": {}}   # lo ya leído del archivo: solo se lee lo que se añadió después
 
 
 def _all():
@@ -144,10 +144,10 @@ def _all():
         try:
             size = os.path.getsize(FILE)
         except OSError:
-            _READ.update(pos=0, rows=[], file=FILE)
+            _READ.update(pos=0, rows=[], file=FILE, sid={})
             return []
         if _READ["file"] != FILE or size < _READ["pos"]:                       # otro archivo, o se recortó (prune)
-            _READ.update(pos=0, rows=[], file=FILE)
+            _READ.update(pos=0, rows=[], file=FILE, sid={})
         if size > _READ["pos"]:
             try:
                 with open(FILE, "rb") as f:
@@ -164,9 +164,30 @@ def _all():
                         new.append(r)
                 except ValueError:
                     continue
-            _READ["rows"] = _READ["rows"] + new
+            _READ["rows"].extend(new)
+            for r in new:
+                if r.get("s"):
+                    _READ["sid"].setdefault(r["s"], []).append(r)          # por conversación: se consulta en cada paso
             _READ["pos"] += end
         return list(_READ["rows"])
+
+
+def _of(sid):
+    """Las filas de una conversación."""
+    _all()
+    with _LOCK:
+        return list(_READ["sid"].get(sid) or []) if sid else []
+
+
+def today():
+    """Lo gastado hoy con todos los servicios, en US$. Se mira de atrás hacia delante: da igual cuánto haya de otros días."""
+    lt, usd = time.localtime(), 0.0
+    midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+    for r in reversed(_all()):
+        if r.get("t", 0) < midnight:
+            break
+        usd += float(r.get("usd") or 0)
+    return usd
 
 
 def rows(base=None, since=0):
@@ -209,7 +230,7 @@ def summary(base=None, now=None):
 def session_summary(sid):
     """Lo que lleva una conversación con un modelo por API: {'n': peticiones, 'usd': coste (None si sin precio),
     'cache': % de lo leído que salió de la caché}, o None si no ha usado ninguno."""
-    rs = [r for r in rows() if r.get("s") == sid] if sid else []
+    rs = _of(sid)
     if not rs:
         return None
     read = sum(int(r.get("i") or 0) for r in rs)
@@ -221,7 +242,7 @@ def session_summary(sid):
 
 def session_total(sid):
     """Lo que lleva gastado una conversación."""
-    return total([r for r in rows() if r.get("s") == sid]) if sid else total([])
+    return total(_of(sid))
 
 
 def _get(url, key, timeout=10):
@@ -262,6 +283,6 @@ def prune(keep_days=400):
                         if r.get("t", 0) >= cut:
                             f.write(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n")
                 os.replace(tmp, FILE)
-                _READ.update(pos=0, rows=[])
+                _READ.update(pos=0, rows=[], sid={})
     except Exception:
         pass

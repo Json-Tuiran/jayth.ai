@@ -68,7 +68,7 @@ def salida(cfg, ctx, alto=False):
 
 def perfil(cfg):
     """Topes para el modelo en uso: {'ctx', 'steps', 'tool_output' (caracteres), 'images', 'max_tokens', 'max_tokens_high',
-    'parallel' (lecturas a la vez), 'tools' («todas» o «a demanda»), 'helpers' (ayudantes a la vez), 'small'}."""
+    'project' (caracteres de las instrucciones que trae el proyecto), 'map' (entradas de su mapa), 'parallel' (lecturas a la vez), 'tools' («todas» o «a demanda»), 'helpers' (ayudantes a la vez), 'small'}."""
     external = cfg.get("llm_mode") == "external"
     url = cfg.get("external_url") or ""
     own_server = external and API.is_local(url)
@@ -94,6 +94,8 @@ def perfil(cfg):
         # 16k de contexto → 8 000 caracteres (una sexta parte); 200k → 100 000. Cada paso lo ajusta además a lo que queda libre
         "tool_output": manual(cfg, "max_tool_output") or _clamp(ctx // 2, 3000, 200000),
         "images": manual(cfg, "keep_images") or _clamp(ctx // 32000, 1, 10),
+        "project": _clamp(ctx // 8, 6000, 40000),
+        "map": _clamp(ctx // 250, 160, 600),
         "max_tokens": salida(cfg, ctx),
         "max_tokens_high": salida(cfg, ctx, True),
         "parallel": _clamp((os.cpu_count() or 4), 2, 8),

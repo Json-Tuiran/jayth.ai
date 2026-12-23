@@ -704,12 +704,16 @@ def _tools_text(cfg):
             "(puedes pedir varios a la vez).\n")
 
 
-def volatile_parts(cfg):
+def volatile_parts(cfg, size=None):
     """Lo que las instrucciones del sistema llevan y cambia solo, sin que el usuario toque los ajustes: la fecha, la lista
-    de archivos del proyecto y la memoria."""
+    de archivos del proyecto y la memoria. size: [caracteres, entradas] para las instrucciones y el mapa del proyecto; por
+    defecto, lo que da de sí el modelo."""
+    if not size:
+        prof = CAP.perfil(cfg)
+        size = [prof["project"], prof["map"]]
     mem = "" if (cfg.get("_temp") or not cfg.get("memory_enabled", True)) else H.memory_text()
-    return {"date": datetime.date.today().isoformat(), "repo": H.repo_map(cfg["workspace"]) if cfg.get("_project") else "", "mem": mem,
-            "ctx": H.context_files(cfg["workspace"])}
+    return {"date": datetime.date.today().isoformat(), "repo": H.repo_map(cfg["workspace"], size[1]) if cfg.get("_project") else "", "mem": mem,
+            "ctx": H.context_files(cfg["workspace"], size[0]), "size": list(size)}
 
 
 def changes_note(now, seen):
@@ -1674,9 +1678,7 @@ class Run:
         # instrucciones fijas durante toda la CONVERSACIÓN (no solo la tarea): lo que cambia solo se fijó en su primer
         # mensaje y los cambios van en el mensaje nuevo; así el motor reutiliza lo ya leído de un mensaje al siguiente
         self._profile()
-        self._sys_now = volatile_parts(settings)
-        if not isinstance(self.s.get("_sys"), dict):
-            self.s["_sys"], self.s["_sys_seen"] = dict(self._sys_now), dict(self._sys_now)
+        self._freeze()
         self.system = system_prompt(settings, self.s["_sys"])
         self.groups = list(self.s.get("tool_groups") or [])     # grupos de herramientas ya activos en esta conversación
         self.tools = tool_schemas(settings, self.groups)
@@ -1706,9 +1708,23 @@ class Run:
         self.ctx.max_out = self.prof["tool_output"]
         return changed
 
+    def _freeze(self):
+        """Fija en la conversación las partes de las instrucciones que cambian solas. Se rehacen si no caben en el modelo de
+        ahora (otro más pequeño que el del principio); con uno más grande se quedan como estaban. True si las rehizo."""
+        old, new = self.s.get("_sys"), [self.prof["project"], self.prof["map"]]
+        keep = (old.get("size") or [6000, 160]) if isinstance(old, dict) else None        # (sin «size»: de antes de la 0.14)
+        started = any(m.get("role") == "assistant" for m in self.s["messages"])      # (antes de contestar nada no hay qué conservar)
+        if keep and (keep == new or (started and keep[0] <= new[0])):
+            self._sys_now = volatile_parts(self.cfg, keep)            # con las mismas medidas, para comparar lo comparable
+            return False
+        self._sys_now = volatile_parts(self.cfg, new)
+        self.s["_sys"], self.s["_sys_seen"] = dict(self._sys_now), dict(self._sys_now)
+        return True
+
     def _relearn(self, ctx, text=""):
         """El modelo tiene otro contexto del que se creía: topes, herramientas e instrucciones, a su medida."""
-        if self._profile(ctx):
+        how = self._profile(ctx)
+        if self._freeze() or how:
             if on_demand(self.cfg) and text:
                 valid = {g for g, d in available_groups(self.cfg)}
                 self.groups += [g for g in detect_groups(text, self.cfg) if g in valid and g not in self.groups]
@@ -2824,7 +2840,7 @@ class Run:
                     self.s["_spend_warned"] = lim_c
                     msgs.append(tr("Esta conversación ya lleva ≈ %s con el modelo por API (tu aviso: %s).") % (usd(conv), usd(lim_c)))
             if lim_d > 0:
-                day = USAGE.summary()["hoy"]["usd"]
+                day = USAGE.today()
                 key = time.strftime("%Y-%m-%d")
                 if day >= lim_d and _DAY_WARNED.get(key) != lim_d:
                     _DAY_WARNED[key] = lim_d
