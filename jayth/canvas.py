@@ -1402,6 +1402,8 @@ class CanvasPanel(QWidget):
             self._render_into(self.pv, self.item["kind"], self.text(), self.paths[self.idx] if self.paths else None)
 
     def _on_console(self, kind, msg, line):
+        if len(self.console_log) >= 2000:          # una página que escribe en cada fotograma: se queda lo último
+            del self.console_log[:500]
         self.console_log.append((kind, msg, line))
         mark = {"error": "×", "warning": "!"}.get(kind, "·")        # (la fuente monoespaciada no siempre tiene ✕ ni ⚠)
         self.console.appendPlainText("%s %s%s" % (mark, (tr("línea %d: ") % line) if line else "", msg))

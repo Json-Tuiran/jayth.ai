@@ -69,6 +69,7 @@ def clip(s, n=MAX_OUT, where=""):
     """Deja el principio y el final de un texto demasiado largo. El corte va entre líneas y dice cuánto se quitó (y, con
     `where`, dónde está entero). Un texto ya recortado no se recorta otra vez por pasarse en lo que mide el propio aviso:
     el segundo recorte se llevaba el aviso verdadero y dejaba otro con una cifra ridícula."""
+    n = n or MAX_OUT                                  # 0 = sin decidir (como en room)
     if len(s) <= n or (len(s) <= n + 600 and _CLIPPED.search(s)):
         return s
     h = n * 2 // 3
@@ -88,16 +89,20 @@ def spill(text, kind="salida"):
     try:
         from . import paths
         d = os.path.join(paths.HOME, "cache", "salidas")
-        os.makedirs(d, exist_ok=True)
-        old = sorted((os.path.join(d, f) for f in os.listdir(d)), key=os.path.getmtime)
-        for f in old[:-99]:                 # (los recortes del historial también van aquí: que duren lo bastante)
-            os.remove(f)
-        p = os.path.join(d, "%s_%s_%04d.txt" % (kind, time.strftime("%Y%m%d_%H%M%S"), int(time.time() * 1000) % 10000))
-        with open(p, "w", encoding="utf-8", newline="\n") as f:
+        with _SPILL_LOCK:                       # varias herramientas a la vez: ni el mismo nombre ni borrar dos veces lo viejo
+            os.makedirs(d, exist_ok=True)
+            old = sorted((os.path.join(d, f) for f in os.listdir(d)), key=os.path.getmtime)
+            for f in old[:-99]:                 # (los recortes del historial también van aquí: que duren lo bastante)
+                os.remove(f)
+            fd, p = tempfile.mkstemp(".txt", "%s_%s_" % (kind, time.strftime("%Y%m%d_%H%M%S")), d)
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace", newline="\n") as f:
             f.write(text)
         return p
     except Exception:
         return ""
+
+
+_SPILL_LOCK = threading.Lock()
 
 
 class Ctx:
@@ -2836,6 +2841,9 @@ def move_mouse(a, ctx):
 @tool("scroll", "control", "Gira la rueda del ratón (positivo = arriba, negativo = abajo).",
       {"amount": I("Pasos de rueda, p. ej. -5"), "x": I("X donde girarla"), "y": I("Y donde girarla")}, ["amount"])
 def scroll(a, ctx):
+    n = whole(a.get("amount"))
+    if not n:
+        raise ToolError("amount debe ser un número: positivo hacia arriba, negativo hacia abajo.")
     _failsafe()
     if a.get("x") is not None and a.get("y") is not None:
         x, y = _real(ctx, a["x"], a["y"])
@@ -2847,11 +2855,11 @@ def scroll(a, ctx):
             _not_on_jayth(hx, hy, "desplaza la rueda")
     _ui("scroll", *_here())
     if osys.WIN:
-        _mouse(0x800, int(a["amount"]) * 120)
+        _mouse(0x800, n * 120)
     else:
-        _px(PX.wheel, int(a["amount"]))
+        _px(PX.wheel, n)
     time.sleep(0.3)
-    return "Scroll %s" % a["amount"]
+    return "Scroll %d" % n
 
 
 def _send_unicode(unit, up):
@@ -3364,9 +3372,9 @@ def click_element(a, ctx):
         raise ToolError("Primero lista los elementos de la ventana con ui_elements (o indica window).")
     it = None
     if a.get("index") not in (None, ""):
-        k = int(a["index"])
+        k = whole(a["index"]) or 0
         if not 1 <= k <= len(ui["items"]):
-            raise ToolError("No hay elemento %d: la lista tiene %d." % (k, len(ui["items"])))
+            raise ToolError("No hay elemento %s: la lista tiene %d." % (a["index"], len(ui["items"])))
         it = ui["items"][k - 1]
     elif a.get("name"):
         q = " ".join(str(a["name"]).split()).lower()
@@ -3458,7 +3466,7 @@ def window_action(a, ctx):
         raise ToolError("action debe ser maximize, minimize, restore, close, move o resize.")
     hwnd, title = _win(str(a["window"]), ctx, wait=2)
     _ui("focus")
-    g = lambda k: int(a[k]) if a.get(k) not in (None, "") else None
+    g = lambda k: whole(a.get(k))
     if not osys.WIN:
         _px(PX.window_action, hwnd, title, act, g("x"), g("y"), g("width"), g("height"))
     elif act in ("maximize", "minimize", "restore"):
@@ -3544,7 +3552,10 @@ def clipboard(a, ctx):
         clipboard_set(txt)
         return "Copiado al portapapeles (%d caracteres)." % len(txt)
     txt = clipboard_get()
-    return clip(txt, ctx.max_out) if txt else "El portapapeles no tiene texto."
+    if len(txt) > room(ctx):
+        full = spill(txt, "portapapeles")
+        return clip(txt, room(ctx, 200), "entero en %s: léelo por partes con read_file" % full if full else "")
+    return txt or "El portapapeles no tiene texto."
 
 
 # ---------------------------------------------------------------- navegador integrado de Jayth

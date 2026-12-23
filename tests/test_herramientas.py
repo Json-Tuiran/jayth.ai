@@ -710,6 +710,22 @@ class ControlDelEquipo(Base):
         self.assertLessEqual(len(t), 2000)
         self.assertRegex(t, r"y \d+ más: con filter")
 
+    def test_portapapeles_enorme(self):
+        texto = "".join("línea %d\n" % i for i in range(5000))
+        self.cambia(T, "clipboard_get", lambda: texto)
+        self.ctx.max_out = 0                                        # sin decidir: el presupuesto de siempre, no cero
+        t = self.usa("clipboard", action="read")
+        self.assertIn("línea 0\n", t)
+        self.assertGreater(len(t), 5000)
+        ruta = re.search(r"entero en (.+?\.txt)", t).group(1)
+        with open(ruta, encoding="utf-8") as f:
+            self.assertEqual(f.read(), texto)
+
+    def test_numeros_como_los_manda_el_modelo(self):
+        self.assertIn("amount debe ser", self.falla("scroll", amount="abajo"))
+        self.ctx.ui = {"window": "V", "hwnd": 1, "items": []}
+        self.assertIn("la lista tiene 0", self.falla("click_element", index="[3]"))
+
     def test_esperar_una_ventana(self):
         veces = []
         self.cambia(T, "_find_window", lambda q: (1, "Notas - prueba") if len(veces) > 1 else (veces.append(1), None))
