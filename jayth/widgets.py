@@ -90,15 +90,21 @@ class TightStack(QStackedWidget):
 
 
 class ScreenFit(QObject):
-    """Para toda la aplicación: al mostrarse un diálogo más grande que la pantalla, se encoge y se centra."""
+    """Para toda la aplicación: un diálogo crece lo mismo que la letra elegida (con «Muy grande» y el tamaño de siempre, todo
+    quedaba apretado) y, si es más grande que la pantalla, se encoge y se centra."""
 
     def eventFilter(self, obj, ev):
         if ev.type() == QEvent.Show and isinstance(obj, QDialog) and obj.isWindow():
             g = _screen_of(obj).availableGeometry()
             fr = obj.frameGeometry()
             extra_h, extra_w = fr.height() - obj.height(), fr.width() - obj.width()
-            w = min(obj.width(), g.width() - extra_w - 8)
-            h = min(obj.height(), g.height() - extra_h - 8)
+            f = 1.0
+            if obj.testAttribute(Qt.WA_Resized) and not obj.property("_crecido"):      # (los que se miden por su texto ya crecen solos)
+                from .theme import SCALE
+                f = max(1.0, SCALE[0])
+                obj.setProperty("_crecido", True)                                       # una vez: luego manda lo que haga el usuario
+            w = min(int(obj.width() * f), g.width() - extra_w - 8)
+            h = min(int(obj.height() * f), g.height() - extra_h - 8)
             if (w, h) != (obj.width(), obj.height()):
                 obj.resize(max(w, 200), max(h, 150))
                 fr = obj.frameGeometry()

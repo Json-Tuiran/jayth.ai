@@ -162,5 +162,37 @@ class Descargas(unittest.TestCase):
         self.assertEqual(veces, [0, 300000])
 
 
+class Ventanas(unittest.TestCase):
+    """Con la letra más grande, una ventana de tamaño fijo crece lo mismo; la que se mide por su texto, no crece dos veces."""
+
+    def test_crecen_con_la_letra(self):
+        from test_magnitude import APP
+        from PySide6.QtWidgets import QDialog, QLabel, QVBoxLayout
+        from jayth import theme, widgets
+        filtro, antes = widgets.ScreenFit(), theme.SCALE[0]
+        APP.installEventFilter(filtro)
+        self.addCleanup(APP.removeEventFilter, filtro)
+        self.addCleanup(theme.SCALE.__setitem__, 0, antes)
+        for letra, sale in ((1.0, (300, 200)), (1.3, (390, 260)), (0.9, (300, 200))):
+            theme.SCALE[0] = letra
+            d = QDialog()
+            d.resize(300, 200)
+            for _ in range(2):                       # la segunda vez que se enseña ya no crece más
+                d.show()
+                self.assertEqual((d.width(), d.height()), sale)
+                d.hide()
+            d.deleteLater()
+        theme.SCALE[0] = 1.3
+        d = QDialog()
+        QVBoxLayout(d).addWidget(QLabel("Un aviso que se mide por su texto"))
+        d.show()
+        self.assertLessEqual(d.width(), d.sizeHint().width() + 2)
+        d.resize(5000, 5000)
+        d.hide()
+        d.show()
+        self.assertLess(d.width(), APP.primaryScreen().availableGeometry().width())
+        d.close()
+
+
 if __name__ == "__main__":
     unittest.main()
