@@ -321,7 +321,7 @@ dans les deux cas ; s'il manque quelque chose, Jayth indique quoi installer.
   original (config.json + .safetensors), que Jayth convertit en GGUF sur l'ordinateur. On choisit la quantification
   (celle recommandée est marquée) et, si elle existe, la **vision** pour que le modèle voie les images et les captures.
 - **IA gratuite dans le cloud** (assistant de configuration, idéal sur les ordinateurs sans carte graphique) : la première option de « Choisissez le modèle ». On choisit le service (Gemini de Google ou Groq), **Ouvrir la page de la clé**, on crée la clé gratuite, on la colle et **Tester** : Jayth choisit un modèle rapide, vérifie qu'il répond et l'enregistre comme service dans **Modèles par API…** (la clé, chiffrée). Sur un ordinateur sans carte graphique qui accélère (ou un Mac à puce Apple de moins de 16 Go), l'assistant la recommande et la laisse cochée. Les actions ont toujours lieu sur l'ordinateur avec les mêmes autorisations ; les offres gratuites ont des limites quotidiennes et peuvent utiliser ce qui est envoyé pour améliorer leurs produits, donc pour des données privées mieux vaut un modèle local.
-- **Modèles par API…** : OpenAI, Claude, Gemini, Ollama, LM Studio ou un autre serveur compatible avec OpenAI (y
+- **Modèles par API…** : OpenAI, Claude, Gemini, Ollama, LM Studio, Magnitude ou un autre serveur compatible avec OpenAI (y
   compris le vôtre avec llama.cpp, vLLM ou SGLang, sur votre réseau ou via Tailscale : Jayth le traite comme votre
   propre serveur, sans clé). Aussi
   dans **Paramètres › Modèles › Fournisseur** (URL, nom du modèle et clé). Avec un modèle par API, Jayth demande au

@@ -3,7 +3,7 @@
 """Proveedores de modelos por API: servicios en la nube (OpenAI, Claude, Gemini, OpenRouter…) o servidores propios
 (Ollama, LM Studio, uno de la empresa) con formato compatible con OpenAI. Se pueden guardar varios y elegir sus
 modelos desde el mismo menú que los modelos locales. Las claves se guardan solo en este equipo."""
-import json, time, uuid, urllib.request, urllib.error
+import json, re, time, uuid, urllib.request, urllib.error
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QComboBox, QListWidget, QListWidgetItem, QFrame,
                                QMessageBox, QWidget, QScrollArea)
@@ -24,6 +24,7 @@ TEMPLATES = [
     ("xAI (Grok)", "https://api.x.ai/v1", "console.x.ai", []),
     (tr("Ollama (en este equipo)"), "http://127.0.0.1:11434/v1", "", []),
     (tr("LM Studio (en este equipo)"), "http://127.0.0.1:1234/v1", "", []),
+    (tr("Magnitude (en este equipo)"), "http://127.0.0.1:10100/inference/v1", "", []),
     (tr("Otro servidor compatible con OpenAI"), "", "", []),
 ]
 
@@ -104,8 +105,27 @@ def list_models(url, key, timeout=15):
     return sorted(chat or names, key=str.lower)
 
 
-def test_chat(url, key, model, timeout=40):
-    """Envía «hola» al modelo para comprobar que la clave y el nombre funcionan. Devuelve la respuesta o lanza RuntimeError."""
+def running(timeout=1.0):
+    """Direcciones de los servidores de TEMPLATES que están en marcha en este equipo (Ollama, LM Studio, Magnitude)."""
+    out = []
+    for _n, url, _w, _m in TEMPLATES:
+        if not url.startswith("http://127."):
+            continue
+        try:
+            req = urllib.request.Request(url + "/models", headers={"Authorization": "Bearer local", "User-Agent": APP_NAME})
+            j = json.loads(urllib.request.urlopen(req, timeout=timeout).read(4_000_000).decode("utf-8", "replace"))
+            if isinstance(j, dict) and isinstance(j.get("data", j.get("models")), list):      # no otra web en ese puerto
+                out.append(url)
+        except Exception:
+            pass
+    return out
+
+
+def test_chat(url, key, model, timeout=None):
+    """Envía «hola» al modelo para comprobar que la clave y el nombre funcionan. Devuelve la respuesta o lanza RuntimeError.
+    Un servidor propio carga el modelo con la primera petición (puede tardar minutos): se le espera más."""
+    from . import apis as API
+    timeout = timeout or (240 if API.is_local(url) else 40)
     payload = {"model": model, "messages": [{"role": "user", "content": "Responde solo: hola"}], "max_tokens": 300}
     req = urllib.request.Request(url.rstrip("/") + "/chat/completions", data=json.dumps(payload).encode("utf-8"),
                                  headers={"Content-Type": "application/json", "Authorization": "Bearer " + (key or "local"), "User-Agent": APP_NAME})
@@ -326,11 +346,31 @@ class ProvidersDialog(QDialog):
         foot.addWidget(btn(tr("Cerrar"), None, self.accept))
         v.addLayout(foot)
         root.addWidget(right, 1)
+        self.live = []                        # servidores en marcha en este equipo (se mira al abrir, en segundo plano)
         self._reload()
         if self.lst.count():
             self.lst.setCurrentRow(0)
         else:
             self._new()
+        run_bg(running, self._got_running)
+
+    def _got_running(self, urls):
+        """Señala en la lista los servidores locales en marcha y, al añadir uno, propone el primero sin guardar."""
+        self.live = [] if isinstance(urls, Exception) else list(urls)
+        for i in range(self.tpl.count()):
+            if self.tpl.itemData(i)[0] in self.live:
+                self.tpl.setItemText(i, "%s · %s" % (TEMPLATES[i][0], tr("en marcha")))
+        if self.cur is None:
+            self._offer_running()
+
+    def _offer_running(self):
+        have = {p["url"].rstrip("/") for p in saved()}
+        i = next((k for k in range(self.tpl.count()) if self.tpl.itemData(k)[0] in self.live and self.tpl.itemData(k)[0] not in have), -1)
+        if i < 0 or self.tpl.currentIndex() != 0 or self.e_key.text().strip():       # ya eligió otra cosa: no se toca
+            return
+        self.tpl.setCurrentIndex(i)
+        self._template(i)
+        self._fetch()
 
     # ---- lista de servicios
     def _reload(self, select=None):
@@ -377,10 +417,11 @@ class ProvidersDialog(QDialog):
         for w in (self.usage, self.b_usage, self.b_price):
             w.hide()
         self.msg.setText(tr("Elige el servicio, pega tu clave y pulsa «Ver modelos disponibles»."))
+        self._offer_running()
 
     def _template(self, i):
         url, where = self.tpl.itemData(i)
-        name = self.tpl.itemText(i).split(" (")[0]
+        name = re.split(r"\s*[(（]", TEMPLATES[i][0])[0]          # sin «(en este equipo)» (en japonés y chino, «（»)
         if self.cur is None or not self.e_name.text().strip():
             self.e_name.setText("" if not url else name)
         self.e_url.setText(url)

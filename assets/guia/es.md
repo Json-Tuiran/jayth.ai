@@ -280,7 +280,7 @@ instalar.
   .safetensors), que Jayth convierte a GGUF en el equipo. Se elige la cuantización (la recomendada va marcada) y, si
   existe, la **visión** para que el modelo vea imágenes y capturas.
 - **IA gratis en la nube** (asistente de configuración, ideal en equipos sin gráfica): primera opción de «Elige el modelo». Se elige el servicio (Gemini de Google o Groq), **Abrir la página de la clave**, se crea la clave gratis, se pega y **Probar**: Jayth elige un modelo rápido, comprueba que responde y lo guarda como un servicio de **Modelos por API…** (la clave, cifrada). En un equipo sin gráfica que acelere (o un Mac con chip Apple de menos de 16 GB) el asistente la recomienda y la deja marcada. Las acciones siguen ocurriendo en el equipo con los mismos permisos; los planes gratuitos tienen límites diarios y pueden usar lo enviado para mejorar sus productos, así que para datos privados conviene un modelo local.
-- **Modelos por API…**: OpenAI, Claude, Gemini, Ollama, LM Studio u otro servidor compatible con OpenAI (también uno
+- **Modelos por API…**: OpenAI, Claude, Gemini, Ollama, LM Studio, Magnitude u otro servidor compatible con OpenAI (también uno
   propio con llama.cpp, vLLM o SGLang, en tu red o por Tailscale: Jayth lo trata como servidor propio, sin clave). También en
   **Ajustes › Modelos › Proveedor** (URL, nombre del modelo y clave). Con un modelo por API, Jayth pregunta al servicio
   cuánto contexto y cuánta salida admite ese modelo y los usa (con un tope de 200 000 tokens por paso para contener el

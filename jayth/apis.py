@@ -73,6 +73,38 @@ def read_limits(obj):
     return _pick(obj, _CTX_KEYS), _pick(obj, _OUT_KEYS)
 
 
+_CARDS = {}                # (dirección, modelo) → {"eff": [niveles] o None, "vis": True/False/None}, si el servicio lo publica
+
+
+def read_card(obj):
+    """De la ficha de un modelo: los niveles de razonamiento que admite ([] = no razona; None = no lo dice) y si entiende
+    imágenes (None = no lo dice). Así las publican Magnitude y OpenRouter."""
+    if not isinstance(obj, dict):
+        return {"eff": None, "vis": None}
+    r, arch = obj.get("reasoning"), obj.get("architecture")
+    eff = r.get("supported_efforts") if isinstance(r, dict) else ([] if "supported_parameters" in obj else None)
+    mods = arch.get("input_modalities") if isinstance(arch, dict) else None
+    return {"eff": [str(x) for x in eff] if isinstance(eff, list) else None,
+            "vis": ("image" in mods) if isinstance(mods, list) and mods else None}
+
+
+def _note_card(url, model, obj):
+    c = read_card(obj)
+    if c["eff"] is not None or c["vis"] is not None:
+        _CARDS[(url, model)] = c
+
+
+def card(url, model):
+    """Lo que se sabe de la ficha del modelo (sin preguntar al servicio): {"eff", "vis"}."""
+    k = ((url or "").rstrip("/"), model or "")
+    if k in _CARDS:
+        return _CARDS[k]
+    with _LOCK:
+        _load()
+        got = _INFO.get("%s|%s" % k) or {}
+    return {"eff": got.get("eff"), "vis": got.get("vis")}
+
+
 def _get(url, key, timeout):
     headers = {"Authorization": "Bearer " + (key or "local"), "User-Agent": APP_NAME, "Accept": "application/json"}
     if "anthropic.com" in url:
@@ -89,6 +121,7 @@ def fetch(url, key, model, timeout=8):
         obj = _get(url + "/models/" + urllib.parse.quote(model, safe=""), key, timeout)
         ctx, out = read_limits(obj)
         _note_price(url, model, obj)
+        _note_card(url, model, obj)
     except Exception:
         pass
     if not ctx:
@@ -100,6 +133,7 @@ def fetch(url, key, model, timeout=8):
                     c, o = read_limits(it)
                     ctx, out = c or ctx, o or out
                     _note_price(url, model, it)
+                    _note_card(url, model, it)
                     break
         except Exception:
             pass
@@ -149,7 +183,9 @@ def limits(url, key, model, ask=False):
     with _LOCK:
         _load()
         got = dict(_INFO.get(k) or {})
-    if ask and model and (not got or time.time() - float(got.get("t") or 0) > 7 * 86400):
+    # Magnitude recorta el contexto según la memoria libre al cargar el modelo: su dato se renueva cada hora
+    age = 3600 if provider(url) == "magnitude" else 7 * 86400
+    if ask and model and (not got or time.time() - float(got.get("t") or 0) > age):
         ctx, out = fetch(url, key, model)
         if ctx or out or not got:
             got = {"ctx": ctx or int(got.get("ctx") or 0), "out": out or int(got.get("out") or 0),
@@ -157,6 +193,7 @@ def limits(url, key, model, ask=False):
             pr = _PRICES.get(((url or "").rstrip("/"), model))
             if pr:
                 got["pin"], got["pout"] = pr
+            got.update({k2: v for k2, v in card(url, model).items() if v is not None})
             with _LOCK:
                 _INFO[k] = got
                 _store()
@@ -223,7 +260,8 @@ def _host(base):
 
 def provider(base):
     """Qué servicio es: 'claude', 'openai', 'gemini', 'openrouter', 'deepseek', 'xai', 'groq', 'kimi', 'glm',
-    'dashscope', 'mistral', 'ollama', 'lmstudio', 'selfhosted' (llama.cpp, vLLM, SGLang… en la red propia) u 'other'."""
+    'dashscope', 'mistral', 'ollama', 'lmstudio', 'magnitude', 'selfhosted' (llama.cpp, vLLM, SGLang… en la red propia) u
+    'other'."""
     from . import claude as CL
     if CL.is_claude(base):
         return "claude"
@@ -232,12 +270,26 @@ def provider(base):
         if any(h == x or h.endswith("." + x) for x in hosts):
             return name
     if is_local(base):
+        u = urllib.parse.urlparse(base)
         try:
-            port = urllib.parse.urlparse(base).port
+            port = u.port
         except ValueError:
             port = None
+        if port == 10100 or u.path.startswith("/inference/"):         # su puerto o, si se cambió, su ruta propia
+            return "magnitude"
         return "ollama" if port == 11434 else "lmstudio" if port == 1234 else "selfhosted"
     return "other"
+
+
+# el nivel que se pide a un servicio que publica los suyos: el primero de la fila que el modelo admita
+_NEAREST = {"low": ("none", "minimal", "low", "medium", "high", "xhigh", "max", "adaptive"),
+            "medium": ("medium", "high", "low", "adaptive", "xhigh", "minimal", "max"),
+            "high": ("high", "xhigh", "max", "medium", "adaptive", "low", "minimal")}
+
+
+def nearest_effort(effort, offered):
+    """El nivel de `offered` más parecido al elegido en Jayth ('' si el modelo no razona)."""
+    return next((e for e in _NEAREST.get(effort, _NEAREST["medium"]) if e in (offered or [])), "")
 
 
 def effort_params(base, effort, model=""):
@@ -277,6 +329,10 @@ def effort_params(base, effort, model=""):
         return {"reasoning_effort": e, "include_reasoning": True}
     if p == "ollama":
         return {"reasoning_effort": "none" if low else effort}
+    if p == "magnitude":                                               # rechaza (400) dos controles a la vez y los niveles ajenos
+        eff = card(base, model)["eff"]
+        e = ("none" if low else effort) if eff is None else nearest_effort(effort, eff)
+        return {"reasoning_effort": e} if e else {}
     if p == "selfhosted":                                              # llama.cpp, vLLM, SGLang: lo de la plantilla y lo común
         return {"reasoning_effort": "none" if low else effort, "chat_template_kwargs": {"enable_thinking": not low}}
     if p == "lmstudio":
@@ -287,7 +343,7 @@ def effort_params(base, effort, model=""):
 def effort_dropped(base, model, params):
     """¿Ya rechazó este servicio todo lo que lleva el esfuerzo? (entonces se pide en las instrucciones)"""
     if not params:
-        return provider(base) == "lmstudio"
+        return provider(base) in ("lmstudio", "magnitude")
     r = _RULES.get((base, model))
     return bool(r) and all(k in r["drop"] for k in params)
 
@@ -358,7 +414,7 @@ def effort_support(base, model=""):
         return "levels", tr("Gemini lo recibe con su propia configuración de razonamiento, y Jayth le pide que lo muestre.")
     if p == "openrouter":
         return "levels", tr("OpenRouter lo traduce al ajuste propio de cada modelo; los que no razonan lo ignoran.")
-    if p in ("deepseek", "kimi", "glm", "dashscope"):
+    if p in ("deepseek", "kimi", "glm", "dashscope", "magnitude"):
         return "toggle", tr("En este servicio «Bajo» apaga el razonamiento (si el modelo lo permite) y «Medio» y «Alto» lo "
                             "encienden con más o menos profundidad.")
     return "unknown", tr("Se envía con el ajuste de esfuerzo habitual. Si el servicio no lo admite, Jayth deja de enviarlo y se "

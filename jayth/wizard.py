@@ -217,8 +217,8 @@ class SetupWizard(QDialog):
         w, v = self._page(tr("Elige el modelo"), tr("Puedes usar cualquier modelo en formato GGUF. Luego podrás añadir más desde «Modelos»."))
         self.r_cloud = QRadioButton(tr("Usar una IA gratis en la nube (rápida en cualquier equipo; necesita internet)"))
         self.r_hf = QRadioButton(tr("Descargar un modelo de Hugging Face"))
-        self.r_file = QRadioButton(tr("Usar un modelo que ya tengo (GGUF, original de Hugging Face, Ollama o LM Studio)"))
-        self.r_ext = QRadioButton(tr("Conectar a un servidor externo compatible con OpenAI (Ollama, LM Studio, otro PC…)"))
+        self.r_file = QRadioButton(tr("Usar un modelo que ya tengo (GGUF, original de Hugging Face, Ollama, LM Studio o Magnitude)"))
+        self.r_ext = QRadioButton(tr("Conectar a un servidor externo compatible con OpenAI (Ollama, LM Studio, Magnitude, otro PC…)"))
         grp = QButtonGroup(w)
         for r, ico in ((self.r_cloud, "herr_espacio_mundo"), (self.r_hf, "acc_descargar"), (self.r_file, "act_carpeta_abierta"),
                        (self.r_ext, "hub_conectar")):
@@ -334,7 +334,7 @@ class SetupWizard(QDialog):
         mrow.addWidget(btn(tr("Archivo…"), cb=self._pick_file))
         mrow.addWidget(btn(tr("Carpeta…"), cb=self._pick_folder))
         self.found = QComboBox()
-        self.found.addItem(tr("Buscando modelos de Ollama y LM Studio…"), None)
+        self.found.addItem(tr("Buscando modelos de otros programas…"), None)
         self.found.activated.connect(self._use_found)
         fv.addRow(tr("Encontrados:"), self.found)
         fv.addRow(tr("Modelo:"), mrow)
@@ -918,7 +918,7 @@ class SetupWizard(QDialog):
         self.go(self.p_done)
         return True
 
-    # --- modelo que ya tengo: GGUF, carpeta original de Hugging Face, Ollama o LM Studio
+    # --- modelo que ya tengo: GGUF, carpeta original de Hugging Face, Ollama, LM Studio o Magnitude
     def _pick_file(self):
         p, _ = QFileDialog.getOpenFileName(self, tr("Elegir modelo"), os.path.dirname(self.f_model.text()) or os.path.expanduser("~"),
                                            tr("Modelos (*.gguf *.safetensors config.json);;Todos (*.*)"))
@@ -933,7 +933,7 @@ class SetupWizard(QDialog):
     def _got_found(self, items):
         self.found.clear()
         if isinstance(items, Exception) or not items:
-            self.found.addItem(tr("No hay modelos de Ollama ni de LM Studio en este equipo"), None)
+            self.found.addItem(tr("No hay modelos de otros programas en este equipo"), None)
             self.found.setEnabled(False)
             return
         self.found.addItem(tr("Elige uno (%d encontrados)…") % len(items), None)

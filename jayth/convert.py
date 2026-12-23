@@ -6,7 +6,7 @@
   con el convertidor oficial de llama.cpp (convert_hf_to_gguf.py) y se reduce a la variante elegida con llama-quantize.
   Funciona en Windows, macOS y Linux, con o sin GPU. Las herramientas se preparan una sola vez en la carpeta de Jayth
   (Python aislado con uv; no toca el sistema) y coinciden con la version de llama.cpp instalada.
-- Ollama y LM Studio guardan sus modelos en GGUF: se usan tal cual, sin copiarlos.
+- Ollama, LM Studio y Magnitude guardan sus modelos en GGUF: se usan tal cual, sin copiarlos.
 - AWQ, GPTQ, EXL2, ONNX o MLX ya cuantizados no los lee llama.cpp: se explica que motor los ejecuta (servidor externo).
 """
 import os, re, sys, json, glob, time, shutil, platform, subprocess, threading
@@ -101,7 +101,7 @@ def target_size(params, quant):
     return params * bpw / 8 + 0.3 * 1024 ** 3
 
 
-# ---------------------------------------------------------------- modelos de Ollama y LM Studio (ya son GGUF)
+# ---------------------------------------------------------------- modelos de Ollama, LM Studio y Magnitude (ya son GGUF)
 def ollama_models():
     """Modelos descargados con Ollama: su peso es un GGUF dentro de ~/.ollama/models/blobs (se usa sin copiarlo)."""
     root = os.environ.get("OLLAMA_MODELS") or os.path.join(os.path.expanduser("~"), ".ollama", "models")
@@ -135,9 +135,28 @@ def lmstudio_models():
     return out
 
 
+def magnitude_models():
+    """Modelos descargados con Magnitude: GGUF en ~/.magnitude/models/hub, ordenados como en Hugging Face. Fuera lo que no
+    es un modelo para conversar: el proyector de visión, los pequeños que solo adelantan palabras («drafters») y las
+    partes que siguen a la primera de un modelo partido."""
+    root = os.path.join(os.path.expanduser("~"), ".magnitude", "models", "hub")
+    out = []
+    for g in glob.glob(os.path.join(root, "models--*", "snapshots", "*", "**", "*.gguf"), recursive=True):
+        low = os.path.basename(g).lower()
+        part = re.search(r"-(\d{5})-of-(\d{5})\.gguf$", low)
+        if re.search(r"mmproj|draft|dflash|eagle", low) or (part and int(part.group(1)) > 1) or not os.path.isfile(g):
+            continue
+        d = os.path.dirname(g)
+        size = sum(os.path.getsize(x) for x in glob.glob(os.path.join(glob.escape(d), "*.gguf"))
+                   if part and os.path.basename(x).lower().startswith(low[:part.start()])) or os.path.getsize(g)
+        mm = [x for x in glob.glob(os.path.join(glob.escape(d), "*.gguf")) if "mmproj" in os.path.basename(x).lower()]
+        out.append({"source": "Magnitude", "name": pretty_name(os.path.basename(g)), "path": g, "mmproj": mm[0] if mm else "", "size": size})
+    return out
+
+
 def other_apps_models():
     try:
-        return ollama_models() + lmstudio_models()
+        return ollama_models() + lmstudio_models() + magnitude_models()
     except Exception:
         return []
 

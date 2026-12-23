@@ -49,7 +49,7 @@ Cada enlace baja directamente la última versión para ese sistema. Todas las ve
   cuenta (inicias sesión en su página; Jayth no ve tu contraseña y guarda el permiso cifrado). Lo que cambie algo en tu
   cuenta —enviar, publicar, gastar créditos— siempre te lo pregunta.
 - **Cualquier modelo:** descarga GGUF de Hugging Face desde la propia app (lista las cuantizaciones y marca cuáles caben
-  en tu equipo), usa un `.gguf` que ya tengas, o conéctate a un servidor compatible con OpenAI (Ollama, LM Studio, vLLM,
+  en tu equipo), usa un `.gguf` que ya tengas, o conéctate a un servidor compatible con OpenAI (Ollama, LM Studio, Magnitude, vLLM,
   SGLang, llama.cpp; en tu red o por Tailscale). Con modelos enormes, como Kimi K3, reparte uno entre varios ordenadores.
 - **Audio, vídeo y voz:** el visor de archivos y el lienzo reproducen audio y vídeo, y te lee las respuestas en voz alta
   con voces naturales que funcionan sin internet (Kokoro: de mujer y de hombre, en español e inglés) o con las de
@@ -256,7 +256,7 @@ gráfica. Con más potencia, respuestas más rápidas y modelos más capaces, qu
 El asistente del primer arranque muestra qué modelos caben en tu equipo y su velocidad aproximada, y **Optimizar para
 este equipo** (Ajustes › Rendimiento) mide el tuyo y elige la configuración más rápida.
 
-¿Ya tienes tu propio servidor de modelos (llama.cpp, vLLM, SGLang, Ollama o LM Studio) en tu red o por Tailscale?
+¿Ya tienes tu propio servidor de modelos (llama.cpp, vLLM, SGLang, Ollama, LM Studio o Magnitude) en tu red o por Tailscale?
 Conéctalo en **Modelos por API › Otro servidor compatible con OpenAI**: Jayth lo trata como un servidor propio (sin clave
 obligatoria y con el esfuerzo de razonamiento que admita).
 

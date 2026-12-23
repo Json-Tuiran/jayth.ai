@@ -606,11 +606,12 @@ No ves imágenes: comprueba tu trabajo por la salida y los errores. Para manejar
 
 
 def can_see(cfg):
-    """¿El modelo activo entiende imágenes? (local: tiene proyector de visión; externo: se supone que sí)."""
+    """¿El modelo activo entiende imágenes? (local: tiene proyector de visión; externo: se supone que sí, salvo que la
+    ficha que publica su servicio diga que no)."""
     if not cfg.get("vision", True):
         return False
     if cfg.get("llm_mode") == "external":
-        return True
+        return API.card(cfg.get("external_url") or "", cfg.get("external_model") or "")["vis"] is not False
     m = next((x for x in cfg.get("models") or [] if x.get("id") == cfg.get("active_model")), None)
     return bool(m and m.get("mmproj") and os.path.isfile(m["mmproj"]))
 

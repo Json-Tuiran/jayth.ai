@@ -802,7 +802,8 @@ class SettingsDialog(QDialog):
         self.field(v, "llm_mode", tr("¿Qué motor usa el agente?"), "choice",
                    choices=[(tr("Local: llama.cpp en este equipo"), "local"), (tr("Servidor externo compatible con OpenAI"), "external")])
         self.field(v, "external_url", tr("URL del servidor externo (termina en /v1)"), "text", placeholder="http://127.0.0.1:11434/v1",
-                   help=tr("Ollama: http://127.0.0.1:11434/v1 · LM Studio: http://127.0.0.1:1234/v1 · otro PC de tu red: http://IP:puerto/v1"))
+                   help=tr("Ollama: http://127.0.0.1:11434/v1 · LM Studio: http://127.0.0.1:1234/v1 · Magnitude: "
+                                 "http://127.0.0.1:10100/inference/v1 · otro PC de tu red: http://IP:puerto/v1"))
         self.field(v, "external_model", tr("Nombre del modelo en ese servidor"), "text", placeholder="qwen3:8b")
         self.field(v, "external_key", tr("Clave de API (si el servidor la pide)"), "secret")
         res = lbl("", "faint")

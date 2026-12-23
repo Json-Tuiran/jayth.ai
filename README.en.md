@@ -53,7 +53,7 @@ Each link downloads the latest version for that system. All versions and their n
   own account (you sign in on their page; Jayth never sees your password and keeps the permission encrypted). Anything
   that changes something in your account —sending, publishing, spending credits— always asks you first.
 - **Any model:** download GGUF models from Hugging Face inside the app (it lists the quantizations and marks which ones
-  fit your machine), use a `.gguf` you already have, or connect to an OpenAI-compatible server (Ollama, LM Studio, vLLM,
+  fit your machine), use a `.gguf` you already have, or connect to an OpenAI-compatible server (Ollama, LM Studio, Magnitude, vLLM,
   SGLang, llama.cpp; on your network or over Tailscale). For huge models like Kimi K3, it splits one across several computers.
 - **Audio, video and voice:** the file viewer and the canvas play audio and video, and it reads its answers aloud with
   natural voices that work offline (Kokoro: female and male, in English and Spanish) or with Microsoft Azure voices using
@@ -255,7 +255,7 @@ card. More power means faster answers and more capable models, which are the one
 On first launch, the setup assistant shows which models fit your computer and their approximate speed, and **Optimize
 for this computer** (Settings › Performance) measures yours and picks the fastest settings.
 
-Already running your own model server (llama.cpp, vLLM, SGLang, Ollama or LM Studio) on your network or over Tailscale?
+Already running your own model server (llama.cpp, vLLM, SGLang, Ollama, LM Studio or Magnitude) on your network or over Tailscale?
 Connect it under **API models › Other OpenAI-compatible server**: Jayth treats it as your own server (no key required,
 and with whatever reasoning effort it supports).
 

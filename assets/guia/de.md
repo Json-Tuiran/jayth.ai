@@ -312,7 +312,7 @@ funktioniert in beiden gleich; fehlt etwas, sagt Jayth, was zu installieren ist.
   (config.json + .safetensors), das Jayth auf dem Computer in GGUF umwandelt. Du wählst die Quantisierung (die
   empfohlene ist markiert) und, falls vorhanden, **Vision**, damit das Modell Bilder und Screenshots sieht.
 - **Kostenlose Cloud-KI** (Einrichtungsassistent, ideal auf Computern ohne Grafikkarte): die erste Option unter „Wähle das Modell“. Man wählt den Dienst (Gemini von Google oder Groq), **Schlüsselseite öffnen**, erstellt den kostenlosen Schlüssel, fügt ihn ein und **Testen**: Jayth wählt ein schnelles Modell, prüft, ob es antwortet, und speichert es als Dienst unter **API-Modelle…** (den Schlüssel verschlüsselt). Auf einem Computer ohne beschleunigende Grafikkarte (oder einem Mac mit Apple-Chip und weniger als 16 GB) empfiehlt der Assistent sie und wählt sie vor. Die Aktionen laufen weiter auf dem Computer mit denselben Berechtigungen; kostenlose Tarife haben Tageslimits und dürfen das Gesendete zur Verbesserung ihrer Produkte nutzen, daher ist für private Daten ein lokales Modell besser.
-- **API-Modelle…**: OpenAI, Claude, Gemini, Ollama, LM Studio oder ein anderer OpenAI-kompatibler Server (auch ein
+- **API-Modelle…**: OpenAI, Claude, Gemini, Ollama, LM Studio, Magnitude oder ein anderer OpenAI-kompatibler Server (auch ein
   eigener mit llama.cpp, vLLM oder SGLang, in deinem Netzwerk oder über Tailscale: Jayth behandelt ihn als eigenen
   Server, ohne Schlüssel). Auch unter
   **Einstellungen › Modelle › Anbieter** (URL, Modellname und Schlüssel). Bei einem API-Modell fragt Jayth den
