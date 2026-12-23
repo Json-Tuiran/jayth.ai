@@ -247,7 +247,12 @@ def ensure_tools(llama_exe, progress=None, stop=None):
     if not os.path.isfile(uv):
         asset = _uv_asset()
         dl = os.path.join(TOOLS, "downloads", asset)
-        download("https://github.com/astral-sh/uv/releases/latest/download/" + asset, dl, 0, "", lambda d, t, ph: pr(d, t, "uv: " + ph), stop)
+        url = "https://github.com/astral-sh/uv/releases/latest/download/" + asset
+        try:                                 # (uno a medias o de una versión anterior no coincidiría con la huella de ahora)
+            os.remove(dl)
+        except OSError:
+            pass
+        download(url, dl, 0, osys.published_sha256(url + ".sha256"), lambda d, t, ph: pr(d, t, "uv: " + ph), stop)
         tmp = os.path.join(TOOLS, "uv_tmp")
         extract_archive(dl, tmp)
         found = next((os.path.join(r, f) for r, _, fs in os.walk(tmp) for f in fs if f == osys.exe("uv")), None)

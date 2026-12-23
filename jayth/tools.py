@@ -531,6 +531,19 @@ def _printable(s):
     return s.encode("utf-8", "surrogatepass").decode("utf-8", "replace") if any("\ud800" <= c <= "\udfff" for c in s) else s
 
 
+def decode_file(raw):
+    """El principio de un archivo de texto (sus primeros bytes), con sus tildes, también si es ANSI o UTF-16. None si es binario."""
+    for cut in range(4):                                 # (la última letra pudo quedar partida)
+        got = _decode_keep(raw[:len(raw) - cut])
+        if got and got[1] == "utf-8" and got[3] == "strict":
+            break
+    else:
+        got = _decode_keep(raw) or _decode_keep(raw[:len(raw) // 2 * 2])
+    if got is None:
+        return None
+    return re.sub("[\ud800-\udfff]", "\ufffd", got[0]).replace("\r\n", "\n")
+
+
 def read_text_keep(path):
     """Lee un archivo de texto y recuerda cómo estaba guardado. Devuelve (texto, info): el texto con «\\n» como fin de línea y
     sin BOM, e info = {encoding, bom, eol, errors, mixed} para dársela tal cual a write_text_keep. ValueError si es binario."""

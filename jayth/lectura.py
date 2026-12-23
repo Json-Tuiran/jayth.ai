@@ -1061,6 +1061,19 @@ def full_text(path, ocr=False, stop=None):
     return open_document(path).full(ocr, stop)
 
 
+def excerpt(path, limit):
+    """Lo que se adjunta a un mensaje: (texto, qué falta o ""). Las páginas escaneadas no se reconocen aquí (el mensaje se está
+    enviando y puede tardar minutos): se dice cuáles son, y el agente las lee si le hacen falta."""
+    d = open_document(path)
+    r = d.read(max(1, int(limit)), ocr=False)
+    more = []
+    if r["next"] is not None:
+        more.append("solo se ve el principio: sigue con read_document y start=%d" % r["next"])
+    if getattr(d, "scanned", None):
+        more.append("hay páginas escaneadas (%s): read_document lee su texto" % ", ".join(str(i + 1) for i in sorted(d.scanned)[:20]))
+    return r["text"], "; ".join(more)
+
+
 def read_document(path, limit=60000, start=0, stop=None):
     """Un trozo del texto; si queda más, lo dice al final con el `start` por el que seguir."""
     d = open_document(path)

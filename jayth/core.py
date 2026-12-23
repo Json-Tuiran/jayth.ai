@@ -2850,26 +2850,24 @@ def attachments_text(files, limit=TEXT_LIMIT):
     """Texto de los documentos adjuntos para incluirlo en el mensaje (con su nombre como encabezado). De cada uno, `limit`
     caracteres como mucho; si no cabe entero se dice y se explica cómo leer el resto (antes se cortaba sin avisar, y el
     agente contestaba como si lo hubiera leído todo)."""
-    from . import harness
+    from . import lectura
     out = []
     for p in files or []:
         name, more = os.path.basename(p), ""
         try:
-            if os.path.splitext(p)[1].lower() in (".docx", ".docm", ".pptx", ".xlsx", ".xlsm", ".pdf"):
-                txt = harness.read_document(p, limit + 1)
-                if len(txt) > limit:
-                    more = "solo se ve el principio de este documento: lee el resto con read_document"
+            if os.path.splitext(p)[1].lower() in A.T.DOC_EXTS:
+                txt, more = lectura.excerpt(p, limit)
             else:
                 with open(p, "rb") as f:
                     raw = f.read(limit * 4 + 4)
-                if b"\0" in raw[:4096]:
+                txt = A.T.decode_file(raw)
+                if txt is None:
                     txt = "(archivo binario: no se puede leer como texto; ruta %s)" % p
                 else:
-                    txt = raw.decode("utf-8", "replace")
                     if len(txt) > limit:
                         txt = txt[:limit].rsplit("\n", 1)[0] if "\n" in txt[:limit] else txt[:limit]
                         more = "solo se ve hasta la línea %d: lee el resto con read_file desde ahí" % (txt.count("\n") + 1)
         except Exception as e:
             txt = "(no se pudo leer: %s)" % e
-        out.append("### %s\nRuta: %s\n```\n%s\n```%s" % (name, p, txt[:limit], "\n(Cortado: %s.)" % more if more else ""))
+        out.append("### %s\nRuta: %s\n```\n%s\n```%s" % (name, p, txt[:limit], "\n(Aviso de Jayth: %s.)" % more if more else ""))
     return "\n\n".join(out)

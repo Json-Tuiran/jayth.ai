@@ -539,6 +539,7 @@ def bg_start(command, cwd):
                 continue
             rec["lines"].append(line)
             del rec["lines"][:-2000]
+        p.stdout.close()
     threading.Thread(target=reader, daemon=True).start()
     BG[pid] = rec
     return pid

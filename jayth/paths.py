@@ -52,7 +52,6 @@ MODELS_DEFAULT = os.path.join(HOME, "models")
 WORKSPACE_DEFAULT = os.path.join(osys.documents_dir(), "Jayth")
 ASSETS = os.path.join(RES_DIR, "assets")
 ICON = os.path.join(ASSETS, "icon.ico" if osys.WIN else "icon.png")
-WEB_DIR = os.path.join(RES_DIR, "web")
 
 
 def ensure():

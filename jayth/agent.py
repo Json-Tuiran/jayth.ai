@@ -613,7 +613,7 @@ def detect_groups(text, cfg=None, files=(), images=()):
     pedir más con use_tools)."""
     t = _fold(text)
     out = [g for g, pat in _HINTS.items() if re.search(pat, t)]
-    if any(os.path.splitext(f)[1].lower() in (".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pdf", ".csv") for f in files or ()):
+    if any(os.path.splitext(f)[1].lower() in T.DOC_EXTS + (".csv",) for f in files or ()):
         out.append("documentos")
     if images:
         out.append("documentos")
@@ -1727,6 +1727,9 @@ class Run:
         changed = isinstance(fix, dict) and (fix.get("tools"), fix.get("small")) != (how["tools"], how["small"])
         self.s["_tools_how"] = c["_prof_fix"] = how
         self.ctx.max_out = self.prof["tool_output"]
+        vis = can_see(c)                 # (de un servicio que no lo dice no se sabe: None, y entonces se le mandan)
+        self.ctx.extras.update(images=self.prof["per_action"], vision=vis if not external or not vis else
+                               API.card(c.get("external_url") or "", c.get("external_model") or "")["vis"])
         return changed
 
     def _freeze(self):
@@ -3321,7 +3324,7 @@ class Run:
                                 f.write(one)
                             names.append(n)
                             seen += hashlib.sha1(one).hexdigest()
-                        images += names[:2]                  # el modelo ve como mucho dos por acción (cada imagen gasta contexto)
+                        images += names[:self.prof["per_action"]]      # las que ve el modelo por acción: cada una gasta contexto
                         name = names[0] if names else None
                         if len(names) > 1:
                             extra = dict(extra, images=names)    # la interfaz las muestra todas
