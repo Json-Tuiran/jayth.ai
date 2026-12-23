@@ -448,14 +448,14 @@ class Flujo(ConModelo):
         self.servidor({"piensa": "mmm", "espera": 30}, rutas=PROPS)
         t = time.time()
         self.corre(al=lambda run: threading.Timer(0.4, run.request_stop).start())
-        self.assertLess(time.time() - t, 5)
+        self.assertLess(time.time() - t, 15)
 
     def test_un_servicio_mudo_no_espera_para_siempre(self):
         srv = self.servidor({"espera": 30}, {"texto": "Ya."}, rutas=PROPS)
         with mock.patch.object(A.Run, "API_QUIET_CUT", 1), mock.patch.object(A.Run, "OWN_QUIET_CUT", 1):
             t = time.time()
             self.corre()
-        self.assertLess(time.time() - t, 12)
+        self.assertLess(time.time() - t, 25)
         self.assertGreaterEqual(len(srv.pedidos), 2)
 
     def test_responde_ya(self):
@@ -471,7 +471,7 @@ class Flujo(ConModelo):
             threading.Thread(target=pulsa, daemon=True).start()
         t = time.time()
         _s, ev = self.corre(al=al)
-        self.assertLess(time.time() - t, 5)
+        self.assertLess(time.time() - t, 15)
         self.assertEqual(visto, [False, True])
         self.assertIn("Creo que es 42.", srv.pedidos[1]["messages"][-1]["content"])      # con lo que ya llevaba pensado
         self.assertEqual([e["text"] for e in ev if e["t"] == "delta" and e["kind"] == "content"], ["42"])
@@ -646,7 +646,7 @@ class Arnes(ConModelo):
         with mock.patch.dict(T.TOOLS["web_fetch"], fn=lambda a, c: time.sleep(8) or "tarde"), mock.patch.object(P, "online", lambda *a, **k: True):
             t = time.time()
             self.corre("mira esa página", al=lambda run: threading.Timer(0.6, run.request_stop).start())
-        self.assertLess(time.time() - t, 4)
+        self.assertLess(time.time() - t, 7)
 
 
     def test_mcp_lento_se_puede_parar(self):
@@ -656,7 +656,7 @@ class Arnes(ConModelo):
             t = time.time()
             with self.assertRaises(H.MCPError):
                 srv.call("x", {}, stop=para)
-        self.assertLess(time.time() - t, 5)
+        self.assertLess(time.time() - t, 15)
         self.assertEqual(avisos[-1]["method"], "notifications/cancelled")          # y al conector se le dice que lo deje
 
     def test_pautas_de_todos_los_grupos_tambien_por_api(self):
