@@ -345,6 +345,26 @@ def claimed_missing(text, ctx, limit=3000):
     return out
 
 
+def near_name(made, asked):
+    """El nombre de `asked` que quiso escribir el modelo al crear `made` («saldoudo.txt» cuando le pidieron «saludo.txt»), o ''.
+    No cuentan los que solo cambian de número (informe1, informe2) ni los que alargan a otro (informe_final): son otros."""
+    low = made.lower()
+    if low in {a.lower() for a in asked}:
+        return ""
+    stem, ext = os.path.splitext(low)
+    best, top = "", 0.8
+    for a in asked:
+        st, e = os.path.splitext(a.lower())
+        if e != ext or st in stem or stem in st or re.sub(r"\d+", "", st) == re.sub(r"\d+", "", stem):
+            continue
+        r = difflib.SequenceMatcher(None, stem, st).ratio()
+        if r >= top:
+            best, top = a, r
+    return best
+
+
+MISSPELT = "le diste el nombre «%s» y el usuario pidió «%s». Si es ese archivo, cámbiale el nombre con move_path; si es otro a propósito, sigue."
+
 NUDGE_EMPTY = ("[Aviso automático de Jayth, no lo escribió el usuario] Tu última respuesta llegó vacía. Sigue con la tarea donde "
                "la dejaste, con las herramientas que hagan falta, o, si ya terminaste, da el resultado al usuario, en su idioma. "
                "No respondas a este aviso ni lo menciones.")
@@ -1666,6 +1686,7 @@ class Run:
         self._effects = 0                 # acciones con efectos ejecutadas (repetir algo tras ellas no es un bucle)
         self._sig_epoch, self._sig_last = {}, {}
         self.truncated = False
+        self._asked, self._made = [], []  # nombres de archivo que escribió el usuario en este turno, y los que creó el agente
         self._tainted = ""                # contenido de fuera que intentó dar órdenes (ver _external)
         self._deltas = 0                  # trozos de respuesta recibidos (si ya llegó algo, un error no se reintenta: se duplicaría)
         self._claim_nudged = False        # ya se le dijo que lo que afirma haber hecho no existe (ver claimed_missing)
@@ -2583,6 +2604,8 @@ class Run:
                     extra["undo"] = True
             except Exception:
                 pass
+        new = [p for p in self._files_of(name, args) if not os.path.exists(p)] if tool["category"] == "write" and self._asked and \
+            name != "replace_in_files" else []
         if tool["category"] == "control":
             T.CONTROL_RUN = self                     # el botón «Parar» del aviso en pantalla detiene esta tarea
         if not query:
@@ -2602,6 +2625,12 @@ class Run:
                 r = self._abandonable(lambda: tool["fn"](args, ctx))
             else:
                 r = tool["fn"](args, ctx)
+            for p in new:                            # un modelo pequeño a veces copia mal el nombre que le dieron
+                made = os.path.basename(p)
+                want = near_name(made, self._asked) if os.path.isfile(p) else ""
+                self._made.append(made)
+                if want and not os.path.exists(os.path.join(os.path.dirname(p), want)):
+                    note += "\n[Nota de Jayth: " + MISSPELT % (made, want) + "]"
             if extra.get("undo"):                    # para que el propio modelo pueda deshacerla (undo_changes)
                 self.s.setdefault("_undo", []).append({"cid": cid, "name": name})
                 del self.s["_undo"][:-200]
@@ -2965,6 +2994,7 @@ class Run:
             body += "\n\n[Aviso de Jayth: " + CUT_SHORT[how] + ((" El error fue: «%s»." % err) if how == "error" and err else "") + "]"
         self.s["_turn_open"] = True
         self._failed = False
+        self._asked, self._made = list(dict.fromkeys(os.path.basename(f.replace("\\", "/")) for f in _FILE_RX.findall(text or ""))), []
         self._tainted = self.cfg.get("_taint") or ""     # (un ayudante hereda la alarma de quien le encarga)
         content = body if not image_names else [{"type": "text", "text": body}] + [{"type": "image_ref", "name": n} for n in image_names]
         # _attach: los adjuntos tal cual, para reintentar o editar sin arrastrar los avisos que Jayth añadió al mensaje
@@ -3248,7 +3278,11 @@ class Run:
                         shown = ", ".join("«%s»" % m for m in miss[:3])
                         if not self._claim_nudged:
                             self._claim_nudged = True
-                            msgs.append({"role": "user", "_auto": True, "content": NUDGE_CLAIM % ", ".join(miss[:5])})
+                            say = NUDGE_CLAIM % ", ".join(miss[:5])
+                            for m in miss[:5]:          # existe, pero con el nombre mal escrito: se le dice cuál es
+                                made = next((x for x in self._made if near_name(x, [os.path.basename(m)])), "")
+                                say += (" [Ojo: " + MISSPELT % (made, os.path.basename(m)) + "]") if made else ""
+                            msgs.append({"role": "user", "_auto": True, "content": say})
                             self.emit({"t": "info", "text": tr("El modelo dice haber creado %s, pero no existe: se lo indico para que "
                                                                "lo haga de verdad.") % shown})
                             continue

@@ -696,6 +696,28 @@ class Arnes(ConModelo):
                 con, _p, _v = API.connection(casa)
                 self.assertNotEqual(con.host, "proxy.empresa", casa)
 
+    def test_nombre_mal_copiado_se_le_dice(self):
+        """Visto con un modelo de 2B de verdad: le pidieron «saludo.txt», creó «saldoudo.txt» y no salía de ahí."""
+        self.assertEqual(A.near_name("saldoudo.txt", ["saludo.txt"]), "saludo.txt")
+        for otro, pedido in (("saludo.txt", "saludo.txt"), ("informe2.txt", "informe1.txt"), ("informe_final.txt", "informe.txt"),
+                             ("saludo.md", "saludo.txt"), ("cliente.py", "servidor.py")):
+            self.assertEqual(A.near_name(otro, [pedido]), "", (otro, pedido))
+        srv = self.servidor({"acciones": [("write_file", {"path": "saldoudo.txt", "content": "hola"})]},
+                            {"acciones": [("move_path", {"source": "saldoudo.txt", "dest": "saludo.txt"})]},
+                            {"texto": "He creado el archivo `saludo.txt`."})
+        s, evs = self.corre("Crea el archivo saludo.txt con el texto hola")
+        r = self.resultados(s)
+        self.assertIn("«saludo.txt»", r[0]["content"])
+        self.assertNotIn("Nota de Jayth", r[1]["content"])
+        self.assertEqual(os.listdir(self.trabajo), ["saludo.txt"])
+        self.assertEqual(len(srv.pedidos), 3)
+
+    def test_nombre_mal_copiado_en_el_aviso_de_que_no_existe(self):
+        srv = self.servidor({"acciones": [("write_file", {"path": "saldoudo.txt", "content": "hola"})]},
+                            {"texto": "He creado el archivo `saludo.txt`."}, {"texto": "Se llama saldoudo.txt."})
+        self.corre("Crea el archivo saludo.txt con el texto hola")
+        self.assertIn("«saldoudo.txt»", srv.pedidos[2]["messages"][-1]["content"])
+
 
 class Permisos(ConModelo):
     def test_comandos_seguros(self):
