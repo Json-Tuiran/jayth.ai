@@ -31,7 +31,12 @@ EOF
 chmod +x "$APPDIR/AppRun"
 
 TOOL="build/appimagetool-$ARCH.AppImage"
-[ -f "$TOOL" ] || curl -fsSL -o "$TOOL" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$ARCH.AppImage"
+[ -f "$TOOL" ] || curl -fsSL -o "$TOOL" "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$ARCH.AppImage"
+case "$ARCH" in                                    # versión fija y comprobada: es quien arma lo que se publica
+  x86_64) SUMA=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 ;;
+  aarch64) SUMA=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158 ;;
+esac
+echo "$SUMA  $TOOL" | sha256sum -c - >/dev/null || { rm -f "$TOOL"; echo "appimagetool no coincide con su huella"; exit 1; }
 chmod +x "$TOOL"
 ARCH="$ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --no-appstream "$APPDIR" "dist/Jayth-$VERSION-linux-$ARCH.AppImage"
 
