@@ -1943,7 +1943,8 @@ def _housekeeping():
     time.sleep(20)
     try:
         from . import harness, consumo
-        harness.prune_snapshots(set(SESSIONS))
+        # (también las que están en el disco aunque no se hayan podido cargar: sus copias siguen haciendo falta)
+        harness.prune_snapshots(set(SESSIONS) | {n.split(".")[0] for n in os.listdir(paths.SESS_DIR)})
         consumo.prune()
     except Exception:
         pass
@@ -2144,7 +2145,10 @@ class LLM:
         kv = (int(c.get("kv") or 0) * _KV_BYTES.get(kv_type(cfg, m), 2.0) + 2048) * effective_ctx(cfg, m)
         if not vram or _model_weight(cfg, m) + kv <= vram - GB:
             return []                               # cabe entero: ya va todo en la gráfica
-        return ["--moe-cache-fit"] if how == "fit" else ["--moe-cache-mib", str(int(max(512 << 20, (vram - GB - kv) / 2)) >> 20)]
+        if how == "fit":
+            return ["--moe-cache-fit"]              # el motor calcula cuánto, según la memoria libre
+        # sin ese cálculo: los expertos en la RAM, lo demás en la gráfica y, de lo que quede en ella, la mitad para guardarlos
+        return ["--cpu-moe", "-ngl", "999", "--moe-cache-mib", str(int(max(512 << 20, (vram - GB - kv) / 2)) >> 20)]
 
     def command(self, cfg=None, share=False):
         """La orden para encender el modelo. share: abierto a la red (start() le pone clave; sin ella no se abre nunca)."""
