@@ -55,6 +55,10 @@ TOOL_ICON = {
     "window_action": "app_restaurar", "clipboard": "acc_copiar", "jayth_guide": "est_info", "generate_image": "uij_imagen", "connect_service": "hub_conectar", "search_knowledge": "acc_buscar",
     "browser_open": "herr_espacio_mundo", "browser_read": "acc_examinar", "browser_click": "inp_raton", "browser_type": "inp_teclado",
     "browser_nav": "herr_espacio_mundo", "browser_screenshot": "vista_captura",
+    "generate_speech": "voz_altavoz", "create_voice": "voz_altavoz", "list_voices": "voz_altavoz", "transcribe_audio": "voz_microfono",
+    "generate_music": "med_musica", "create_video": "med_reproducir", "list_memory": "ia_memoria", "list_commands": "cod_terminal",
+    "delegate": "ia_controlador", "replace_in_files": "acc_renombrar", "undo_changes": "acc_refrescar", "ask_user": "mat_comentario",
+    "update_plan": "ui_menu_hamburguesa",
 }
 
 
@@ -71,7 +75,8 @@ _KIND = {"write_file": "write", "edit_file": "write", "multi_edit": "write", "cr
          "press_keys": "look", "list_windows": "look", "focus_window": "look", "ui_elements": "look", "click_element": "look",
          "drag": "look", "window_action": "look", "clipboard": "other", "jayth_guide": "read",
          "browser_open": "web", "browser_read": "web", "browser_click": "web", "browser_type": "web", "browser_nav": "web",
-         "browser_screenshot": "web"}
+         "browser_screenshot": "web", "replace_in_files": "write", "generate_speech": "write", "generate_music": "write",
+         "create_video": "write", "create_voice": "write", "transcribe_audio": "read"}
 
 
 def activity_kind(tool):

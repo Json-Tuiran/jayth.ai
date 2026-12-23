@@ -453,8 +453,17 @@ def _q(s, n=56):
     return s if len(s) <= n else s[:n - 1] + "…"
 
 
+def _files(a):
+    """'main.py' / 'main.py y 3 más': el agente puede leer varios archivos de una vez (paths)."""
+    ps = a.get("paths") or a.get("path") or []
+    ps = [ps] if isinstance(ps, str) else [p for p in ps if p]
+    if a.get("path") and isinstance(a["path"], str) and a["path"] not in ps:
+        ps = [a["path"]] + ps
+    return "" if not ps else _b(ps[0]) if len(ps) == 1 else tr("%s y %d más") % (_b(ps[0]), len(ps) - 1)
+
+
 STEP = {  # herramienta: (infinitivo, pasado, objeto)
-    "read_file": (tr("leer"), tr("Leyó"), lambda a: _b(a.get("path"))),
+    "read_file": (tr("leer"), tr("Leyó"), _files),
     "write_file": (tr("escribir"), tr("Escribió"), lambda a: _b(a.get("path"))),
     "create_document": (tr("crear el documento"), tr("Creó el documento"), lambda a: _b(a.get("path"))),
     "run_python": (tr("analizar con Python"), tr("Analizó con Python"), lambda a: ""),
@@ -507,6 +516,16 @@ STEP = {  # herramienta: (infinitivo, pasado, objeto)
                          lambda a: tr("«%s» → «%s»") % (_q(a.get("pattern"), 24), _q(a.get("replacement"), 24))),
     "delegate": (tr("encargar a un ayudante"), tr("Encargó a un ayudante"), lambda a: tr("«%s»") % _q(a.get("title") or a.get("task"), 50)),
     "undo_changes": (tr("deshacer sus cambios"), tr("Deshizo sus cambios"), lambda a: ""),
+    "generate_speech": (tr("crear el audio"), tr("Creó el audio"), lambda a: tr("«%s»") % _q(a.get("text"), 50) if a.get("text") else ""),
+    "generate_music": (tr("crear la música"), tr("Creó la música"), lambda a: tr("«%s»") % _q(a.get("style"), 50) if a.get("style") else ""),
+    "create_video": (tr("crear el vídeo"), tr("Creó el vídeo"), lambda a: _b(a.get("path"))),
+    "create_voice": (tr("crear la voz"), tr("Creó la voz"), lambda a: tr("«%s»") % _q(a.get("name"), 40) if a.get("name") else ""),
+    "transcribe_audio": (tr("transcribir"), tr("Transcribió"), lambda a: _b(a.get("file"))),
+    "list_voices": (tr("ver las voces"), tr("Consultó las voces"), lambda a: ""),
+    "list_memory": (tr("repasar lo que recuerda"), tr("Repasó lo que recuerda"), lambda a: ""),
+    "list_commands": (tr("ver los procesos en marcha"), tr("Consultó los procesos en marcha"), lambda a: ""),
+    "ask_user": (tr("preguntarte"), tr("Te preguntó"), lambda a: tr("«%s»") % _q(a.get("question"), 50) if a.get("question") else ""),
+    "update_plan": (tr("actualizar el plan"), tr("Actualizó el plan"), lambda a: ""),
 }
 
 
@@ -544,6 +563,10 @@ GERUND = {
     "browser_screenshot": tr("Capturando la página"), "generate_image": tr("Creando la imagen"), "connect_service": tr("Proponiendo conectar"),
     "search_knowledge": tr("Buscando en tu conocimiento"), "replace_in_files": tr("Reemplazando en varios archivos"),
     "delegate": tr("Un ayudante trabaja en"), "undo_changes": tr("Deshaciendo sus cambios"),
+    "generate_speech": tr("Creando el audio"), "generate_music": tr("Creando la música"), "create_video": tr("Creando el vídeo"),
+    "create_voice": tr("Creando la voz"), "transcribe_audio": tr("Transcribiendo"), "list_voices": tr("Consultando las voces"),
+    "list_memory": tr("Repasando lo que recuerda"), "list_commands": tr("Consultando los procesos en marcha"),
+    "ask_user": tr("Preguntándote"), "update_plan": tr("Actualizando el plan"),
 }
 
 
@@ -566,6 +589,8 @@ def describe_parts(name, args, phase):
         parts = name.split("__")
         srv, tool = (parts[1].replace("_", " "), parts[2].replace("_", " ")) if len(parts) > 2 else (name, "")
         return _lead(phase, tr("usar"), tr("Usó"), tr("Usando")), "%s › %s%s" % (srv, tool, "…" if phase == "run" else "")
+    if name == "browser_nav" and str(args.get("action", "")).lower() == "key":
+        return _lead(phase, tr("pulsar"), tr("Pulsó"), tr("Pulsando")), str(args.get("key") or "") + ("…" if phase == "run" else "")
     if name == "browser_nav":
         inf, past, ger = BROWSER_NAV.get(str(args.get("action", "")).lower(), (tr("navegar"), tr("Navegó"), tr("Navegando…")))
         return _lead(phase, inf, past, ger), ""
@@ -966,6 +991,10 @@ GROUP = {
     "browser_nav": (tr("navegó por la página"), tr("navegó %d veces")), "browser_screenshot": (tr("capturó la página"), tr("capturó %d veces la página")),
     "run_python": (tr("analizó los datos con Python"), tr("hizo %d análisis con Python")), "show_canvas": (tr("mostró algo en el lienzo"), tr("actualizó el lienzo %d veces")), "edit_canvas": (tr("cambió el lienzo"), tr("cambió el lienzo %d veces")), "read_canvas": (tr("leyó el lienzo"), tr("leyó el lienzo %d veces")),
     "generate_image": (tr("creó una imagen"), tr("creó %d imágenes")),
+    "generate_speech": (tr("creó un audio"), tr("creó %d audios")), "generate_music": (tr("creó una música"), tr("creó %d músicas")),
+    "create_video": (tr("creó un vídeo"), tr("creó %d vídeos")), "create_voice": (tr("creó una voz"), tr("creó %d voces")),
+    "transcribe_audio": (tr("transcribió una grabación"), tr("transcribió %d grabaciones")),
+    "delegate": (tr("usó un ayudante"), tr("usó %d ayudantes")),
     "search_knowledge": (tr("buscó en tu conocimiento"), tr("hizo %d búsquedas en tu conocimiento")),
 }
 _GROUP_ALIAS = {"multi_edit": "edit_file", "click": "control", "move_mouse": "control", "scroll": "control", "type_text": "control",
@@ -984,7 +1013,10 @@ def summarize_steps(rows):
         if key not in seen:
             seen[key] = set()
             order.append(key)
-        # leer o editar el mismo archivo varias veces cuenta como uno
+        # leer o editar el mismo archivo varias veces cuenta como uno; y leer varios de una vez, como varios
+        if key == "read_file" and isinstance(a.get("paths"), list) and a["paths"]:
+            seen[key].update(str(p) for p in a["paths"])
+            continue
         seen[key].add(str(a.get("path") or a.get("url") or a.get("command") or r.id) if key in ("read_file", "edit_file", "write_file", "read_document") else r.id)
     parts = []
     for key in order:

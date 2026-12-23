@@ -973,6 +973,11 @@ class SettingsDialog(QDialog):
         self.field(v, "spend_alert_day", tr("Avisar si el gasto del día supera (US$)"), "float", min=0.0, max=10000.0, step=1.0,
                    help=tr("0 = nunca. Suma todas las conversaciones del día con modelos por API."))
         self.field(v, "spend_alert_pause", tr("Al avisar, pausar la tarea hasta que digas si sigue"), "bool")
+        self.field(v, "api_ctx_max", tr("Conversación que se envía en cada paso, como mucho"), "choice",
+                   choices=[(tr("200 000 tokens (recomendado)"), 200000), (tr("400 000 tokens"), 400000),
+                            (tr("1 000 000 tokens"), 1000000), (tr("Toda la que admita el modelo"), 0)],
+                   help=tr("En cada paso se envía la conversación entera, y el servicio la cobra. Con más, un modelo de contexto muy "
+                           "grande tiene presente todo en las tareas largas; al llegar al tope, se resume lo antiguo."))
 
     def _test_ext(self, out):
         cfg = core.SET.snapshot()
@@ -1399,7 +1404,7 @@ class SettingsDialog(QDialog):
         self._section(v, tr("Límites"))
         self._limit(v, "max_steps", tr("Máximo de pasos por tarea"), "steps", 1, 5000,
                     tr("Automático: sin un tope que estorbe; el agente se detiene si deja de avanzar."))
-        self.field(v, "command_timeout", tr("Tiempo máximo de cada comando"), "int", min=5, max=900, suffix=" s")
+        self.field(v, "command_timeout", tr("Tiempo máximo de cada comando"), "int", min=5, max=3600, suffix=" s")
         self._limit(v, "max_tool_output", tr("Máximo de texto que recibe el modelo de cada acción"), "tool_output", 1000, 1_000_000,
                     tr("Automático: según la memoria de conversación del modelo que uses."), suffix=tr(" caracteres"))
         self.field(v, "vision", tr("Enviar capturas e imágenes al modelo (si tiene visión)"), "bool")
@@ -1837,6 +1842,11 @@ class SettingsDialog(QDialog):
             txt = tr("No se pudo actualizar: %s") % ij["error"]
         elif st["chunks"]:
             txt = tr("%d archivos · %d fragmentos · actualizado %s") % (st["files"], st["chunks"], core.SET.snapshot().get("knowledge_indexed") or "—")
+            last = (ij or {}).get("result") or {}
+            if last.get("offline"):                # el disco no está conectado: lo suyo se conserva, no hay que volver a leerlo
+                txt += "\n" + tr("Sin conectar ahora (lo ya leído se conserva): %s") % ", ".join(last["offline"])
+            if last.get("failed"):
+                txt += "\n" + tr("%d archivos no se pudieron leer; se intentará de nuevo la próxima vez.") % last["failed"]
         else:
             txt = tr("Vacío.") if KN.installed() else tr("Se crea al instalar el buscador y elegir carpetas.")
         self.kn_stats.setText(txt)

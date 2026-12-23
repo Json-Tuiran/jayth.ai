@@ -21,6 +21,14 @@ from .theme import C, pix, icon, css as _scaled
 from .i18n import tr
 
 
+def docs_filter():
+    """Filtro de «Adjuntar archivos»: los documentos que Jayth sabe leer (los mismos que el agente) y los de texto y código."""
+    from .tools import DOC_EXTS
+    text = ("txt md csv tsv json jsonl html css xml yml yaml log ini toml sql srt vtt tex py ipynb js jsx ts tsx vue svelte php rb go rs "
+            "java kt swift dart c h cpp hpp cs lua r sh ps1 bat").split()
+    return "%s (%s);;%s" % (tr("Documentos y texto"), " ".join(["*" + e for e in DOC_EXTS] + ["*." + e for e in text]), tr("Todos (*.*)"))
+
+
 # ---------------------------------------------------------------- ventanas que caben en la pantalla
 def _screen_of(win, parent=None):
     from PySide6.QtGui import QGuiApplication, QCursor

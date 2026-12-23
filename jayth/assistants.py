@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineE
                                QTabWidget, QFileDialog, QMessageBox, QCheckBox, QMenu)
 from . import APP_NAME, core, paths
 from .wizard import btn, lbl, Form
-from .widgets import named, title_help
+from .widgets import docs_filter, named, title_help
 from .i18n import tr
 
 SKILLS_DIR = os.path.join(paths.DATA, "skills")
@@ -387,7 +387,7 @@ class AssistantsDialog(QDialog):
 
     def _a_files(self):
         files, _ = QFileDialog.getOpenFileNames(self, tr("Archivos de referencia"), core.SET.snapshot()["workspace"],
-                                                tr("Documentos y texto (*.txt *.md *.pdf *.docx *.xlsx *.pptx *.csv *.json *.html *.py);;Todos (*.*)"))
+                                                docs_filter())
         have = set(self._a_paths())
         for fp in files:
             if os.path.normpath(fp) not in have:

@@ -4036,7 +4036,7 @@ def _speech_file(text, out, cfg, voice=None, lang=None, speed=None, ctx=None, la
     p = V.plan(c, lang)
     if p["kind"] not in ("llama", "kokoro"):
         raise ToolError("No hay ninguna voz natural instalada en este equipo para crear audios. El usuario puede descargar "
-                        "un modelo de voz en Ajustes › Personalización › Voz («Descargar el modelo de voz») o preparar las "
+                        "un modelo de voz en Ajustes › Voz («Descargar el modelo de voz») o preparar las "
                         "voces naturales. Díselo y sigue con el resto de la tarea.")
     if p["kind"] == "llama" and voice and not voice.startswith("mia:") and voice != p.get("voice"):
         raise ToolError("La voz %s no existe en el modelo %s para el idioma %s. Mira las disponibles con list_voices." % (voice, p.get("model"), lang))
@@ -4332,7 +4332,7 @@ def create_voice(a, ctx):
         else:
             if not VS.model_ready("voxcpm2"):
                 raise ToolError("Para diseñar voces hace falta el modelo VoxCPM2 (%s, una sola vez). El usuario puede "
-                                "descargarlo en Ajustes › Personalización › Voz («Diseñar una voz…»). Díselo." % _human(VS.model_size("voxcpm2")))
+                                "descargarlo en Ajustes › Voz («Diseñar una voz…»). Díselo." % _human(VS.model_size("voxcpm2")))
             vid = VS.design_voice(str(a["description"]), READ_TEXT.get(lang, READ_TEXT["en"])[:220], lang, name, gender)
     except RuntimeError as e:
         raise ToolError(str(e))

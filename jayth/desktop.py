@@ -23,7 +23,7 @@ from .wizard import ModelsDialog, btn, lbl, run_bg, ok_to_cut, where_runs
 from .settings_ui import SettingsDialog
 from .codeview import EditorTabs, Terminal, ProjectDialog
 from .feedback import FeedbackDialog
-from .widgets import TextView, FlowLayout, ElidedLabel, Collapsible, elide_list, run_dialog, by_keyboard
+from .widgets import TextView, FlowLayout, ElidedLabel, Collapsible, elide_list, run_dialog, by_keyboard, docs_filter
 from . import updater
 from . import chatview as CV
 from . import overlay as OV
@@ -256,7 +256,7 @@ class ChatPanel(QWidget):
         self.mode_actions = {}
         for k, desc in A.MODES.items():
             # una línea por modo con lo que pide y lo que no (antes, solo el nombre; lo demás, en una ayuda flotante)
-            rest = re.split("[:：]", desc, 1)[-1].strip()
+            rest = re.split("[:：]", desc, maxsplit=1)[-1].strip()
             a = mm.addAction(icon(MODE_ICON.get(k, "est_bloqueado"), C["warn"] if k == "auto" else C["mut"], 14),
                              "%s  —  %s" % (MODE_LABEL[k], rest))
             a.setCheckable(True)
@@ -1883,9 +1883,7 @@ class ChatPanel(QWidget):
 
     def attach_files(self):
         """Documentos y archivos de texto o código: su contenido se incluye en el mensaje."""
-        files, _ = QFileDialog.getOpenFileNames(self, tr("Adjuntar archivos"), self.workspace(),
-                                                tr("Documentos y texto (*.txt *.md *.py *.js *.ts *.json *.csv *.html *.css *.xml *.yml *.yaml *.log "
-                                                "*.docx *.xlsx *.pptx *.pdf *.ps1 *.bat *.ini *.toml *.sql *.c *.cpp *.h *.cs *.java *.go *.rs);;Todos (*.*)"))
+        files, _ = QFileDialog.getOpenFileNames(self, tr("Adjuntar archivos"), self.workspace(), docs_filter())
         imgs = [f for f in files if os.path.splitext(f)[1].lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif")]
         for f in imgs:
             self._add_image(src=f)
@@ -2111,7 +2109,7 @@ class ChatPanel(QWidget):
         self.rec_time.setText("%d:%02d" % (int(secs) // 60, int(secs) % 60))
         on = int(secs * 2) % 2 == 0               # punto rojo que palpita
         self.rec_dot.setStyleSheet("background:%s; border-radius:5px" % (C["bad"] if on else C["bad_bg"]))
-        if secs >= 180:                           # tope de tres minutos por dictado
+        if self._rec.full():                      # casi una hora hablando: se pasa a texto lo dicho hasta aquí
             self._stop_dictation()
 
     def cancel_dictation(self):
@@ -2177,9 +2175,7 @@ class ChatPanel(QWidget):
     def _dictation_size():
         """Lo que se va a descargar de verdad: las herramientas y el modelo que toca en este equipo (de 75 MB a 3 GB)."""
         from . import voice
-        m = voice.resolve_model(core.SET.snapshot().get("voice_model") or "auto")
-        mb = 0 if voice.model_ready(m) else voice.DICT_MODELS[m]["mb"]
-        return i18n.size((mb + (0 if voice.stt_ready() else 300)) * 1000 * 1000)
+        return i18n.size(voice.dictation_size(core.SET.snapshot()) * 1000 * 1000)
 
     def _prepare_dictation(self, looked=False):
         from . import voice

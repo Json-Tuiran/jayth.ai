@@ -109,5 +109,26 @@ class Lectura(unittest.TestCase):
         self.assertEqual(habla.say("¿Va bien? No. 5 pruebas fallan.", "es"), "¿Va bien? No. 5 pruebas fallan.")
 
 
+class Frases(unittest.TestCase):
+    """El chat cuenta cada acción con una frase y su icono, nunca con el nombre interno de la herramienta."""
+
+    def test_todas_tienen_frase_e_icono(self):
+        from jayth import chatview, piezas
+        aparte = {"browser_nav", "window_action", "clipboard"}             # tienen su propia frase según lo que hagan
+        for name in T.TOOLS:
+            for phase in ("pending", "run", "done", "err", "denied"):
+                self.assertNotIn(name, piezas.describe_parts(name, {}, phase)[0], name)
+            if name not in aparte:
+                self.assertIn(name, piezas.GERUND)
+            self.assertIn(name, chatview.TOOL_ICON)
+
+    def test_varios_archivos_de_una_vez(self):
+        from jayth import piezas
+        self.assertEqual(piezas.describe_parts("read_file", {"path": "a/x.py"}, "done")[1], "x.py")
+        self.assertIn("x.py", piezas.describe_parts("read_file", {"paths": ["a/x.py", "b.py", "c.py"]}, "done")[1])
+        self.assertIn("2", piezas.describe_parts("read_file", {"paths": ["a/x.py", "b.py", "c.py"]}, "done")[1])
+        self.assertEqual(piezas.describe_parts("browser_nav", {"action": "key", "key": "Escape"}, "done")[1], "Escape")
+
+
 if __name__ == "__main__":
     unittest.main()

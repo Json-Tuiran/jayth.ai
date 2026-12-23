@@ -260,7 +260,7 @@ def _explain(stderr, what):
     if re.search(r"RIFF|wave\.Error|EOFError|unpack requires", text):
         return tr("%s: la grabación está vacía o dañada. Vuelve a intentarlo.") % what
     if re.search(r"(?i)MemoryError|bad allocation|out of memory", text):
-        return tr("%s: no hay memoria suficiente; prueba la precisión «Tiny» en Ajustes › Personalización › Voz.") % what
+        return tr("%s: no hay memoria suficiente; prueba la precisión «Tiny» en Ajustes › Voz.") % what
     return "%s: %s" % (what, key[:240] or tr("error desconocido"))
 
 
@@ -701,6 +701,12 @@ class Recorder:
 
     def recording(self):
         return self.src is not None
+
+    MAX_BYTES = 115 * 1000 * 1000                  # en memoria: una hora a 16 kHz (menos si el micrófono solo da más calidad)
+
+    def full(self):
+        """¿Hay ya tanto grabado que toca pasarlo a texto? (Antes el dictado se cortaba siempre a los tres minutos.)"""
+        return self.buf is not None and self.buf.size() >= self.MAX_BYTES
 
     def level(self):
         """Volumen de los últimos 60 ms (0 a 1), para dibujar la onda mientras se graba."""
@@ -1523,7 +1529,7 @@ def plan(cfg, lang):
     if eng == "llama":
         if not VS.model_ready(mid, cfg):
             eng, note = "system", tr("El modelo de voz aún no está descargado: se usa la voz del sistema. Descárgalo en "
-                                     "Ajustes › Personalización › Voz.")
+                                     "Ajustes › Voz.")
         elif not VS.engine_exe(cfg):
             eng, note = "system", tr("Jayth aún no tiene su motor (llama.cpp): se usa la voz del sistema.")
         else:
@@ -1544,12 +1550,12 @@ def plan(cfg, lang):
                     "note": note}
     if eng == "kokoro" and not kokoro_ready():
         eng, note = "system", tr("Las voces naturales aún no están preparadas: se usa la del sistema. Prepáralas en "
-                                 "Ajustes › Personalización › Voz.")
+                                 "Ajustes › Voz.")
     elif eng == "kokoro" and lang not in KOKORO_V:
         eng, note = "system", tr("Las voces naturales no tienen voz en este idioma (%s): se usa la del sistema.") % lang_name(lang)
     elif eng == "azure" and not cfg.get("azure_speech_key"):
         eng, note = "system", tr("Falta la clave de Azure Speech: se usa la voz del sistema. Escríbela en Ajustes › "
-                                 "Personalización › Voz.")
+                                 "Voz.")
     if eng in ("kokoro", "azure"):
         code, *vs = (KOKORO_V if eng == "kokoro" else AZURE_V)[lang]
         voice, name = vs[k - 1]
@@ -1861,9 +1867,9 @@ def explain_tts(errlog, other=()):
         return tr("La voz natural no tuvo memoria suficiente para arrancar (¿hay un modelo grande cargado?). Libera memoria "
                   "o usa un modelo más pequeño; mientras tanto se lee con la voz del sistema.")
     if re.search(r"(?i)DLL load failed|ImportError|ModuleNotFoundError|No module named|cannot import", text):
-        return tr("A las voces naturales les falta un componente (%s). Reinstálalas en Ajustes › Personalización › Voz.") % last[:160]
+        return tr("A las voces naturales les falta un componente (%s). Reinstálalas en Ajustes › Voz.") % last[:160]
     if re.search(r"(?i)No such file|FileNotFoundError|cannot open|corrupt|invalid model|Protobuf parsing failed", text):
-        return tr("Las voces naturales están incompletas o dañadas (%s). Reinstálalas en Ajustes › Personalización › Voz.") % last[:160]
+        return tr("Las voces naturales están incompletas o dañadas (%s). Reinstálalas en Ajustes › Voz.") % last[:160]
     if last:
         return tr("No se pudo iniciar la voz natural: %s") % last[:200]
     return tr("No se pudo iniciar la voz natural (el proceso se cerró sin decir por qué; quizá un antivirus lo bloqueó).")
@@ -1905,7 +1911,7 @@ def azure_synth(text, voice, code, rate, key, region, out):
         data = urllib.request.urlopen(req, timeout=30).read()
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
-            raise RuntimeError(tr("Azure rechazó la clave o la región (HTTP %d). Revísalas en Ajustes › Personalización › Voz.") % e.code)
+            raise RuntimeError(tr("Azure rechazó la clave o la región (HTTP %d). Revísalas en Ajustes › Voz.") % e.code)
         if e.code == 429:
             raise RuntimeError(tr("Azure: se alcanzó el límite de uso de tu clave. Prueba más tarde o cambia a una voz natural de tu equipo."))
         raise RuntimeError(tr("Azure respondió con un error (HTTP %d).") % e.code)
