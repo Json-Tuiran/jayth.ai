@@ -1,6 +1,6 @@
 # Voz, música, vídeo, imágenes, componentes, conocimiento y tareas programadas: un fallo corregido, una prueba. Sin
 # pantalla, sonido, internet ni modelos: los motores son un servidor de mentira que se arranca con el propio Python.
-import os, sys, json, time, shutil, tempfile, threading, unittest
+import os, re, sys, json, time, shutil, tempfile, threading, unittest
 HOME = os.environ.get("JAYTH_HOME") if "jayth" in sys.modules else tempfile.mkdtemp(prefix="jayth_medios_")
 os.environ.update(JAYTH_HOME=HOME, QT_QPA_PLATFORM="offscreen", JAYTH_LANG="es")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -457,6 +457,213 @@ class Tareas(Base):
         got = SC.all_tasks()
         self.assertEqual(len(got), 8)
         self.assertEqual([t["name"] for t in got if t["id"] in ids], ["N"] * 4)
+
+
+# ---------------------------------------------------------------- lectura en voz alta
+def dice(t, lang):
+    """Lo que oye el usuario: el texto de una respuesta, sin marcas."""
+    return " ".join(voice.plain(voice.spoken(voice.speakable(t), lang)).split())
+
+
+# Por idioma: (lo escrito, lo que se dice). Fechas, horas, monedas, porcentajes, unidades, abreviaturas, comparaciones…
+LEE = {
+    "es": [
+        ("Lee en inglés/francés/alemán.", "Lee en inglés, francés, alemán."),
+        ("Si a < 5 y b > 3, sigue.", "Si a menor que 5 y b mayor que 3, sigue."),
+        ("Cuesta $35. Luego sube a $1.5M.", "Cuesta 35 dólares. Luego sube a 1.5 millones de dólares."),
+        ("Tarda 1 h o 1h30, no 24 h.", "Tarda una hora o una hora y 30 minutos, no 24 horas."),
+        ("Pon 1/2 taza y 1 1/2 taza más. Paso 1/3.", "Pon media taza y 1 y media taza más. Paso 1 de 3."),
+        ("Es el 24/12 a las 20:00, no el 2026-12-15.", "Es el 24 de diciembre a las 20:00, no el 15 de diciembre de 2026."),
+        ("Pagas US$35, 35 USD, 1 € y 20 €/mes.", "Pagas 35 dólares, 35 dólares, un euro y 20 euros al mes."),
+        ("Del 5-10% y 10-20 GB, 2024-2025; 3-2 en el partido.",
+         "Del 5 a 10 por ciento y 10 a 20 gigas, 2024 a 2025; 3-2 en el partido."),
+        ("A 60 km/h, 30 tokens/s, 8 horas/día.", "A 60 kilómetros por hora, 30 tokens por segundo, 8 horas al día."),
+        ("El Sr. Pérez vive en la Av. Bolívar n.º 5, pág. 3.", "El señor Pérez vive en la avenida Bolívar número 5, página 3."),
+        ("Entre -5 °C y 20 °C, mín. 3; 1.º y 2.ª.", "Entre menos 5 grados y 20 grados, mínimo 3; primero y segunda."),
+        ("Pulsa Ajustes > Voz. 2 + 2 = 4, 3×4, x >= 5.",
+         "Pulsa Ajustes, Voz. 2 más 2 igual a 4, 3 por 4, x mayor o igual que 5."),
+        ("A. Pérez llegó ayer.", "A. Pérez llegó ayer."),
+        ("A) Uno\nB) Dos", "Opción A. Uno. Opción B. Dos."),
+        ("- [ ] Comprar pan\n- [x] Pagar luz", "pendiente: Comprar pan. hecho: Pagar luz."),
+        ("| Función | Listo |\n|---|---|\n| Voz | ✅ |\n| Vídeo | ❌ |", "Función, Listo. Voz, sí. Vídeo, no."),
+        ("Escribe <tu nombre> y pulsa <Enter>. Es <b>fácil</b>.", "Escribe tu nombre y pulsa Enter. Es fácil."),
+        ("¡Listo! 🎉 Mira https://www.ejemplo.com/a/b?c=1.", "¡Listo! Mira ejemplo.com."),
+        ("dijo —riendo— y se fue", "dijo, riendo, y se fue."),
+        ("**Nota:** _esto_ es ~~viejo~~ *nuevo*.", "Nota: esto es viejo nuevo."),
+        ("c/u, s/n, y/o, cliente/servidor", "cada uno, sin número, y o, cliente, servidor."),
+        ("R&D, AT&T y ~5 min", "R y D, AT y T y unos 5 minutos."),
+    ],
+    "en": [
+        ("Is it No. 5? No. It is 7.", "Is it number 5? No. It is 7."),
+        ("It takes 5 min. Then wait 30s, or 1h30.", "It takes 5 minutes. Then wait 30 seconds, or 1 hour 30 minutes."),
+        ("80s music from the 1990s; 1 GB.", "80s music from the 1990s; 1 gigabyte."),
+        ("Pay $35. Or $5-$10, or $1.5M.", "Pay 35 dollars. Or 5 dollars to 10 dollars, or 1.5 million dollars."),
+        ("Dr. Smith, 3.5%, 60 mph, 1/2 cup, step 1/3.",
+         "Doctor Smith, 3.5 percent, 60 miles per hour, one half cup, step 1 of 3."),
+        ("On 2026-12-15 if x >= 5 && y != 3.",
+         "On December 15, 2026 if x greater than or equal to 5 and y not equal to 3."),
+        ("and/or, client/server, true/false", "and or, client, server, true, false."),
+    ],
+    "pt": [
+        ("O Sr. Silva paga R$ 10,50/mês por 1 h.", "O senhor Silva paga 10,50 reais por mês por uma hora."),
+        ("No dia 15/12, 5% de 3 GB, 2ª vez.", "No dia 15 de dezembro, 5 por cento de 3 gigabytes, segunda vez."),
+    ],
+    "fr": [
+        ("Mme Dupont à 10h30, le 15/12/2026.", "Madame Dupont à 10 heures 30, le 15 décembre 2026."),
+        ("1 h, 3 M€, 5 Go, 20 %, moins de 1 s.",
+         "une heure, 3 millions d'euros, 5 gigaoctets, 20 pour cent, moins d'une seconde."),
+        ("anglais/français, p. ex. n° 5, 60 km/h", "anglais, français, par exemple numéro 5, 60 kilomètres par heure."),
+    ],
+    "de": [
+        ("Am 15.12.2026 um 14:30 Uhr.", "Am 15. Dezember 2026 um 14:30 Uhr."),
+        ("Hr. Müller zahlt 1 € für 1 h, z.B. Nr. 5.", "Herr Müller zahlt ein Euro für eine Stunde, zum Beispiel Nummer 5."),
+        ("5 Mrd. Euro; 2,5 %; 60 km/h; a < 5", "5 Milliarden Euro; 2,5 Prozent; 60 Kilometer pro Stunde; a kleiner als 5."),
+    ],
+    "it": [
+        ("Il Sig. Rossi paga 5 €/mese il 15/12.", "Il signor Rossi paga 5 euro al mese il 15 dicembre."),
+        ("1 h, 100 km/h, 1ª volta, 1/2 bicchiere, 50%",
+         "un'ora, 100 chilometri all'ora, prima volta, mezzo bicchiere, 50 per cento."),
+    ],
+    "ja": [
+        ("価格は$35です。約5%増。", "価格は35ドルです。約5パーセント増。"),
+        ("2026-12-15の10:30に5kmを60km/hで。", "2026年12月15日の10時30分に5キロメートルを毎時60キロメートルで。"),
+        ("20°C、-5°C。3/4、10-20人", "20度、マイナス5度。4分の3、10から20人。"),
+    ],
+    "zh": [
+        ("价格是$35。约80%。", "价格是35美元。约百分之80。"),
+        ("2026-12-15 10:30 跑了5km，60km/h", "2026年12月15日10点30分 跑了5公里，每小时60公里."),
+        ("20°C，-5°C。3/4，10-20人", "20度，负5度。4分之3，10到20人。"),
+    ],
+}
+# palabras que al leerse se dicen de otra forma (abreviaturas, unidades y extensiones de los textos de la aplicación)
+CAMBIA = set("""min ing aprox ca mrd md json gguf cpp js src main py server filesystem users modelcontextprotocol zip txt pdf
+docx xlsx pptx csv html png jpg jpeg webp bmp ej ex es ad px gb mb kb go mo hz khz tok api v ko tb to p e g z b no nr n
+https http www com i a d x f s c h y rtf odt""".split())
+
+
+class Lectura(Base):
+    def test_se_dice_lo_que_hay_escrito(self):
+        for lang, casos in LEE.items():
+            for t, want in casos:
+                with self.subTest(lang=lang, t=t):
+                    self.assertEqual(dice(t, lang), want)
+
+    def test_no_se_pierde_ninguna_palabra(self):
+        """Los textos de la aplicación, en los 8 idiomas: lo que se lee contiene cada palabra escrita."""
+        self.put(voice, "_SAY", {})                                # (sin «Google» → «Gúgol»: aquí se cuentan palabras)
+        d = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "i18n")
+        words = lambda s: {x.lower() for x in re.findall(r"[^\W\d_]{2,}", s)}
+        for i, lang in enumerate(LEE):
+            with open(os.path.join(d, ("en" if lang == "es" else lang) + ".json"), encoding="utf-8") as f:
+                cat = json.load(f)
+            texts = list(cat if lang == "es" else cat.values())[i::20]
+            for t in texts:
+                t = re.sub(r"%\(\w+\)[sd]|%[.\d]*[sdf]", "7", t)
+                if re.search(r"\w[/\\]\w+[/\\.]|://", t):          # una ruta o una dirección se dice abreviada
+                    continue
+                out = dice(t, lang)
+                lost = {w for w in words(t) - words(out) - CAMBIA
+                        if w not in out.lower().replace(" ", "")}
+                self.assertFalse(lost, "%s: %r → %r" % (lang, t[:200], out[:200]))
+
+    def test_un_tramo_en_otro_idioma_sigue_en_su_idioma(self):
+        t = voice.spoken(voice.speakable("Abre «Settings and privacy» y pulsa *save the current changes* para guardar."), "es")
+        self.assertIn("en", [l for _, l in voice.runs(t, "es")])
+        self.assertEqual([l for _, l in voice.runs(voice.spoken(voice.speakable("Lee en inglés/francés/alemán."), "es"), "es")],
+                         ["es"])
+
+    def test_un_texto_raro_no_atasca_la_lectura(self):
+        for raro in ("a" * 12000, "<" * 6000, "." * 12000, "5 km " * 3000):
+            t = time.time()
+            dice(raro, "es")
+            self.assertLess(time.time() - t, 3, raro[:5])
+
+    def test_las_frases_en_japones_y_chino_se_parten(self):
+        for t in ("これは最初の文です。" * 40, "这是第一句话。" * 60):
+            parts = [x for x, _ in voice.speech_parts(t, 160, 420)]
+            self.assertGreater(len(parts), 1)
+            self.assertEqual("".join(parts).replace(" ", ""), t)
+            self.assertTrue(all(x.strip().endswith("。") for x in parts))
+
+
+KOKORO_FALSO = {
+    "numpy.py": "class A(list):\n    def __mul__(s, n): return s\n    def astype(s, t): return s\n"
+                "    def tobytes(s): return b'\\0\\0' * len(s)\nint16 = 0\ndef clip(a, *_): return A(a)\n",
+    "onnxruntime.py": "class RunOptions:\n    terminate = False\n",
+    "kokoro_onnx.py": """
+import time
+class S:
+    def run(self, outs, feed, opts=None):
+        for _ in range(feed * 20):
+            time.sleep(0.05)
+            if opts is not None and opts.terminate: raise RuntimeError("terminate")
+class T:
+    def phonemize(self, t, l): return t
+class Kokoro:
+    def __init__(self, *a): self.sess, self.tokenizer = S(), T()
+    def create(self, text, **kw):
+        self.sess.run(None, 6 if "larga" in text else 0)
+        return [0] * 240, 24000
+"""}
+
+
+class PararLectura(Base):
+    def corta(self, synth):
+        """Empieza un trozo largo, lo corta a los 0,3 s y devuelve cuánto tarda en soltar el motor."""
+        cut, r = voice.Cut(), []
+
+        def go():
+            try:
+                r.append(synth("Una frase larga.", cut))
+            except RuntimeError as e:
+                r.append(e)
+        h = threading.Thread(target=go)
+        h.start()
+        time.sleep(0.6)
+        t = time.time()
+        cut.cut()
+        h.join(20)
+        self.assertIsInstance(r[0], RuntimeError)
+        return time.time() - t
+
+    def test_kokoro_suelta_el_trozo_a_medias(self):
+        home = self.put(voice, "TTS_HOME", self.folder())
+        for n, txt in KOKORO_FALSO.items():
+            with open(os.path.join(home, n), "w", encoding="utf-8") as f:
+                f.write(txt)
+        self.put(voice, "tts_python", lambda: sys.executable)
+        k = voice.KokoroWorker()
+        self.addCleanup(lambda: (k.close(), time.sleep(0.2)))
+        out = os.path.join(home, "a.wav")
+        k.synth("Corta.", "ef_dora", "es", 1.0, out)
+        self.assertLess(self.corta(lambda t, c: k.synth(t, "ef_dora", "es", 1.0, out, cut=c)), 1.5)
+        pid = k.proc.pid
+        self.assertEqual(k.synth("Corta.", "ef_dora", "es", 1.0, out), out)      # y sirve la siguiente, sin reiniciarse
+        self.assertEqual(k.proc.pid, pid)
+
+    def test_el_modelo_de_voz_suelta_el_trozo_a_medias(self):
+        self.fake_server(tarda=5)
+        port = voces._free_port()
+        p = voces.subprocess.Popen(["falso", "--port", str(port)], stdout=voces.subprocess.DEVNULL,
+                                   stderr=voces.subprocess.DEVNULL)
+        self.addCleanup(lambda: (p.kill(), p.wait(5)))
+        for _ in range(80):
+            try:
+                voces.urllib.request.urlopen("http://127.0.0.1:%d/health" % port, timeout=2).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        out = os.path.join(self.folder(), "a.wav")
+        self.assertLess(self.corta(lambda t, c: voces.tts_request("http://127.0.0.1:%d/tts" % port, t, "es", out, cut=c)), 1.5)
+
+    def test_parar_corta_lo_que_se_genera(self):
+        n = voice.NeuralSpeaker()
+        c, hecho = n._cut, []
+        c.bind(lambda: hecho.append(1))
+        n.stop()
+        self.assertEqual(hecho, [1])
+        with self.assertRaises(RuntimeError):                       # lo que llegue tarde con ese interruptor no empieza
+            c.bind(lambda: None)
 
 
 if __name__ == "__main__":

@@ -6,8 +6,8 @@
 - Dictar: se graba con el micrófono (Qt Multimedia) y se transcribe con Whisper (faster-whisper) en un Python aislado
   que Jayth prepara una sola vez con uv, igual que el entorno de análisis. El modelo de voz se descarga la primera vez.
 """
-import os, re, sys, json, time, wave, struct, subprocess, tempfile
-from . import paths, osys
+import os, re, sys, json, time, wave, html, struct, subprocess, tempfile
+from . import paths, osys, habla
 from .i18n import tr
 
 HOME = os.path.join(paths.RUNTIME_DIR, "voice")
@@ -438,12 +438,29 @@ class Recorder:
 # Lo que se ve en el chat no es lo que hay que decir: una respuesta trae Markdown, código, rutas, comandos, tablas,
 # enlaces, emojis, comillas y abreviaturas. speakable() lo convierte en prosa (estructura, igual en todos los idiomas)
 # y spoken() lo ajusta al idioma de la voz (abreviaturas, símbolos, unidades y cómo se pronuncian algunas palabras).
-_EMOJI = re.compile("[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U00002B00-\U00002BFF️‍⃣]")
-_PATH = re.compile(r"(?<![\w/\\])(?!\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b)(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{1,2}[\\/]|/(?=[\w.-]+/))[^\s`\"'«»“”<>|,;)]+"
-                   r"|(?<![\w/\\])(?!\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b)(?:[\w.-]+[\\/]){2,}[\w.-]+")
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U00002B00-\U00002BFF\u23E9-\u23FA\u231A\u231B️‍⃣]")
+_PATH = re.compile(r"(?<![\w/\\€$£%)])(?!\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b)(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{1,2}[\\/]|/(?=[\w.-]+/))[^\s`\"'«»“”<>|,;)]+"
+                   r"|(?<![\w./\\-])(?!\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b)(?:[\w.-]+[\\/]){2,}[\w.-]+")
+# «src/jayth/voice.py» es una ruta y «inglés/francés/alemán» una lista: de una ruta se dice solo el nombre, así que hay
+# que estar seguro. Lo delatan la barra invertida, una extensión, un guion bajo o una carpeta de las de siempre
+_PATH_SIGN = re.compile(r"(?i)\\|\.[a-z]\w{0,5}$|_|(?:^|/)(?:src|usr|etc|var|bin|lib|home|opt|tmp|mnt|dev|app|apps|docs?|tests?|dist|build|"
+                        r"public|assets|static|packages|components|node_modules|scripts|config|data|models|images|users|downloads)/|/\.")
+_HTML = re.compile(r"</?(?:a|abbr|article|aside|audio|b|big|blockquote|body|br|button|center|code|dd|del|details|div|dl|dt|em|embed|figcaption|"
+                   r"figure|font|footer|form|h[1-6]|head|header|hr|html|i|iframe|img|input|ins|kbd|label|li|link|main|mark|meta|nav|object|ol|"
+                   r"option|p|picture|pre|q|s|samp|script|section|select|small|source|span|strike|strong|style|sub|summary|sup|svg|table|"
+                   r"tbody|td|textarea|tfoot|th|thead|title|tr|tt|u|ul|var|video)(?:\s+[\w:-]+(?:\s*=\s*(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"'<>]+))?)*"
+                   r"\s*/?>|<!--.*?-->|<!doctype[^>]*>", re.I | re.S)
 _URL = re.compile(r"\b(?:https?://|www\.)([^\s/)>\]]+)[^\s)>\]]*")
 _CODE_LANGS_SHELL = {"bash", "sh", "shell", "zsh", "powershell", "ps1", "pwsh", "cmd", "bat", "console", "terminal"}
 _ENDS = ".!?…:;,。！？，；：、"
+
+
+def _path_words(m):
+    """Una ruta, por su último nombre; una lista de palabras con barras, entera."""
+    p = m.group(0)
+    if re.match(r"[A-Za-z]:|[\\/~.]", p) or _PATH_SIGN.search(p.rstrip(".,:;")):
+        return _base(p)
+    return p.replace("/", ", ")
 
 
 def _base(path):
@@ -498,7 +515,7 @@ def _mark(kind, text):
 
 def plain(txt):
     """El texto sin las marcas de idioma (para la voz del sistema, Azure, un servidor por API o para mostrarlo)."""
-    return re.sub("\x04(\\w+)\x05", r"\1.", _MARK.sub(lambda m: m.group(2), txt or ""))
+    return re.sub("[\x06\x07\x0e\x0f]", "", re.sub("\x04(\\w+)\x05", r"\1.", _MARK.sub(lambda m: m.group(2), txt or "")))
 
 
 def runs(txt, lang):
@@ -526,7 +543,8 @@ def runs(txt, lang):
 
 def _table(rows):
     """Una tabla Markdown leída por filas: «celda, celda, celda.»; las muy largas, las primeras y cuántas faltan."""
-    cells = [[c.strip() for c in r.strip().strip("|").split("|")] for r in rows]
+    flag = lambda c: "\x06" if re.fullmatch("[✅✔✓☑]\ufe0f?", c) else "\x07" if re.fullmatch("[❌✖✗✘]\ufe0f?", c) else c    # sí y no
+    cells = [[flag(c.strip()) for c in r.strip().strip("|").split("|")] for r in rows]
     cells = [r for r in cells if not all(re.fullmatch(r":?-{2,}:?", c or "-") for c in r)]
     out = [", ".join(c for c in r if c) + "." for r in cells[:7] if any(r)]
     if len(cells) > 7:
@@ -546,6 +564,8 @@ def speakable(md):
         return "\n\n\x00%s\x00\n\n" % tr("bloque de código")
     t = re.sub(r"^[ \t]*(```|~~~)[^\n]*\n.*?(?:^[ \t]*\1[ \t]*$|\Z)", code_block, t, flags=re.S | re.M)
     t = re.sub(r"<think>.*?</think>", " ", t, flags=re.S)
+    if "&" in t:
+        t = html.unescape(t).replace("\xa0", " ")                                 # &amp; &nbsp; &lt;
     lines, out, tab = t.split("\n"), [], []
     for ln in lines + [""]:
         if re.match(r"^\s*\|.*\|\s*$", ln):
@@ -558,20 +578,28 @@ def speakable(md):
     t = "\n".join(out)
     t = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", t)                                  # imágenes
     t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)                               # enlaces: su texto
+    t = re.sub(r"\[\^[\w-]+\]:?", "", t)                                          # llamadas a notas al pie
+    t = re.sub(r"(?m)^(\s*[-*+]\s+)\[([ xX])\]\s+", lambda m: m.group(1) + ("\x0f: " if m.group(2) == " " else "\x0e: "), t)
     t = re.sub(r"`([^`\n]+)`", lambda m: _mark("c", _inline_code(m.group(1))), t)
     t = _URL.sub(lambda m: re.sub(r"^www\.", "", m.group(1)).rstrip(".,:;!?") + (m.group(0)[-1] if m.group(0)[-1] in ".,:;!?" else ""),
                t)                                                                # direcciones: solo el sitio
-    t = _PATH.sub(lambda m: _base(m.group(0)), t)
+    t = _HTML.sub(" ", t)                                                        # etiquetas HTML sueltas
+    t = _PATH.sub(_path_words, t)
+    t = re.sub(r"\s*(?:→|⟶|=>|->|⇒|➜|➔|➡️?|›)\s*", ", ", t)
     t = _EMOJI.sub("", t)
-    t = re.sub(r"<[^>\n]{1,40}>", " ", t)                                        # etiquetas HTML sueltas
+    t = re.sub(r"<([^\W\d][\w .-]{0,38})>", r"\1", t)                              # «<tu nombre>»: un hueco para rellenar, se lee
+    t = re.sub(r"(?<!\w)[:;]-?[)(DPp](?!\w)", "", t)                              # :) ;-)
     t = re.sub(r"[\[\]]", "", t)                                                  # corchetes que no eran un enlace
     t = re.sub(r"\\+", " ", t)                                                     # barras invertidas de rutas a medias
-    t = re.sub(r"\s*(?:→|⟶|=>|->|⇒|➜|➔|›)\s*", ", ", t)
-    t = re.sub(r"\s+[—–]\s+", ", ", t)
+    t = re.sub(r"(?m)^\s*[—–]\s*(?=\S)", "", t)                                   # raya de diálogo
+    t = re.sub(r"\s+(?:[—–]|--)\s+|\s*—\s*|(?<=[^\s\d])[ \t]+-[ \t]+(?=\S)", ", ", t)
+    t = re.sub(r"[ \t]+[·•|][ \t]+", ", ", t)
     t = re.sub(r"«([^«»\n]{1,200})»|“([^“”\n]{1,200})”|„([^„“\n]{1,200})“|\"([^\"\n]{1,200})\"|「([^「」\n]{1,200})」",
                lambda m: _mark("q", next(g for g in m.groups() if g is not None)), t)
     t = re.sub(r"[«»“”„\"「」『』]", "", t)
     t = re.sub(r"(?<![\w])'|'(?![\w])", "", t)                                    # comillas simples, no apóstrofos
+    # «A. Pérez» al principio de una línea es un nombre; «A.» y debajo «B.», dos opciones
+    letters = {m.group(1).upper() for m in re.finditer(r"(?m)^\s*(?:[-*+•]\s+)?(?:\*\*|__)?([A-Za-z])\.(?:\*\*|__)?\s", t)}
     paras, cur = [], []
     for ln in t.split("\n"):
         s = ln.strip()
@@ -583,16 +611,19 @@ def speakable(md):
         head = re.match(r"^#{1,6}\s+", s)
         s = re.sub(r"^((?:#{1,6}|[-*+•])\s+)?(\*\*|__)(?=\S)", r"\1", s)        # «**B) …**»: la negrita no tapa la opción
         lab = re.match(r"^(?:[-*+•]\s+)?(\d{1,3}|[A-Za-z])[.)](?:\*\*|__)?\s+(?=\S)", s)                  # 1. / 2) / a) / B.: una opción o un paso
+        if lab and lab.group(1).isalpha() and "." in lab.group(0) and len(letters) < 2:
+            lab = None
         if lab:                                  # su letra o número, con pausa: «Opción B. …», «2. …» (ver _label)
             s = "\x04%s\x05 %s" % (lab.group(1).upper(), s[lab.end():])
         s = re.sub(r"^(?:#{1,6}|>+|[-*+•])\s+", "", s)
-        s = re.sub(r"(?<!\w)[*_~]{1,3}(?=\S)|(?<=\S)[*_~]{1,3}(?!\w)", "", s)      # negritas y cursivas
+        s = re.sub(r"(?<!\w)(?:[*_]{1,3}|~~)(?=\S)|(?<=\S)(?:[*_]{1,3}|~~)(?!\w)", "", s)      # negritas, cursivas y tachado
         s = re.sub(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])", " ", s)
         s = re.sub(r"[ \t]+", " ", s).strip()
         if not s:
             continue
         if s[-1] not in _ENDS:
-            s += "."                     # cada línea es una frase (títulos, opciones, líneas sin punto final)
+            # cada línea es una frase (títulos, opciones, líneas sin punto final)
+            s += "。" if re.search("[\u3040-\u30ff\u4e00-\u9fff][\"'」』)）\x03]*$", s) else "."
         if head:                                                                 # un título abre su propio párrafo
             if cur:
                 paras.append(" ".join(cur))
@@ -612,45 +643,6 @@ def speakable(md):
     return "\n\n".join(res).strip()
 
 
-# abreviaturas, símbolos y unidades por idioma (lo que el motor de voz leería mal o letra a letra)
-_ABBR = {
-    "es": {"p. ej.": "por ejemplo", "p.ej.": "por ejemplo", "etc.": "etcétera", "aprox.": "aproximadamente", "Sr.": "señor",
-           "Sra.": "señora", "Dr.": "doctor", "Dra.": "doctora", "núm.": "número", "pág.": "página", "tel.": "teléfono",
-           "máx.": "máximo", "mín.": "mínimo", "vs.": "contra", "EE. UU.": "Estados Unidos", "Ud.": "usted", "Uds.": "ustedes"},
-    "en": {"e.g.": "for example", "i.e.": "that is", "etc.": "et cetera", "vs.": "versus", "approx.": "approximately",
-           "Mr.": "Mister", "Mrs.": "Missus", "Dr.": "Doctor", "No.": "number", "min.": "minimum", "max.": "maximum"},
-    "pt": {"p. ex.": "por exemplo", "etc.": "etcétera", "aprox.": "aproximadamente", "Sr.": "senhor", "Sra.": "senhora",
-           "nº": "número", "pág.": "página"},
-    "fr": {"p. ex.": "par exemple", "etc.": "et cetera", "env.": "environ", "M.": "Monsieur", "Mme": "Madame", "n°": "numéro"},
-    "de": {"z. B.": "zum Beispiel", "z.B.": "zum Beispiel", "usw.": "und so weiter", "bzw.": "beziehungsweise", "ca.": "circa",
-           "d. h.": "das heißt", "Nr.": "Nummer"},
-    "it": {"ad es.": "ad esempio", "es.": "esempio", "ecc.": "eccetera", "ca.": "circa", "Sig.": "signor", "n.": "numero"},
-}
-_WORDSYM = {  # %, &, +, °, ×, ~ (antes de un número), # (antes de un número)
-    "es": ("por ciento", "y", "más", "grados", "por", "unos", "número"),
-    "en": ("percent", "and", "plus", "degrees", "times", "about", "number"),
-    "pt": ("por cento", "e", "mais", "graus", "vezes", "cerca de", "número"),
-    "fr": ("pour cent", "et", "plus", "degrés", "fois", "environ", "numéro"),
-    "de": ("Prozent", "und", "plus", "Grad", "mal", "etwa", "Nummer"),
-    "it": ("per cento", "e", "più", "gradi", "per", "circa", "numero"),
-}
-_UNITS = {
-    "es": {"TB": "teras", "GB": "gigas", "MB": "megas", "KB": "kilobytes", "kB": "kilobytes", "GHz": "gigahercios",
-           "MHz": "megahercios", "ms": "milisegundos", "km/h": "kilómetros por hora", "km": "kilómetros", "kg": "kilos",
-           "min": "minutos", "h": "horas", "s": "segundos", "W": "vatios", "fps": "fotogramas por segundo"},
-    "en": {"TB": "terabytes", "GB": "gigabytes", "MB": "megabytes", "KB": "kilobytes", "kB": "kilobytes", "GHz": "gigahertz",
-           "MHz": "megahertz", "ms": "milliseconds", "km/h": "kilometers per hour", "km": "kilometers", "kg": "kilograms",
-           "min": "minutes", "h": "hours", "s": "seconds", "W": "watts", "fps": "frames per second"},
-    "pt": {"TB": "terabytes", "GB": "gigabytes", "MB": "megabytes", "KB": "kilobytes", "GHz": "gigahertz", "ms": "milissegundos",
-           "km": "quilômetros", "kg": "quilos", "min": "minutos", "h": "horas", "s": "segundos"},
-    "fr": {"To": "téraoctets", "Go": "gigaoctets", "Mo": "mégaoctets", "Ko": "kilooctets", "TB": "téraoctets", "GB": "gigaoctets",
-           "MB": "mégaoctets", "GHz": "gigahertz", "ms": "millisecondes", "km": "kilomètres", "kg": "kilos", "min": "minutes",
-           "h": "heures", "s": "secondes"},
-    "de": {"TB": "Terabyte", "GB": "Gigabyte", "MB": "Megabyte", "KB": "Kilobyte", "GHz": "Gigahertz", "ms": "Millisekunden",
-           "km": "Kilometer", "kg": "Kilo", "min": "Minuten", "h": "Stunden", "s": "Sekunden"},
-    "it": {"TB": "terabyte", "GB": "gigabyte", "MB": "megabyte", "KB": "kilobyte", "GHz": "gigahertz", "ms": "millisecondi",
-           "km": "chilometri", "kg": "chili", "min": "minuti", "h": "ore", "s": "secondi"},
-}
 # cómo suenan en español nombres y siglas que una voz española leería letra a letra o a la española
 _SAY_ES = {"Jayth": "Yait", "jayth": "Yait", "JAYTH": "Yait", "README": "Ridmi", "ChatGPT": "Chat ye pe te", "GitHub": "Guit jab", "YouTube": "Yutub", "WhatsApp": "Guasap", "Google": "Gúgol",
            "Microsoft": "Máicrosoft", "Windows": "Uíndous", "Python": "Páiton", "JSON": "yéison", "PDF": "pe de efe",
@@ -662,33 +654,10 @@ _SAY_ES = {"Jayth": "Yait", "jayth": "Yait", "JAYTH": "Yait", "README": "Ridmi",
            "Facebook": "Féisbuk", "Azure": "Ázur", "Qwen": "Chuen", "VoxCPM2": "Vox ce pe eme dos", "ZONOS3": "Zonos tres",
            "Kokoro": "Kokoro", "SSD": "ese ese de", "RAM": "ram", "HTML": "hache te eme ele", "CSS": "ce ese ese",
            "SQL": "ese cu ele", "FAQ": "preguntas frecuentes", "OK": "okey", "ok": "okey", "Ok": "okey"}
-_MONTHS = {"es": ("enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre", "{d} de {m} de {y}"),
-           "pt": ("janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro", "{d} de {m} de {y}"),
-           "fr": ("janvier février mars avril mai juin juillet août septembre octobre novembre décembre", "{d} {m} {y}"),
-           "it": ("gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre", "{d} {m} {y}"),
-           "de": ("Januar Februar März April Mai Juni Juli August September Oktober November Dezember", "{d}. {m} {y}"),
-           "en": ("January February March April May June July August September October November December", "{m} {d}, {y}")}
-
-
-def _date(m, lang):
-    """15/12/2026 o 2026-12-15 → «15 de diciembre de 2026» (en inglés 12/15/2026 → «December 15, 2026»)."""
-    names, fmt = _MONTHS[lang]
-    g = m.groups()
-    if g[3]:                                                                     # 2026-12-15
-        y, mo, d = int(g[3]), int(g[4]), int(g[5])
-    elif lang == "en":
-        mo, d, y = int(g[0]), int(g[1]), int(g[2])
-    else:
-        d, mo, y = int(g[0]), int(g[1]), int(g[2])
-    if not (1 <= mo <= 12 and 1 <= d <= 31):
-        return m.group(0)
-    return fmt.format(d=d, m=names.split()[mo - 1], y=y if y > 99 else 2000 + y)
-
-
 _SAY = {"es": _SAY_ES, "en": {"Jayth": "Jayth", "llama.cpp": "llama C P P", "GUI": "G U I"}}
 
 
-_DOT = {"es": "punto", "en": "dot", "pt": "ponto", "fr": "point", "de": "Punkt", "it": "punto"}
+_DOT = {l: s["dot"] for l, s in habla.SYM.items()}
 _EXT = {"es": {"py": "pai", "js": "jota ese", "ts": "te ese", "md": "eme de", "json": "yéison", "txt": "te equis te",
                "pdf": "pe de efe", "docx": "doc equis", "doc": "doc", "xlsx": "excel", "xls": "excel", "csv": "ce ese uve",
                "html": "hache te eme ele", "css": "ce ese ese", "png": "pe ene ge", "jpg": "jota pe ge", "jpeg": "jota pe ge",
@@ -751,11 +720,12 @@ def spoken(txt, lang):
     out.append(_spoken((txt or "")[pos:], lang))
     t = _tidy_punct("".join(out))
     t = re.sub(r"[ \t]+", " ", t)
-    return re.sub(r" ([,.;:!?])", r"\1", t).strip()
+    return re.sub(r" ([,.;:!?])(?!\d)", r"\1", t).strip(" ,")
 
 
-_CODE_WORD = {"es": "un código", "en": "a code", "pt": "um código", "fr": "un code", "de": "ein Code", "it": "un codice"}
-_OPTION = {"es": "Opción", "en": "Option", "pt": "Opção", "fr": "Option", "de": "Option", "it": "Opzione"}
+_CODE_WORD = {"es": "un código", "en": "a code", "pt": "um código", "fr": "un code", "de": "ein Code", "it": "un codice", "ja": "コード",
+              "zh": "一段代码"}
+_OPTION = {"es": "Opción", "en": "Option", "pt": "Opção", "fr": "Option", "de": "Option", "it": "Opzione", "ja": "選択肢", "zh": "选项"}
 
 
 def _label(m, lang):
@@ -772,39 +742,18 @@ def _spoken(txt, lang, say=True):
     code = _CODE_WORD.get(lang, "")
     t = re.sub(r"\b0x[0-9A-Fa-f]{2,}\b", code, t)                                 # 0x8001010d: leerlo no dice nada
     t = re.sub(r"\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\b", code, t)            # huellas y commits (b4eeddd017c9)
-    for a, b in sorted(_ABBR.get(lang, {}).items(), key=lambda kv: -len(kv[0])):
-        t = re.sub(r"(?<!\w)%s(?!\w)" % re.escape(a), b, t)
-    w = _WORDSYM.get(lang)
-    if w:
-        t = re.sub(r"(?<=\d)\s?%", " " + w[0], t)
-        t = re.sub(r"\s&\s", " %s " % w[1], t)
-        t = re.sub(r"\b([A-Za-z])\+\+", r"\1 %s %s" % (w[2], w[2]), t)
-        t = re.sub(r"(?<=\d)\s?°\s?C\b", " " + w[3], t)
-        t = re.sub(r"(?<=\d)\s?[×x]\s?(?=\d)", " %s " % w[4], t)
-        t = re.sub(r"[~≈]\s?(?=\d)", w[5] + " ", t)
-        t = re.sub(r"(?<!\w)#\s?(?=\d)", w[6] + " ", t)
-    money = {"es": ("dólares", "euros"), "en": ("dollars", "euros"), "pt": ("dólares", "euros"), "fr": ("dollars", "euros"),
-             "de": ("Dollar", "Euro"), "it": ("dollari", "euro")}.get(lang)
-    if money:                                                                     # 35,53 USD / $35 / 20 € → «… dólares»
-        t = re.sub(r"(?<!\w)(?:US)?\$\s?(\d[\d.,]*)", r"\1 " + money[0], t)
-        t = re.sub(r"(\d[\d.,]*)\s?(?:USD|US\$|dólares)\b", r"\1 " + money[0], t)
-        t = re.sub(r"(?<!\w)€\s?(\d[\d.,]*)|(\d[\d.,]*)\s?(?:€|EUR\b)", lambda m: (m.group(1) or m.group(2)) + " " + money[1], t)
-    units = _UNITS.get(lang)
-    if units:
-        alt = "|".join(re.escape(u) for u in sorted(units, key=len, reverse=True))
-        t = re.sub(r"(?<=\d)\s?(%s)(?![\w/])" % alt, lambda m: " " + units[m.group(1)], t)
+    t = habla.say(t, lang)
     for a, b in sorted(_SAY.get(lang, {}).items(), key=lambda kv: -len(kv[0])) if say else ():
-        t = re.sub(r"(?<![\w.])%s(?![\w])" % re.escape(a), b, t)
+        t = re.sub(r"(?<![\w.])%s%s(?![\w])" % (re.escape(a), "s?" if a.isupper() else ""), b, t)      # (APIs, PDFs)
     t = _FILE_RE.sub(lambda m: _filename(m, lang), t)
     t = re.sub(r"\b[A-ZÁÉÍÓÚÑ]{2,}(?:\s+[A-ZÁÉÍÓÚÑ]{2,})+\b",                # «CARRERA DE AUTOS»: una frase en mayúsculas
                lambda m: m.group(0).lower().capitalize() if re.search(r"[A-ZÁÉÍÓÚÑ]{4,}", m.group(0)) else m.group(0), t)
-    t = re.sub(r"\b[A-ZÁÉÍÓÚÑ]{5,}\b", lambda m: m.group(0).capitalize(), t)   # «CARRERA» se dice, no se deletrea
-    t = re.sub(r"(?<=\s)\.([a-z][a-z0-9]{1,15})\b", lambda m: "%s %s" % (_DOT.get(lang, "."), m.group(1)), t)   # .env
+    t = re.sub(r"\b[A-ZÁÉÍÓÚÑ]{5,}\b", lambda m: m.group(0).capitalize() if re.search("[AEIOUÁÉÍÓÚ]", m.group(0)) else m.group(0),
+               t)                                                                # «CARRERA» se dice, no se deletrea (HTTPS sí)
+    t = re.sub(r"(?<![\w.])\.([a-z][a-z0-9]{1,15})\b", lambda m: "%s %s" % (_DOT.get(lang, "."), m.group(1)), t)   # .env
     t = re.sub(r"\b[A-Za-z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b",                     # ErrorNoEncontrado → Error No Encontrado
                lambda m: re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", m.group(0)), t)
-    if lang in _MONTHS:
-        t = re.sub(r"\b(?:(\d{1,2})/(\d{1,2})/(\d{2,4})|(\d{4})-(\d{2})-(\d{2}))\b", lambda m: _date(m, lang), t)
-    return re.sub(r"(?<=\w)/(?=\w)", " ", t)                                    # y/o, sí/no
+    return t
 
 
 # ---------------------------------------------------------------- idioma del texto
@@ -848,34 +797,54 @@ def detect_lang(txt, prior=""):
     return best
 
 
-def is_spanish(txt):
-    return detect_lang(txt) == "es"
-
-
-def chunks(txt, first=160, rest=420):
-    """Trozos por frases para leer de corrido: el primero corto (empieza a sonar enseguida) y el resto más largos."""
-    parts = [p.strip() for p in re.split(r"(?<=[.!?…;:])\s+", txt) if p.strip()]
-    out, cur = [], ""
-    for p in parts:
-        while len(p) > rest:                              # una frase larguísima: se corta por comas o espacios
-            cut = max(p.rfind(", ", 0, rest), p.rfind(" ", 0, rest))
-            cut = cut if cut > 40 else rest
-            out.append((cur + " " + p[:cut]).strip()) if cur else out.append(p[:cut].strip())
-            cur, p = "", p[cut:].strip(" ,")
-        limit = first if not out else rest
-        if cur and len(cur) + len(p) + 1 > limit:
-            out.append(cur)
-            cur = p
-        else:
-            cur = (cur + " " + p).strip()
-    if cur:
-        out.append(cur)
-    return out
-
-
 def _limit(out, first, rest):
     """Largo máximo del siguiente trozo: el primero corto y cada uno, como mucho, el doble del anterior."""
     return first if not out else min(rest, max(first, 2 * len(out[-1][0])))
+
+
+_SENT = re.compile(r"(?<=[.!?…])\s+(?=[^\sa-zà-ÿ])|(?<=[。！？])(?![」』）\s])")      # en japonés y chino no hay espacio tras el punto
+# un punto que no cierra la frase: «am 15.» + «Dezember», «J.» + «K. Rowling»
+_NOT_END = re.compile(r"(?<![\w.,])\d{1,2}\.$|(?<!\w)(?<!%s )[A-ZÁÉÍÓÚÑ]\.$" % " )(?<!".join(sorted(set(_OPTION.values()))))
+_AFTER_NUM = tuple(habla.MONTHS["de"][0].split()) + ("Jahrhundert", "Platz", "Mal", "Stock", "Kapitel")
+
+
+def _sentences(para):
+    """Las frases de un párrafo. Un tramo en otro idioma no se parte."""
+    out = []
+    for x in _SENT.split(para):
+        x = (x or "").strip()
+        if not x:
+            continue
+        end = _NOT_END.search(out[-1]) if out else None
+        if out and (out[-1].count("\x02") > out[-1].count("\x03") or
+                    end and (not end.group(0)[0].isdigit() or x.startswith(_AFTER_NUM))):
+            out[-1] += " " + x
+        else:
+            out.append(x)
+    return out
+
+
+def _cut(x, maxlen):
+    """Dónde partir una frase más larga que `maxlen`: tras una coma o, si no hay, en un espacio (ni a mitad de una palabra
+    ni, si se puede, de un tramo en otro idioma)."""
+    whole = lambda i: x.count("\x02", 0, i) == x.count("\x03", 0, i)
+    for marks, low in ((", ; : 、 ， ；".split(), 60), (" ", maxlen // 4)):
+        for i in sorted({x.rfind(m + ("" if m in " 、，；" else " "), 0, maxlen) for m in marks}, reverse=True):
+            if i > low and whole(i + 1):
+                return i + 1
+    return maxlen if whole(maxlen) else 0
+
+
+def _pieces(x, maxlen):
+    """Una frase en trozos de `maxlen` como mucho (uno, si cabe)."""
+    out = []
+    while len(x) > maxlen:
+        cut = _cut(x, maxlen)
+        if not cut:
+            break
+        out.append(x[:cut].strip())
+        x = x[cut:].strip(" ,")
+    return out + ([x] if x else [])
 
 
 def speech_parts(txt, first=160, rest=420):
@@ -885,28 +854,18 @@ def speech_parts(txt, first=160, rest=420):
     out, cur = [], ""
     paras = [p.strip() for p in re.split(r"\n\s*\n", txt or "") if p.strip()]
     for pi, para in enumerate(paras):
-        sents = []
-        for x in re.split(r"(?<=[.!?…])\s+(?=[^\sa-zà-ÿ])", para):
-            if sents and sents[-1].count("\x02") > sents[-1].count("\x03"):
-                sents[-1] += " " + x                      # dentro de un tramo en otro idioma: no se corta
-            elif x.strip():
-                sents.append(x.strip())
-        for x in sents:
-            limit = _limit(out, first, rest)             # trozos que crecen poco a poco: cada uno se genera mientras
-                                                          # suena el anterior (uno mucho más largo dejaría un silencio)
-            while len(x) > rest:                          # una frase larguísima: se corta por comas o espacios
-                cut = max(x.rfind(", ", 0, rest), x.rfind("; ", 0, rest), x.rfind(": ", 0, rest))
-                cut = cut + 1 if cut > 60 else max(x.rfind(" ", 0, rest), 40)
-                if cur:
+        for sent in _sentences(para):
+            ps = _pieces(sent, rest)
+            for j, x in enumerate(ps):
+                # trozos que crecen poco a poco: cada uno se genera mientras suena el anterior (uno mucho más largo
+                # dejaría un silencio); los de una frase larguísima no se juntan con nada
+                if cur and (len(ps) > 1 or len(cur) + len(x) + 1 > _limit(out, first, rest)):
                     out.append((cur, PAUSE_SENT))
                     cur = ""
-                out.append((x[:cut].strip(), PAUSE_SENT))
-                x = x[cut:].strip(" ,")
-            if cur and len(cur) + len(x) + 1 > limit:
-                out.append((cur, PAUSE_SENT))
-                cur = x
-            else:
-                cur = (cur + " " + x).strip()
+                if j < len(ps) - 1:
+                    out.append((x, PAUSE_SENT))
+                else:
+                    cur = (cur + " " + x).strip()
         last = pi == len(paras) - 1
         if cur and (last or len(cur) >= _limit(out, first, rest) // 2):
             out.append((cur, 0 if last else PAUSE_PARA))
@@ -922,23 +881,7 @@ def speech_units(txt, maxlen=420):
     units = []
     paras = [x.strip() for x in re.split(r"\n\s*\n", txt or "") if x.strip()]
     for pi, para in enumerate(paras):
-        sents = []
-        for x in re.split(r"(?<=[.!?…])\s+(?=[^\sa-zà-ÿ])", para):
-            if sents and sents[-1].count("\x02") > sents[-1].count("\x03"):
-                sents[-1] += " " + x
-            elif x.strip():
-                sents.append(x.strip())
-        pieces = []
-        for x in sents:
-            while len(x) > maxlen and x.count("\x02") == x.count("\x03"):
-                cut = max(x.rfind(", ", 0, maxlen), x.rfind("; ", 0, maxlen), x.rfind(": ", 0, maxlen))
-                cut = cut + 1 if cut > 60 else max(x.rfind(" ", 0, maxlen), 40)
-                head = x[:cut].strip()
-                if head.count("\x02") != head.count("\x03"):
-                    break
-                pieces.append(head)
-                x = x[cut:].strip(" ,")
-            pieces.append(x)
+        pieces = [p for x in _sentences(para) for p in _pieces(x, maxlen)]
         for j, x in enumerate(pieces):
             units.append((x, j == len(pieces) - 1 and pi < len(paras) - 1))
     return units
@@ -1025,13 +968,56 @@ def join_wavs(files, out):
     return out
 
 
-def synth_runs(p, part, out, speed, cfg):
+class Cut:
+    """El interruptor de una lectura: `cut()` corta desde otro hilo la petición de voz en marcha (quien la hace deja en
+    `bind` cómo cortarla). Sin él, al parar una lectura el motor seguía generando el trozo a medias y la siguiente
+    esperaba a que acabara (varios segundos con un modelo de voz sin gráfica). `with Cut(stop)` corta solo cuando se
+    activa `stop` (el «Detener» del chat)."""
+
+    def __init__(self, stop=None):
+        import threading
+        self.lock, self.off, self.undo, self.stop, self.over = threading.Lock(), False, None, stop, threading.Event()
+
+    def __enter__(self):
+        import threading
+        if self.stop is not None:
+            def watch():
+                while not self.over.wait(0.2):
+                    if self.stop.is_set():
+                        return self.cut()
+            threading.Thread(target=watch, daemon=True).start()
+        return self
+
+    def __exit__(self, *a):
+        self.over.set()
+
+    def bind(self, undo):
+        """Cómo cortar lo que empieza ahora (None al terminar). Si ya se cortó, no deja empezar."""
+        with self.lock:
+            self.undo = undo
+            off = self.off
+        if off and undo is not None:
+            undo()
+            raise RuntimeError(tr("Lectura detenida."))
+
+    def cut(self):
+        with self.lock:
+            self.off, undo, self.undo = True, self.undo, None
+        if undo is not None:
+            try:
+                undo()
+            except Exception:                              # (la petición acabó justo ahora: no hay nada que cortar)
+                pass
+
+
+def synth_runs(p, part, out, speed, cfg, cut=None):
     """Un trozo (quizá con tramos en otros idiomas) → WAV con la voz de `p` (kokoro o llama). Kokoro lo convierte a
-    fonemas tramo a tramo y lo dice de un tirón; los modelos de voz dicen cada tramo en su idioma y se unen."""
+    fonemas tramo a tramo y lo dice de un tirón; los modelos de voz dicen cada tramo en su idioma y se unen. Con `cut`
+    (Cut) se puede cortar a medias."""
     rs = runs(part, p["lang"])
     if p["kind"] == "kokoro":
         codes = [(t, (KOKORO_V.get(l) or KOKORO_V[p["lang"]])[0]) for t, l in rs]
-        return KOKORO.synth_runs(codes, p["voice"], speed, out)
+        return KOKORO.synth_runs(codes, p["voice"], speed, out, cut)
     from . import voces as VS
     if p["lang"] != "en" and len(rs) > 1:
         # los modelos de voz ya dicen bien el inglés dentro de otro idioma (medido con Whisper: 83-100 %), y partir la
@@ -1048,9 +1034,10 @@ def synth_runs(p, part, out, speed, cfg):
     for i, (t, l) in enumerate(rs):
         f = out if len(rs) == 1 else "%s.%d.wav" % (out[:-4], i)
         if p.get("url"):                                  # el propio modelo del chat sabe hablar
-            VS.tts_request(p["url"], t, l, f, voice=p.get("voice", ""), ref=p.get("ref", ""), speed=speed)
+            VS.tts_request(p["url"], t, l, f, voice=p.get("voice", ""), ref=p.get("ref", ""), speed=speed, cut=cut)
         else:
-            VS.LLAMA.synth(t, l, f, voice=p.get("voice", ""), ref=p.get("ref", ""), speed=speed, mid=p.get("model") or "zonos3", cfg=cfg)
+            VS.LLAMA.synth(t, l, f, voice=p.get("voice", ""), ref=p.get("ref", ""), speed=speed,
+                           mid=p.get("model") or "zonos3", cfg=cfg, cut=cut)
         files.append(f)
     return join_wavs(files, out)                         # ms de silencio entre trozos (más el natural de la voz)
 
@@ -1302,16 +1289,54 @@ KOKORO_FILES = (("https://github.com/thewh1teagle/kokoro-onnx/releases/download/
                  28214398, "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"))
 KOKORO_PKG = "kokoro-onnx==0.4.9"
 
-# proceso que mantiene el modelo cargado y convierte cada trozo de texto en un WAV (una petición JSON por línea)
+# proceso que mantiene el modelo cargado y convierte cada trozo de texto en un WAV (una petición JSON por línea). La línea
+# {"cut": n} corta la petición n aunque ya esté generando: onnxruntime deja parar una inferencia con RunOptions.terminate
 KOKORO_SERVER = r'''
-import sys, json, wave
+import sys, json, wave, threading, queue
 import numpy as np
 from kokoro_onnx import Kokoro
 k = Kokoro(sys.argv[1], sys.argv[2])
+now = {"id": 0, "cut": 0, "opts": None}
+
+class Sess:
+    def __init__(self, s):
+        self.s = s
+    def __getattr__(self, n):
+        return getattr(self.s, n)
+    def run(self, outs, feed, opts=None):
+        now["opts"] = opts = opts or RunOptions()
+        if now["id"] <= now["cut"]:
+            raise RuntimeError("cut")
+        return self.s.run(outs, feed, opts)
+
+try:
+    from onnxruntime import RunOptions
+    k.sess = Sess(k.sess)
+except Exception:
+    pass                                      # otra version sin esto: se corta al acabar el trozo, como antes
+todo = queue.Queue()
+
+def read():
+    for line in sys.stdin:
+        try:
+            q = json.loads(line)
+        except ValueError:
+            continue
+        if "cut" in q:
+            now["cut"] = max(now["cut"], q["cut"])
+            if now["id"] <= now["cut"] and now["opts"] is not None:
+                now["opts"].terminate = True
+        else:
+            todo.put(q)
+    todo.put(None)
+
 print("JAYTH_READY", flush=True)
-for line in sys.stdin:
+threading.Thread(target=read, daemon=True).start()
+for q in iter(todo.get, None):
     try:
-        q = json.loads(line)
+        now["opts"], now["id"] = None, q.get("id", now["id"] + 1)
+        if now["id"] <= now["cut"]:
+            raise RuntimeError("cut")
         if q.get("runs"):                     # varios idiomas en una frase: fonemas de cada tramo y un solo audio
             ph = " ".join(k.tokenizer.phonemize(t, l) for t, l in q["runs"])
             audio, sr = k.create(ph, voice=q["voice"], speed=float(q.get("speed", 1.0)), is_phonemes=True)
@@ -1361,7 +1386,7 @@ class KokoroWorker:
     def __init__(self):
         import threading
         self.proc = None
-        self.lock = threading.Lock()
+        self.lock, self.wlock, self.seq = threading.Lock(), threading.Lock(), 0
 
     def _start(self):
         """Arranca el proceso de Kokoro y espera a que tenga el modelo cargado (hasta 2 min). Lo que escriba en su salida de
@@ -1407,7 +1432,7 @@ class KokoroWorker:
         """Enciende el proceso de la voz natural si no lo está (la primera lectura tarda unos segundos en ello) y lo
         calienta con una frase que no suena: la primera síntesis de un proceso nuevo es más lenta, y si fuera la de
         la lectura, Jayth creería que esta voz va justa y esperaría de más antes de empezar."""
-        with self.lock:
+        with self.lock:                                    # (las peticiones ya cortadas sueltan enseguida)
             fresh = self.proc is None or self.proc.poll() is not None
             self._start()
         if fresh or not getattr(self, "_warm", False):
@@ -1419,23 +1444,34 @@ class KokoroWorker:
             except Exception:
                 pass
 
-    def synth_runs(self, runs, voice, speed, out):
+    def synth_runs(self, runs, voice, speed, out, cut=None):
         """Tramos [(texto, código de Kokoro)] con la misma voz, en un solo audio."""
         if len(runs) == 1:
-            return self.synth(runs[0][0], voice, runs[0][1], speed, out)
-        return self.synth(" ".join(t for t, _ in runs), voice, runs[0][1], speed, out, runs=runs)
+            return self.synth(runs[0][0], voice, runs[0][1], speed, out, cut=cut)
+        return self.synth(" ".join(t for t, _ in runs), voice, runs[0][1], speed, out, runs=runs, cut=cut)
 
-    def synth(self, text, voice, code, speed, out, runs=None):
-        """`code`: el idioma tal como lo entiende Kokoro (es, en-us, pt-br, fr-fr, it), de KOKORO_V."""
+    def _send(self, proc, q):
+        with self.wlock:                                   # el corte llega desde otro hilo: que no se mezclen las líneas
+            proc.stdin.write(json.dumps(q, ensure_ascii=False) + "\n")
+            proc.stdin.flush()
+
+    def synth(self, text, voice, code, speed, out, runs=None, cut=None):
+        """`code`: el idioma tal como lo entiende Kokoro (es, en-us, pt-br, fr-fr, it), de KOKORO_V. `cut` (Cut): para
+        poder cortarla desde otro hilo."""
         q = {"text": text, "voice": voice, "lang": code, "speed": speed, "out": out}
         if runs:
             q["runs"] = [list(r) for r in runs]
         with self.lock:
             self._start()
-            self.proc.stdin.write(json.dumps(q, ensure_ascii=False) + "\n")
-            self.proc.stdin.flush()
-            line = self.proc.stdout.readline().strip()
+            self.seq += 1
+            q["id"], proc = self.seq, self.proc
+            if cut is not None:
+                cut.bind(lambda n=self.seq: self._send(proc, {"cut": n}))
+            self._send(proc, q)
+            line = proc.stdout.readline().strip()
             self.last = time.time()
+            if cut is not None:
+                cut.bind(None)
         if line.startswith("JAYTH_OK"):
             return out
         if line.startswith("JAYTH_ERR"):
@@ -1551,6 +1587,7 @@ class NeuralSpeaker:
         self.queue, self.gen, self.busy, self.error = [], 0, False, ""
         self.durs, self.gate, self.started, self.timeline = {}, 0.0, False, []
         self._play_t, self._play_dur = 0.0, 0.0        # cuándo se mandó a sonar el trozo actual y cuánto dura
+        self._cut = Cut()                # corta el trozo que se esté generando al parar
         self.on_fail = None              # si la voz natural no arranca: on_fail(texto, motivo) lee con otra voz
         self._fail = None
 
@@ -1593,8 +1630,11 @@ class NeuralSpeaker:
         self.gen += 1
         gen, kind, voice, code = self.gen, p["kind"], p["voice"], p["code"]
         original = txt
-        tmp = os.path.join(TTS_HOME, "cache", "lectura")
-        shutil.rmtree(tmp, ignore_errors=True)
+        cut = self._cut = Cut()
+        base = os.path.join(TTS_HOME, "cache", "lectura")
+        shutil.rmtree(base, ignore_errors=True)
+        tmp = os.path.join(base, str(gen))                 # una carpeta por lectura: un trozo rezagado de la anterior
+                                                           # no puede pisar los de esta
         os.makedirs(tmp, exist_ok=True)
         self.busy, self.error, self._fail = True, "", None
         self.durs, self.gate, self.started, self.timeline = {}, 0.0, False, [("inicio", time.time(), 0.0)]
@@ -1633,11 +1673,12 @@ class NeuralSpeaker:
                     out = os.path.join(tmp, "%03d.%s" % (i, "mp3" if kind == "azure" else "wav"))
                     speed = max(0.5, min(1.6, 1.0 + rate * 0.5))
                     if kind in ("kokoro", "llama"):
-                        synth_runs(p, part, out, speed, cfg)
+                        synth_runs(p, part, out, speed, cfg, cut)
                     elif kind == "api":
                         from . import voces as VS
                         VS.tts_request(api_url(cfg.get("tts_api_url")), plain(part), code, out, voice=voice, ref=p.get("ref", ""),
-                                       speed=speed, key=cfg.get("tts_api_key") or "", model=cfg.get("tts_api_model") or "", openai=True)
+                                       speed=speed, key=cfg.get("tts_api_key") or "", model=cfg.get("tts_api_model") or "",
+                                       openai=True, cut=cut)
                     else:
                         azure_synth(plain(part), voice, code, rate, key, region, out)
                     gen_s = time.time() - t_part
@@ -1731,6 +1772,7 @@ class NeuralSpeaker:
 
     def stop(self):
         self.gen += 1
+        self._cut.cut()                                    # el motor queda libre ya para la siguiente lectura
         self.queue, self.busy, self._fail = [], False, None
         self._play_t = 0.0
         if self.player is not None:

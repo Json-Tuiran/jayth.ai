@@ -14,7 +14,8 @@ aparte, en su propio puerto, cuando hace falta leer, y lo deja cargado mientras 
 - Servidor por API: cualquier servicio compatible con la API de voz de OpenAI (/v1/audio/speech), por ejemplo un
   llama-server en otro equipo de la oficina. Si admite clonación (llama-server la admite), también lee con Mis voces.
 """
-import os, re, json, time, wave, base64, socket, shutil, contextlib, threading, subprocess, urllib.request, urllib.error
+import os, re, json, time, wave, base64, socket, shutil, contextlib, threading, subprocess
+import http.client, selectors, urllib.request, urllib.error
 from . import paths, osys
 from .i18n import tr
 
@@ -544,13 +545,13 @@ class LlamaVoice:
         except Exception:
             return []
 
-    def synth(self, text, lang, out, voice="", ref="", speed=1.0, mid="zonos3", cfg=None):
-        """Un trozo de texto → WAV en `out`, con una voz predefinida o clonando `ref` (un WAV)."""
+    def synth(self, text, lang, out, voice="", ref="", speed=1.0, mid="zonos3", cfg=None, cut=None):
+        """Un trozo de texto → WAV en `out`, con una voz predefinida o clonando `ref` (un WAV). `cut`: voice.Cut."""
         with self.using():
             port = self.start(mid, cfg)
             return tts_request("http://127.0.0.1:%d/tts" % port, text, lang, out, voice=voice, ref=ref,
                                speed=speed if VOICE_MODELS[mid].get("speed") else 1.0,
-                               loudness=CLONE_LOUDNESS if ref and VOICE_MODELS[mid].get("loudness") else 0.0)
+                               loudness=CLONE_LOUDNESS if ref and VOICE_MODELS[mid].get("loudness") else 0.0, cut=cut)
 
     @contextlib.contextmanager
     def using(self):
@@ -639,10 +640,35 @@ def level_wav(path, target=VOICE_LEVEL, max_gain=8.0):
     return True
 
 
+def _open(req, timeout, cut):
+    """urlopen que se puede cortar a medias: mientras el servidor genera se mira el interruptor y, si se activa, se cierra
+    la conexión (el servidor lo nota y queda libre). Solo por http, el de los servidores del equipo o de la red; uno de
+    internet atiende otra petición a la vez. (En Windows, cerrar el socket desde otro hilo no despierta al que lee.)"""
+    if cut is None:
+        return urllib.request.urlopen(req, timeout=timeout)
+
+    class Conn(http.client.HTTPConnection):
+        def getresponse(self):
+            end = time.time() + timeout
+            with selectors.DefaultSelector() as sel:
+                sel.register(self.sock, selectors.EVENT_READ)
+                while not sel.select(0.1):
+                    if cut.off:
+                        raise ConnectionAbortedError(tr("Lectura detenida."))
+                    if time.time() > end:
+                        raise TimeoutError(tr("El servidor de voz no respondió a tiempo."))
+            return super().getresponse()
+
+    class Handler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(Conn, req)
+    return urllib.request.build_opener(Handler).open(req, timeout=timeout)
+
+
 def tts_request(url, text, lang, out, voice="", ref="", speed=1.0, key="", model="", openai=False, timeout=600, loudness=0.0,
-                seed=None):
+                seed=None, cut=None):
     """Pide un audio a un servidor de voz: el /tts de llama-server o, con openai=True, /v1/audio/speech (OpenAI y
-    compatibles). Con `ref` se clona esa voz (speaker_ref_b64, si el servidor lo admite)."""
+    compatibles). Con `ref` se clona esa voz (speaker_ref_b64, si el servidor lo admite). `cut`: voice.Cut."""
     body = {"input": text, "response_format": "wav"}
     if openai:
         body["model"] = model or "tts-1"
@@ -664,7 +690,7 @@ def tts_request(url, text, lang, out, voice="", ref="", speed=1.0, key="", model
         headers["Authorization"] = "Bearer " + key
     req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _open(req, timeout, cut) as r:
             data = r.read()
     except urllib.error.HTTPError as e:
         detail = e.read(600).decode("utf-8", "replace")
@@ -672,6 +698,8 @@ def tts_request(url, text, lang, out, voice="", ref="", speed=1.0, key="", model
             raise RuntimeError(tr("El servidor de voz rechazó la clave (HTTP %d).") % e.code)
         raise RuntimeError(tr("El servidor de voz respondió con un error (HTTP %d): %s") % (e.code, detail[:200]))
     except Exception as e:
+        if cut is not None and cut.off:
+            raise RuntimeError(tr("Lectura detenida."))
         raise RuntimeError(tr("No se pudo conectar con el servidor de voz: %s") % e)
     if len(data) < 64:
         raise RuntimeError(tr("El servidor de voz no devolvió audio."))
