@@ -3,7 +3,7 @@
 """Aplicacion de escritorio Jayth (Qt). Dos modos:
 - Chat: conversaciones para cualquier tarea.
 - Code: proyectos con arbol de archivos, editor, terminal y el agente trabajando dentro de la carpeta del proyecto."""
-import os, re, sys, json, uuid, time, shutil, threading, ctypes, datetime, subprocess
+import os, re, sys, html, json, uuid, time, shutil, threading, ctypes, datetime, subprocess
 from PySide6.QtCore import (Qt, QTimer, Signal, QObject, QSize, QPoint, QRect, QRectF, QEvent, QPropertyAnimation, QEasingCurve,
                             QParallelAnimationGroup)
 from PySide6.QtGui import QPixmap, QImage, QKeySequence, QShortcut, QGuiApplication, QActionGroup, QCursor, QTransform, QFont, QIcon, QTextCursor, QColor
@@ -17,7 +17,8 @@ if osys.WIN:
     from ctypes import wintypes
 from . import theme, panels
 from .theme import C, restyle, make_icon, icon, pix
-from .wizard import SetupWizard, ModelsDialog, btn, lbl, set_icon, run_bg, ok_to_cut
+from . import wizard as WZ, sugerencias as SUG
+from .wizard import ModelsDialog, btn, lbl, set_icon, run_bg, ok_to_cut, where_runs
 from .settings_ui import SettingsDialog
 from .codeview import EditorTabs, FileTree, Terminal, ProjectDialog
 from .feedback import FeedbackDialog
@@ -29,11 +30,16 @@ from . import overlay as OV
 MODE_LABEL = {k: re.split("[:：]", v)[0] for k, v in A.MODES.items()}       # japonés y chino usan «：»
 EFFORT_CHIP = {"low": tr("esfuerzo bajo"), "medium": tr("esfuerzo medio"), "high": tr("esfuerzo alto")}
 MODE_ICON = {"readonly": "est_bloqueado", "plan": "ui_menu_hamburguesa", "ask": "ui_ayuda", "edits": "acc_renombrar", "auto": "hub_lanzar"}
-HINT = {"readonly": tr("Se ejecuta en tu equipo. En Solo lectura no cambia nada"),
-        "plan": tr("Se ejecuta en tu equipo. Primero propone un plan; no cambia nada hasta que lo apruebes"),
-        "ask": tr("Se ejecuta en tu equipo. Revisa cada acción antes de permitirla"),
-        "edits": tr("Se ejecuta en tu equipo. Edita archivos sin preguntar; lo demás te lo pregunta"),
-        "auto": tr("Se ejecuta en tu equipo. En Automático actúa sin preguntar, salvo lo peligroso")}
+
+
+def where_text(cfg):
+    """El pie del chat: dónde piensa el modelo que usas de verdad (decía «Se ejecuta en tu equipo» también con uno por API)."""
+    where, who = where_runs(cfg)
+    if where == "aqui":
+        return tr("Se ejecuta en tu equipo")
+    if where == "red":
+        return tr("El modelo está en otro equipo de tu red (%s)") % who
+    return tr("Responde %s, por internet") % who
 CODE_NAME = APP_NAME + " Code"
 SHOW_IN = tr("Mostrar en el Explorador") if osys.WIN else (tr("Mostrar en el Finder") if osys.MAC else tr("Abrir la carpeta"))
 
@@ -2558,16 +2564,6 @@ class QuestionCard(QFrame):
         self.answer_lbl.show()
 
 
-CHAT_SUGGESTIONS = [("acc_examinar", tr("Dime qué hay en mi carpeta de Descargas y qué ocupa más")),   # solo mira: nada que deshacer
-                    ("cod_terminal", tr("Crea un script de Python que renombre mis fotos por fecha")),
-                    ("vista_captura", tr("Haz una captura de pantalla y dime qué ves")),
-                    ("herr_espacio_mundo", tr("Busca en la web las novedades de llama.cpp y resúmelas"))]
-CODE_SUGGESTIONS = [("acc_examinar", tr("Explícame la estructura de este proyecto")),
-                    ("acc_nuevo", tr("Crea un README.md que describa este proyecto")),
-                    ("acc_buscar", tr("Revisa el código, busca errores y propón arreglos")),
-                    ("cod_terminal", tr("Crea una página web sencilla con HTML, CSS y JavaScript"))]
-
-
 class EmptyState(QWidget):
     def __init__(self, title, subtitle, suggestions, on_pick, compact=False):
         super().__init__()
@@ -2595,10 +2591,11 @@ class EmptyState(QWidget):
         grid = QGridLayout()
         grid.setSpacing(8)
         cols = 1 if compact else 2
-        for i, (ico, text) in enumerate(suggestions):
+        for i, (ico, text, order) in enumerate(suggestions):
             b = OptionRow(text, ico, name="suggestion")
             b.setMinimumHeight(42 if compact else 48)
-            b.clicked.connect(lambda _=False, t=text: on_pick(t))
+            b.setToolTip("<p style='max-width:380px'>%s</p>" % html.escape(order))
+            b.clicked.connect(lambda _=False, t=order: on_pick(t))
             grid.addWidget(b, i // cols, i % cols)
         for c in range(cols):
             grid.setColumnStretch(c, 1)
@@ -2884,7 +2881,7 @@ class ChatPanel(QWidget):
         self.ban_txt = QLabel()
         self.ban_txt.setWordWrap(True)
         bl.addWidget(self.ban_txt, 1)
-        self.ban_btn = btn(tr("Encender modelo"), "primary", self.main.toggle_llm)
+        self.ban_btn = btn(tr("Encender modelo"), "primary", lambda: self.main.setup() if WZ.BACKGROUND else self.main.toggle_llm())
         bl.addWidget(self.ban_btn)
         bl.addWidget(tbtn("ui_cerrar", tr("Ocultar este aviso (vuelve si cambia algo)"), self._dismiss_banner, size=11), 0, Qt.AlignTop)
         self._ban_key = self._ban_dismissed = None
@@ -3359,30 +3356,30 @@ class ChatPanel(QWidget):
         if self.project_id:
             p = core.project(core.SET.snapshot(), self.project_id)
             return EmptyState(tr("¿Qué construimos en «%s»?") % (p["name"] if p else tr("tu proyecto")),
-                              tr("Trabajo dentro de la carpeta del proyecto. Verás cada archivo que cree o cambie."),
-                              CODE_SUGGESTIONS, self._pick, self.compact)
+                              tr("Verás cada archivo que cree o cambie."), SUG.code(p["path"]) if p else [], self._pick, self.compact)
         if getattr(self, "temp_next", False):
             return EmptyState(tr("Chat temporal"), tr("Esta conversación no se guardará en el historial y no usa ni cambia la memoria. "
                               "Al empezar otra conversación, desaparece."), [], self._pick, self.compact)
         cfg = core.SET.snapshot()
         name = cfg.get("user_name", "").strip()
         e = EmptyState((tr("¿En qué te ayudo, %s?") % name) if name else tr("¿En qué te ayudo hoy?"),
-                       self._mode_subtitle(cfg.get("mode")), CHAT_SUGGESTIONS, self._pick, self.compact)
+                       self._mode_subtitle(cfg.get("mode")), SUG.chat(cfg), self._pick, self.compact)
         e.by_mode = True
+        e.model = self._model_key(cfg)               # con otro modelo se proponen otras cosas (ver sync)
         return e
 
     @staticmethod
+    def _model_key(cfg):
+        return cfg.get("llm_mode"), cfg.get("active_model"), cfg.get("external_model")
+
+    @staticmethod
     def _mode_subtitle(mode):
-        """Qué hará el agente, según el modo de permisos (antes decía «cada acción la apruebas tú» también en Automático)."""
-        return {"readonly": tr("Puedo leer tus archivos. En modo Solo lectura no cambio nada, no ejecuto nada y no uso la red."),
-                "plan": tr("Puedo trabajar con tus archivos, programas y la web. En modo Planificar primero investigo y te "
-                           "propongo un plan: no cambio nada hasta que lo apruebes."),
-                "edits": tr("Puedo trabajar con tus archivos, programas y la web. Edito archivos sin preguntar; para ejecutar, "
-                            "usar la red o manejar el ordenador te pido permiso."),
-                "auto": tr("Puedo trabajar con tus archivos, programas y la web. En modo Automático actúo sin preguntar (salvo "
-                           "lo peligroso): verás cada acción en el chat."),
-                }.get(mode, tr("Puedo trabajar con tus archivos, programas y la web. Antes de cualquier acción que cambie algo, "
-                               "te pido permiso."))
+        """Qué hará el agente, según el modo de permisos. En una frase: el detalle está en el menú del botón del modo."""
+        return {"readonly": tr("Miro y te respondo, sin cambiar nada."),
+                "plan": tr("Te propongo un plan antes de cambiar nada."),
+                "edits": tr("Cambio archivos sin preguntar; para lo demás te pido permiso."),
+                "auto": tr("Trabajo por mi cuenta y solo te pregunto lo peligroso."),
+                }.get(mode, tr("Te pido permiso antes de cada cambio."))
 
     def _pick(self, text):
         c = self.input.textCursor()              # como si lo escribieras: Ctrl+Z devuelve lo que hubiera antes
@@ -4857,15 +4854,33 @@ class ChatPanel(QWidget):
             self.input.setPlainText((cur + (" " if cur and not cur.endswith((" ", "\n")) else "")) + str(r).strip())
             self.input.moveCursor(QTextCursor.End)
             self.input.setFocus()
-        run_bg(lambda: voice.transcribe(path, cfg.get("voice_model") or "auto", cfg.get("voice_lang") or ""), done)
+
+        def to_text():
+            try:
+                return voice.transcribe(path, cfg.get("voice_model") or "auto", cfg.get("voice_lang") or "")
+            finally:                                  # ya es texto: tu voz no se queda guardada en el disco
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        run_bg(to_text, done)
+
+    @staticmethod
+    def _dictation_size():
+        """Lo que se va a descargar de verdad: las herramientas y el modelo que toca en este equipo (de 75 MB a 3 GB)."""
+        from . import voice
+        m = voice.resolve_model(core.SET.snapshot().get("voice_model") or "auto")
+        mb = 0 if voice.model_ready(m) else voice.DICT_MODELS[m]["mb"]
+        return i18n.size((mb + (0 if voice.stt_ready() else 300)) * 1000 * 1000)
 
     def _prepare_dictation(self):
         from . import voice
         if getattr(self.main, "_voice_setup", False):
             return self.main.toast(tr("El dictado se está preparando; te aviso cuando esté listo."), icon_name="est_info")
         if QMessageBox.question(self, tr("Preparar el dictado"),
-                                tr("Para dictar, %s descarga una sola vez el reconocimiento de voz (unos 450 MB con el modelo). "
-                                "Funciona en tu equipo, sin enviar tu voz a ningún sitio.\n\n¿Prepararlo ahora?") % APP_NAME) != QMessageBox.StandardButton.Yes:
+                                tr("Para dictar, %s descarga una sola vez el reconocimiento de voz (%s). "
+                                   "Funciona en tu equipo, sin enviar tu voz a ningún sitio.\n\n¿Prepararlo ahora?") % (APP_NAME, self._dictation_size())) \
+                != QMessageBox.StandardButton.Yes:
             return
         self.main._voice_setup = True
         self.main.toast(tr("Preparando el dictado en segundo plano (unos minutos)…"), icon_name="est_info", ms=9000)
@@ -4887,8 +4902,12 @@ class ChatPanel(QWidget):
 
     def sync(self):
         cfg = core.SET.snapshot()
-        if self.hint is not None:                   # el pie dice lo que hace el modo elegido (no siempre pregunta)
-            self.hint.setText(HINT.get(cfg.get("mode"), HINT["ask"]) + " · " + tr("ratón a la esquina superior izquierda = detener el control"))
+        if self.hint is not None:                   # lo que hace cada modo ya lo dicen su botón y la pantalla de inicio
+            txt = where_text(cfg)
+            if txt != self.hint.text():
+                self.hint.setText(txt)
+                self.hint.setToolTip(tr("Tus mensajes y lo que el agente lea viajan a ese servicio para responderte.") if where_runs(cfg)[0] == "internet"
+                                     else "")
         llm = self.main.llm
         st = llm.get("state", "off")
         ext = cfg["llm_mode"] == "external"
@@ -4900,8 +4919,9 @@ class ChatPanel(QWidget):
             self.ban_btn.setText(tr("Buscarlo"))
             self.ban_btn.show()
         elif why:
-            self.ban_txt.setText(tr("Aún no hay un modelo configurado.") if why != "engine" else tr("Falta el motor llama.cpp."))
-            self.ban_btn.setText(tr("Configurar"))
+            down = WZ.BACKGROUND[0] if WZ.BACKGROUND else None
+            self.ban_txt.setText(down.progress_text() if down else tr("Aún no hay un modelo configurado.") if why != "engine" else tr("Falta el motor llama.cpp."))
+            self.ban_btn.setText(tr("Ver") if down else tr("Configurar"))
             self.ban_btn.show()
         elif st == "loading":
             self.ban_txt.setText(tr("Cargando el modelo en memoria. En equipos sin GPU puede tardar unos minutos."))
@@ -4930,6 +4950,8 @@ class ChatPanel(QWidget):
             self.mode_chip.setStyleSheet("QToolButton#chip { color:%s; border-color:%s; }" % (C["warn"], C["warn"]) if auto else "")
             if self.empty is not None and getattr(self.empty, "by_mode", False):
                 self.empty.sub.setText(self._mode_subtitle(cfg["mode"]))
+        if self.empty is not None and getattr(self.empty, "model", None) not in (None, self._model_key(cfg)):
+            self.refresh_empty()                                 # otro modelo: puede con más, o con menos
         if cfg["mode"] not in ("plan", "readonly"):
             self.exec_mode = cfg["mode"]          # al aprobar un plan se vuelve a este modo
         if cfg["mode"] in self.mode_actions:
@@ -5307,6 +5329,8 @@ class Main(QMainWindow):
         self._init_peek()
         self._init_quick()
         self._init_tasks()
+        WZ.BG.changed.connect(self._bg_changed)              # un modelo que se descarga con el asistente cerrado
+        WZ.BG.finished.connect(self._bg_finished)
         self._init_models()
         # cuando el agente usa el ratón y el teclado: brillo en los bordes de la pantalla, su puntero y un aviso
         self.overlay = OV.ControlOverlay()
@@ -6674,6 +6698,9 @@ class Main(QMainWindow):
         cfg = core.SET.snapshot()
         ext = cfg["llm_mode"] == "external"
         grp = QActionGroup(m)
+        if WZ.BACKGROUND:
+            m.addAction(icon("acc_descargar", C["acc"]), WZ.BACKGROUND[0].progress_text(), self.setup)
+            m.addSeparator()
         for md in cfg["models"]:
             caps = core.model_caps(md, compute=False)     # lo guardado (se lee del archivo en segundo plano al abrir Jayth)
             right = " · ".join(x for x in (core.model_quant(md), core.caps_text(caps, short=True)) if x)
@@ -7252,10 +7279,33 @@ class Main(QMainWindow):
         self.toast(txt, tr("Ver modelos"), self.models, icon_name="est_aviso", ms=15000)
 
     def setup(self, start="welcome", repo=None):
-        w = SetupWizard(self, start=start, repo=repo)
-        if w.exec() and w.start_llm and ok_to_cut(self, tr("Cambiar de modelo")):
+        w, ok = WZ.open_wizard(self, start=start, repo=repo)
+        if ok and w.start_llm and ok_to_cut(self, tr("Cambiar de modelo")):
             core.LLM_MGR.stop()
             core.LLM_MGR.start()
+        self.poll()
+        self.sync()
+
+    def _bg_changed(self):
+        """Cómo va el modelo que se descarga en segundo plano: en el aviso del chat (si aún no hay otro) y en el menú del modelo."""
+        for p in (self.chat, self.code.chat):
+            p.sync()
+
+    def _bg_finished(self, w):
+        """Terminó la descarga que seguía con el asistente cerrado."""
+        name = w.pending_model.get("name") or tr("el modelo")
+        if w in WZ.BACKGROUND:                           # no pudo: se queda ahí para reintentar o elegir otro
+            self.toast(tr("La descarga de «%s» se ha parado.") % name, tr("Ver"), self.setup, ms=20000, icon_name="est_aviso", color=C["warn"])
+        elif w.activated:                                # era el primero: se enciende, que es lo que se estaba esperando
+            self.toast(tr("«%s» está listo: lo enciendo.") % name, ms=12000, icon_name="ui_check", color=C["ok"])
+            core.LLM_MGR.start()
+            self.llm = {"state": "loading"}
+        else:
+            self.toast(tr("«%s» está listo.") % name, tr("Usarlo"), lambda: self._use_model(w.pending_model["id"]), ms=20000,
+                       icon_name="ui_check", color=C["ok"])
+        if not self.isActiveWindow() and core.SET.snapshot().get("notifications", True):
+            self.tray.showMessage(APP_NAME, (tr("La descarga de «%s» se ha parado.") if w in WZ.BACKGROUND else tr("«%s» está listo.")) % name,
+                                  QSystemTrayIcon.Information, 8000)
         self.poll()
         self.sync()
 
@@ -7321,6 +7371,13 @@ class Main(QMainWindow):
                     if t.dirty and not t.save() and not self.code.tabs._save_failed(t):
                         self._quitting = False
                         return e.ignore()
+        down = next((w for w in WZ.BACKGROUND if w.job is not None), None)
+        if down and QMessageBox.question(self, tr("Salir"), "%s.\n%s" % (down.progress_text(), tr("Si sales, se para; lo descargado se conserva. ¿Salir?"))) \
+                != QMessageBox.StandardButton.Yes:
+            self._quitting = False
+            return e.ignore()
+        if down:
+            down.job.cancel()
         busy = [s for s in core.SESSIONS.values() if s.run]
         if busy and QMessageBox.question(self, tr("Salir"), tr("El agente está trabajando. ¿Detenerlo y salir?")) != QMessageBox.StandardButton.Yes:
             self._quitting = False

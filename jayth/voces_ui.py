@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Ajustes › Personalización › Voz: modelos de voz de llama.cpp (descarga, voz por idioma) y Mis voces (crear una voz
 grabándola o desde un archivo, o diseñarla con una descripción). La lógica está en voces.py."""
-import os, time, threading
+import os, glob, time, shutil, tempfile, threading
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QFrame, QDialog, QLineEdit,
                                QPlainTextEdit, QCheckBox, QFileDialog, QMessageBox, QListWidget, QListWidgetItem)
@@ -436,6 +436,25 @@ class VoicesPanel:
         self.refresh()
 
 
+TMP = "jayth_voz_"
+
+
+def forget_recordings(mine=""):
+    """Borra las grabaciones de voz que ya no hacen falta: la carpeta de esta vez y las que dejaban las versiones anteriores
+    (una copia en la carpeta de voces y otra en la temporal cada vez que se comprobaba una grabación)."""
+    old = time.time() - 3600
+    for d in glob.glob(os.path.join(glob.escape(tempfile.gettempdir()), TMP + "*")):
+        try:
+            if os.path.isdir(d) and (d == mine or os.path.getmtime(d) < old):
+                shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            pass
+    try:
+        os.remove(os.path.join(VS.VOICE_DIR, "_grabacion.wav"))
+    except OSError:
+        pass
+
+
 class CreateVoiceDialog(QDialog):
     """Crear mi voz: grabarla leyendo un texto (o elegir un archivo), ponerle nombre y confirmar el permiso."""
 
@@ -445,6 +464,7 @@ class CreateVoiceDialog(QDialog):
         self.setMinimumWidth(560)
         self.voice_id, self.lang, self.audio = "", lang, ""
         self.rec, self.t0 = None, 0.0
+        self.tmp = tempfile.mkdtemp(prefix=TMP)      # aquí se graba y se comprueba: se borra al cerrar (ver done)
         v = QVBoxLayout(self)
         v.addWidget(lbl(tr("Nombre de la voz:")))
         self.name = QLineEdit()
@@ -503,9 +523,8 @@ class CreateVoiceDialog(QDialog):
             self.timer.start()
         else:
             self.timer.stop()
-            path = os.path.join(VS.VOICE_DIR, "_grabacion.wav")
-            os.makedirs(VS.VOICE_DIR, exist_ok=True)
-            got = self.rec.stop(path)
+            _Preview.stop()                          # (Windows no deja reescribir la grabación que está sonando)
+            got = self.rec.stop(os.path.join(self.tmp, "grabacion.wav"))
             self.rec = None
             self.b_rec.setText(tr("Grabar de nuevo"))
             if got:
@@ -534,9 +553,8 @@ class CreateVoiceDialog(QDialog):
         self.state.setText(head + " " + tr("Comprobando la grabación…"))
 
         def go():
-            import tempfile
             try:
-                tmp = os.path.join(tempfile.mkdtemp(prefix="jayth_voz_"), "voz.wav")
+                tmp = os.path.join(self.tmp, "voz.wav")
                 VS._to_wav(path, tmp)
                 q = VS.analyze_voice(tmp)
                 text = head + "\n" + "\n".join(("" if q["good"] else "• ") + n for n in q["notes"])
@@ -564,11 +582,20 @@ class CreateVoiceDialog(QDialog):
         self.accept()
 
     def reject(self):
+        mine = self.rec is not None or self.audio.startswith(self.tmp)
+        if mine and QMessageBox.question(self, tr("Crear mi voz"), tr("¿Descartar la grabación?")) != QMessageBox.StandardButton.Yes:
+            return
+        super().reject()
+
+    def done(self, r):
+        """Al cerrar no queda ninguna grabación suelta: solo la voz que se haya guardado."""
+        self.timer.stop()
         _Preview.stop()
         if self.rec is not None:
             self.rec.cancel()
             self.rec = None
-        super().reject()
+        forget_recordings(self.tmp)
+        super().done(r)
 
 
 class DesignVoiceDialog(QDialog):

@@ -83,6 +83,13 @@ def charla(titulo, *mensajes):
     return s
 
 
+def montada(p):
+    """Espera a que la conversación esté entera en pantalla (se monta a trozos: con el equipo cargado, en varias vueltas)."""
+    vueltas(2)
+    vueltas(hasta=lambda: p._loading is None)
+    p.pump()
+
+
 class NoPerderLoEscrito(unittest.TestCase):
     def setUp(self):
         self.w = ventana()
@@ -219,31 +226,37 @@ class RespuestasAnteriores(unittest.TestCase):
     def test_regenerar_conserva_la_anterior(self):
         s = charla("Con alternativas", "uno", "dos")
         self.p.open_session(s.id)
+        montada(self.p)
         with self._responder(s, "otra respuesta"):
             self.p.regenerate()
-        self.p.pump()
+        montada(self.p)
         ult = self.p.blocks[-1]
         self.assertEqual(ult.text, "otra respuesta")
         self.assertFalse(ult.alts.isHidden(), "debe poder volverse a la anterior")
         self.assertEqual(ult.alts.lab.text(), "2/2")
         self.p.pick_answer(0)
+        montada(self.p)
         self.assertEqual(self.p.blocks[-1].text, "respuesta a dos")
         self.assertEqual(self.p.blocks[-1].alts.lab.text(), "1/2")
         self.assertEqual([m["content"] for m in s.data["messages"]], ["uno", "respuesta a uno", "dos", "respuesta a dos"])
         self.assertEqual([e["i"] for e in s.events], list(range(len(s.events))))
         self.p.pick_answer(1)
+        montada(self.p)
         self.assertEqual(self.p.blocks[-1].text, "otra respuesta")
         self.assertEqual(s.data["messages"][-1]["content"], "otra respuesta")
         core.SESSIONS.pop(s.id)                          # y sigue ahí al volver a abrir Jayth
         core.load_sessions()
         self.p.open_session(None)
+        montada(self.p)
         self.p.open_session(s.id)
+        montada(self.p)
         vueltas(hasta=lambda: self.p._loading is None)
         self.assertEqual(self.p.blocks[-1].alts.lab.text(), "2/2")
 
     def test_regenerar_con_el_modelo_apagado_no_borra_nada(self):
         s = charla("Apagado", "uno")
         self.p.open_session(s.id)
+        montada(self.p)
         core.SET.update({"llm_mode": "local"})
         self.addCleanup(core.SET.update, {"llm_mode": "external"})
         self.w.llm = {"state": "off"}
@@ -509,6 +522,159 @@ class TareasProgramadas(unittest.TestCase):
         t = SC.all_tasks()[0]
         self.assertTrue(t["enabled"] and t["next"] and t["next"] > time.time())
         self.assertIn("se cayó", aviso.call_args[0][0])
+
+
+class TextosCiertos(unittest.TestCase):
+    def setUp(self):
+        self.w = ventana()
+        self.addCleanup(core.SET.update, {"llm_mode": "external", "external_url": "http://127.0.0.1:1/v1", "external_model": "prueba",
+                                          "external_provider": "", "providers": [], "mcp_servers": [], "rpc_servers": []})
+
+    def _pie(self, **cfg):
+        core.SET.update(cfg)
+        self.w.chat.sync()
+        return self.w.chat.hint.text()
+
+    def test_el_pie_dice_donde_piensa_el_modelo(self):
+        self.assertEqual(self._pie(llm_mode="local"), "Se ejecuta en tu equipo")
+        self.assertEqual(self._pie(llm_mode="external", external_url="http://localhost:11434/v1", external_model="qwen3:8b"), "Se ejecuta en tu equipo")
+        nube = self._pie(external_url="https://api.openai.com/v1", external_provider="p", external_model="gpt",
+                         providers=[{"id": "p", "name": "OpenAI", "url": "https://api.openai.com/v1", "models": ["gpt"]}])
+        self.assertNotIn("en tu equipo", nube)
+        self.assertIn("OpenAI", nube)
+        self.assertIn("192.168.1.20", self._pie(external_url="http://192.168.1.20:8080/v1", external_provider=""))
+        self.assertIn("Ollama Cloud", self._pie(external_url="http://127.0.0.1:11434/v1", external_model="gpt-oss:120b-cloud"))
+        self.assertIn("10.0.0.7", self._pie(llm_mode="local", rpc_servers=["10.0.0.7:50052"]))
+
+    def test_privacidad_segun_lo_que_se_usa(self):
+        from jayth.settings_ui import leaves
+        base = core.SET.snapshot()
+        local = " ".join(x[2] for x in leaves(dict(base, llm_mode="local", mcp_servers=[], tts_voice="auto")))
+        self.assertIn("no salen", local)
+        nube = " ".join(x[2] for x in leaves(dict(base, llm_mode="external", external_url="https://api.anthropic.com/v1", external_provider="",
+                                                  mcp_servers=[{"name": "Gmail", "url": "https://x"}, {"name": "Apagado", "url": "https://y", "enabled": False}],
+                                                  tts_voice="azure", azure_speech_key="k")))
+        for x in ("api.anthropic.com", "Gmail", "Azure"):
+            self.assertIn(x, nube)
+        self.assertNotIn("no salen", nube)
+        self.assertNotIn("Apagado", nube)
+
+    def test_el_dictado_dice_lo_que_baja(self):
+        from jayth import voice
+        core.SET.update({"voice_model": "large-v3"})
+        self.addCleanup(core.SET.update, {"voice_model": "auto"})
+        with mock.patch.object(voice, "stt_ready", return_value=False), mock.patch.object(voice, "model_ready", return_value=False), \
+                mock.patch.object(QMessageBox, "question", return_value=B.No) as q:
+            self.w.chat._prepare_dictation()
+        self.assertIn("3.2 GB", q.call_args[0][2].replace(",", "."))
+
+    def test_las_grabaciones_de_voz_no_se_quedan(self):
+        from jayth import voces_ui as VU, voces as VS
+        import glob
+        d = VU.CreateVoiceDialog(None, "es")
+        self.addCleanup(d.deleteLater)
+        d.rec = mock.Mock()
+        d.rec.stop = lambda path: (os.makedirs(os.path.dirname(path), exist_ok=True), open(path, "wb").write(b"RIFF"), path)[2]
+        with mock.patch.object(VS, "audio_seconds", return_value=20.0), mock.patch.object(VS, "_to_wav", side_effect=lambda a, b: shutil.copyfile(a, b)), \
+                mock.patch.object(VS, "analyze_voice", return_value={"good": True, "notes": []}):
+            d._toggle()
+            vueltas(hasta=lambda: "Pulsa" in d.state.text())
+        self.assertTrue(os.path.isfile(d.audio))
+        with mock.patch.object(QMessageBox, "question", return_value=B.No):         # una grabación no se tira sin preguntar
+            d.reject()
+        self.assertTrue(os.path.isfile(d.audio))
+        antes = d.audio
+        with mock.patch.object(QMessageBox, "question", return_value=B.Yes):
+            d.reject()
+        self.assertFalse(os.path.exists(antes))
+        self.assertFalse(os.path.exists(os.path.join(VS.VOICE_DIR, "_grabacion.wav")))
+        self.assertEqual(glob.glob(os.path.join(tempfile.gettempdir(), "jayth_voz_*", "voz.wav")), [])
+
+
+class Asistente(unittest.TestCase):
+    def setUp(self):
+        from jayth import wizard as WZ, provision as P
+        self.WZ, self.P = WZ, P
+        self.w = ventana()
+        self.addCleanup(WZ.BACKGROUND.clear)
+        self.addCleanup(core.SET.update, {"mode": "ask", "llm_mode": "external", "models": [], "active_model": ""})
+        for x in (mock.patch.object(WZ.HW, "detect", return_value={"cpu": "x", "cores": 4, "ram": 8 << 30, "vram": 0, "gpus": [], "nvidia": []}),
+                  mock.patch.object(WZ.CV, "other_apps_models", return_value=[]), mock.patch.object(P, "catalog", return_value=[])):
+            x.start()
+            self.addCleanup(x.stop)
+
+    def _z(self):
+        z = self.WZ.SetupWizard(None)
+        self.addCleanup(z.deleteLater)
+        return z
+
+    def test_se_elige_cuanto_permiso(self):
+        z = self._z()
+        self.assertTrue(z.mode_radios["ask"].isChecked(), "marca el que hay")
+        z.mode_radios["edits"].setChecked(True)
+        z.next()
+        self.assertEqual(core.SET.snapshot()["mode"], "edits")
+
+    def _bajar(self, z, paso):
+        job = self.P.Job()
+        job.add("Modelo", paso, size=100)
+        z.pending_model = {"id": "nuevo", "name": "Nuevo", "quant": "Q4", "path": __file__, "mmproj": "", "size": 1}
+        z.pending_cfg = {"backend": "cpu", "threads": 2, "n_ctx": 0, "models_dir": tempfile.gettempdir()}
+        z.next()
+        z._start_job(job)
+        return job
+
+    def test_la_descarga_sigue_en_segundo_plano(self):
+        import threading
+        z, sigue = self._z(), threading.Event()
+
+        def paso(pr, stop, res):
+            pr(40, 100, "descargando")
+            sigue.wait(5)
+            res.update(llama_exe=sys.executable, llama_tag="b1")
+        job = self._bajar(z, paso)
+        vueltas(hasta=lambda: z.pct == 40)
+        with mock.patch.object(self.w, "toast") as aviso, mock.patch.object(self.w, "_use_model") as usar:
+            z.reject()                                       # la ×: antes cancelaba la descarga
+            self.assertFalse(job.stop.is_set())
+            self.assertEqual(self.WZ.BACKGROUND, [z])
+            self.assertIn("40 %", z.progress_text())
+            sigue.set()
+            vueltas(hasta=lambda: not self.WZ.BACKGROUND)
+            self.assertIn("está listo", aviso.call_args[0][0])
+            self.assertEqual(core.SET.snapshot()["llm_mode"], "external", "no cambia el modelo con el que estás trabajando")
+            aviso.call_args[0][2]()
+            usar.assert_called_with("nuevo")
+
+    def test_si_falla_se_puede_volver_atras(self):
+        z = self._z()
+
+        def paso(pr, stop, res):
+            raise RuntimeError("sin espacio")
+        self._bajar(z, paso)
+        vueltas(hasta=lambda: z.job is None)
+        self.assertFalse(z.b_back.isHidden())
+        self.assertEqual(z.b_next.text(), "Reintentar")
+        z.back()
+        self.assertIs(z.stack.currentWidget(), z.p_model)
+
+    def test_propuestas_segun_el_equipo(self):
+        from jayth import sugerencias as S
+        cfg = dict(core.SET.snapshot(), llm_mode="external", image_gen=True)
+        with mock.patch.object(S, "_media", return_value=(True, True)), mock.patch.object(S, "_video", return_value=True), \
+                mock.patch.object(S, "pequeno", return_value=False):
+            self.assertIn("música", S.chat(cfg)[1][2])
+        with mock.patch.object(S, "_media", return_value=(False, False)), mock.patch.object(S, "_video", return_value=False), \
+                mock.patch.object(S, "pequeno", return_value=False):
+            self.assertNotIn("vídeo", " ".join(x[2] for x in S.chat(cfg)))
+        solo = {"id": "c", "name": "c", "path": __file__}
+        with mock.patch.object(core, "model_caps", return_value={"tools": False}):
+            self.assertEqual(len(S.chat(dict(cfg, llm_mode="local", models=[solo], active_model="c"))), 2)
+        d = tempfile.mkdtemp(prefix="jayth_prop_")
+        self.addCleanup(shutil.rmtree, d, True)
+        self.assertIs(S.code(d), S.CODE_NEW)
+        open(os.path.join(d, "a.py"), "w").close()
+        self.assertIs(S.code(d), S.CODE_HERE)
 
 
 if __name__ == "__main__":

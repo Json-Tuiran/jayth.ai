@@ -11,7 +11,7 @@ from . import APP_NAME, __version__, core, paths, osys, i18n, hardware as HW, ag
 from .i18n import tr
 from . import theme
 from .theme import C, icon, pix
-from .wizard import SetupWizard, ModelsDialog, btn, lbl, browse_row, run_bg, ok_to_cut
+from .wizard import open_wizard, ModelsDialog, btn, lbl, browse_row, run_bg, ok_to_cut, where_runs, where_url
 from .widgets import Switch, ElideCombo, Columns, name_with_help
 import shutil
 from html import escape as html_escape
@@ -214,6 +214,28 @@ class _Row(QWidget):
         if self.switch is not None and e.button() == Qt.LeftButton and self.switch.isEnabled():
             self.switch.toggle()
         super().mouseReleaseEvent(e)
+
+
+def leaves(cfg):
+    """Qué viaja fuera de este equipo con los ajustes de ahora: [(icono, color, frase)]. La página de privacidad aseguraba que
+    las conversaciones no salían nunca, también usando un modelo por API."""
+    where, who = where_runs(cfg)
+    out = [{"aqui": ("ui_check", "ok", tr("Tus conversaciones no salen: el modelo funciona en este equipo.")),
+            "red": ("herr_espacio_mundo", "warn", tr("Tus mensajes y lo que el agente lea van a otro equipo de tu red (%s), donde está el modelo.") % who),
+            "internet": ("herr_espacio_mundo", "warn", tr("Tus mensajes y lo que el agente lea van a %s, que es quien responde. Con un modelo en tu "
+                                                          "equipo no saldrían.") % who)}[where]]
+    on = [s["name"] for s in cfg.get("mcp_servers") or [] if s.get("enabled", True) and s.get("name")]
+    if on:
+        out.append(("hub_conectar", "mut", tr("A tus conectores (%s) les llega lo que el agente les pida.") % (", ".join(on[:6]) + ("…" if len(on) > 6 else ""))))
+    from . import voice
+    eng = voice.choice(cfg)[0]
+    api = where_url(cfg.get("tts_api_url") or "")[0] if cfg.get("tts_api_url") else ""
+    if (eng == "azure" and cfg.get("azure_speech_key")) or (eng == "api" and api in ("red", "internet")):
+        out.append(("voz_altavoz", "mut", tr("Al leer en voz alta, el texto va a %s.") % ("Azure" if eng == "azure" else where_url(cfg["tts_api_url"])[1])))
+    if cfg.get("web_access", True):
+        out.append(("acc_buscar", "mut", tr("Las búsquedas y las páginas que abra el agente, como en un navegador.")))
+    out.append(("acc_descargar", "mut", tr("Descargas y avisos de versiones nuevas: no llevan nada tuyo.")))
+    return out
 
 
 class SettingsDialog(QDialog):
@@ -793,8 +815,8 @@ class SettingsDialog(QDialog):
             cl.addWidget(lbl("%s · %s · %s" % (core.model_quant(m) or "GGUF", HW.human(m.get("size", 0)), m.get("path", "")), "faint"))
         row = QHBoxLayout()
         row.addWidget(btn(tr("Gestionar modelos…"), cb=lambda: ModelsDialog(self).exec(), ico="ia_controlador"))
-        row.addWidget(btn(tr("Añadir modelo…"), cb=lambda: SetupWizard(self, start="model").exec(), ico="acc_anadir"))
-        row.addWidget(btn(tr("Asistente de configuración…"), cb=lambda: SetupWizard(self).exec(), ico="vfx_magia"))
+        row.addWidget(btn(tr("Añadir modelo…"), cb=lambda: open_wizard(self, start="model"), ico="acc_anadir"))
+        row.addWidget(btn(tr("Asistente de configuración…"), cb=lambda: open_wizard(self), ico="vfx_magia"))
         row.addStretch(1)
         cl.addLayout(row)
         v.addWidget(card)
@@ -877,7 +899,7 @@ class SettingsDialog(QDialog):
         acc.setWordWrap(True)
         cl.addWidget(acc)
         r = QHBoxLayout()
-        r.addWidget(btn(tr("Cambiar o actualizar el motor…"), cb=lambda: SetupWizard(self).exec(), ico="acc_refrescar"))
+        r.addWidget(btn(tr("Cambiar o actualizar el motor…"), cb=lambda: open_wizard(self), ico="acc_refrescar"))
         self.tune_btn = btn(tr("Optimizar para este equipo"), "primary", self._tune, "prof_cpu")
         self.tune_btn.setToolTip(tr("Prueba de verdad varias configuraciones del motor con tu modelo (unos minutos) y deja la más rápida."))
         r.addWidget(self.tune_btn)
@@ -1653,10 +1675,18 @@ class SettingsDialog(QDialog):
                 self._kn_index()               # recién instalado: primer índice
 
     def p_data(self, v):
-        v.addWidget(lbl(tr("Todo se guarda solo en este equipo. %s no envía tus conversaciones ni archivos a ningún servidor. "
-                        "Solo se conecta a internet para descargar modelos y para las herramientas web que tú permitas.") % APP_NAME, "muted"))
+        self._section(v, tr("Qué sale de este equipo"))
+        for ico, col, text in leaves(core.SET.snapshot()):
+            r = QHBoxLayout()
+            r.setSpacing(10)
+            g = QLabel()
+            g.setPixmap(pix(ico, C[col], 16))
+            r.addWidget(g, 0, Qt.AlignTop)
+            r.addWidget(lbl(text), 1)
+            v.addLayout(r)
+        self._section(v, tr("En este equipo"))
         r = QHBoxLayout()
-        r.addWidget(lbl(tr("Datos: %s") % paths.HOME, "faint"), 1)
+        r.addWidget(lbl(tr("Conversaciones, ajustes y claves: %s") % paths.HOME, "faint"), 1)
         r.addWidget(btn(tr("Abrir carpeta"), cb=lambda: osys.open_path(paths.HOME), ico="act_carpeta_abierta"))
         v.addLayout(r)
         self._section(v, tr("Conversaciones"))
