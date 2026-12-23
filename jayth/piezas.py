@@ -4,7 +4,7 @@
 usuario y la caja de escribir. El panel que las junta (ChatPanel) y la ventana están en desktop.py, que las vuelve a exportar."""
 import os, re, html, json, time, shutil, datetime
 from PySide6.QtCore import Qt, QTimer, Signal, QSize, QPoint, QRect, QRectF, QEvent, QPropertyAnimation, QEasingCurve
-from PySide6.QtGui import (QPixmap, QImage, QKeySequence, QShortcut, QGuiApplication, QTransform, QTextCursor, QColor,
+from PySide6.QtGui import (QPixmap, QImage, QKeySequence, QShortcut, QGuiApplication, QTransform, QTextCursor, QColor, QFontMetrics,
                            QAccessible, QAccessibleAnnouncementEvent)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QListWidgetItem, QFrame,
                                QPlainTextEdit, QFileDialog, QMenu, QSizePolicy, QToolButton, QLineEdit,
@@ -2687,7 +2687,9 @@ class ContextRing(QToolButton):
         if not self.max:
             return
         pct = int(round(100 * self.frac()))
-        self.setFixedSize(60, 32)                     # el porcentaje siempre (antes, solo desde el 70 %)
+        f = self.font()                               # el porcentaje siempre (antes, solo desde el 70 %), y entero con letra grande
+        f.setPointSizeF(theme.fs(8.5))
+        self.setFixedSize(max(60, 32 + QFontMetrics(f).horizontalAdvance("100 %")), 32)
         self.setToolTip(tr("Memoria de la conversación: %s de %s tokens (%d %%).\nCerca del tope, Jayth recorta y resume lo "
                            "antiguo para no perderlo. Pulsa para ver más.") % (self._k(self.used), self._k(self.max), pct)
                         + (("\n" + self.cost_text()) if self.cost_text() else ""))

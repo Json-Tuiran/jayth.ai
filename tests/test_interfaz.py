@@ -368,6 +368,16 @@ class TemaYLetra(unittest.TestCase):
         t.dirty = False
         self.w.code.tabs.close_all()
 
+    def test_el_medidor_de_memoria_se_lee_entero(self):
+        from PySide6.QtGui import QFontMetrics
+        self._aplicar("light", 130)
+        self.addCleanup(self._aplicar, "light", 100)
+        r = self.w.chat.ctx_ring
+        r.set_value(100, 100)
+        f = r.font()
+        f.setPointSizeF(theme.fs(8.5))
+        self.assertGreaterEqual(r.width() - 30, QFontMetrics(f).horizontalAdvance("100 %"))
+
     def test_la_letra_grande_llega_a_las_respuestas(self):
         from jayth import chatview as CV
         def alto(texto):
