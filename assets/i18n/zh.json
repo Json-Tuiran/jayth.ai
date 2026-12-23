@@ -1571,7 +1571,7 @@
  "Más alta = más creativa y variada; más baja = más precisa y estable.": "越高越有创意、越多样；越低越精确、越稳定。",
  "Más calidad, hasta 6 minutos. Pesado: va bien con una gráfica de 16 GB o más. Permite el uso comercial mostrando «MiniMax-Music3» y cumpliendo su política de uso.": "质量更高，最长 6 分钟。较占资源：配备 16 GB 或以上的显卡时运行良好。显示“MiniMax-Music3”并遵守其使用政策即可商用。",
  "Más contexto permite tareas más largas, pero usa más memoria.": "上下文越长，能处理的任务越长，但占用的内存也越多。",
- "Más grande procesa más rápido los textos largos, con algo más de memoria.": "越大处理长文本越快，但会多占用一些内存。",
+ "Más grande procesa más rápido los textos largos, con algo más de memoria. Automático lo decide según la memoria libre de tu gráfica.": "越大处理长文本越快，但会多占用一些内存。自动会根据显卡的可用显存来决定。",
  "Más información": "更多信息",
  "Más información: %s": "更多信息：%s",
  "Más ligera, pierde algo de calidad": "更轻量，质量略有损失",

@@ -1571,7 +1571,7 @@
  "Más alta = más creativa y variada; más baja = más precisa y estable.": "Più alta = più creativa e varia; più bassa = più precisa e stabile.",
  "Más calidad, hasta 6 minutos. Pesado: va bien con una gráfica de 16 GB o más. Permite el uso comercial mostrando «MiniMax-Music3» y cumpliendo su política de uso.": "Più qualità, fino a 6 minuti. Pesante: va bene con una scheda grafica da 16 GB o più. Consente l'uso commerciale mostrando «MiniMax-Music3» e rispettando la sua politica d'uso.",
  "Más contexto permite tareas más largas, pero usa más memoria.": "Più contesto permette attività più lunghe, ma usa più memoria.",
- "Más grande procesa más rápido los textos largos, con algo más de memoria.": "Più grande elabora più velocemente i testi lunghi, con un po' più di memoria.",
+ "Más grande procesa más rápido los textos largos, con algo más de memoria. Automático lo decide según la memoria libre de tu gráfica.": "Più grande elabora più in fretta i testi lunghi, con un po' più di memoria. Automatico decide in base alla memoria libera della tua scheda grafica.",
  "Más información": "Altre informazioni",
  "Más información: %s": "Maggiori informazioni: %s",
  "Más ligera, pierde algo de calidad": "Più leggera, perde un po' di qualità",

@@ -1571,7 +1571,7 @@
  "Más alta = más creativa y variada; más baja = más precisa y estable.": "高いほど創造的で多様に、低いほど正確で安定します。",
  "Más calidad, hasta 6 minutos. Pesado: va bien con una gráfica de 16 GB o más. Permite el uso comercial mostrando «MiniMax-Music3» y cumpliendo su política de uso.": "より高品質で、最大 6 分。重いため、16 GB 以上のグラフィックカードがあると快適です。「MiniMax-Music3」と表示し、利用ポリシーを守れば商用利用できます。",
  "Más contexto permite tareas más largas, pero usa más memoria.": "コンテキストを増やすと長いタスクをこなせますが、メモリを多く使います。",
- "Más grande procesa más rápido los textos largos, con algo más de memoria.": "大きいほど長いテキストを速く処理できますが、メモリを少し多く使います。",
+ "Más grande procesa más rápido los textos largos, con algo más de memoria. Automático lo decide según la memoria libre de tu gráfica.": "大きいほど長い文章を速く処理しますが、メモリを少し多く使います。自動では、グラフィックボードの空きメモリに応じて決まります。",
  "Más información": "詳細情報",
  "Más información: %s": "詳細：%s",
  "Más ligera, pierde algo de calidad": "より軽量、品質はやや低下",

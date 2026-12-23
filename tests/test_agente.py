@@ -880,6 +880,18 @@ class Modelos(Ajustes):
             else:
                 self.assertEqual(got, sale, (hay, caps, tam))
 
+    def test_lote_segun_la_memoria_de_la_grafica(self):
+        caps, pon = {"ctx": 32768, "kv": 1000}, dict(llama_exe="motor.exe", gpu_layers=-1)
+        eq = lambda vram, b="cuda": {"ram": 64 * GB, "vram": vram, "engine": {"backend": b}}
+        for back, vram, tam, n, sale in (("cuda", 24 * GB, 8 * GB, 0, (2048, 2048)), ("cuda", 12 * GB, 11 * GB, 0, (2048, 512)),
+                                         ("cpu", 0, 4 * GB, 0, (512, 512)), ("cuda", 24 * GB, 8 * GB, 1024, (1024, 1024)),
+                                         ("cpu", 0, 4 * GB, 4096, (4096, 4096))):
+            cfg = self.local(caps, tam, eq(vram, back), backend=back, batch_size=n, **pon)
+            self.assertEqual(core.batch(cfg, core.active_model(cfg)), sale, (back, vram, tam, n))
+            with mock.patch.object(ajuste, "engine_caps", lambda exe: {"fit": True, "slots": False, "cram": True, "spec": [], "moe": ""}):
+                o = core.LLM().command(cfg)
+            self.assertEqual((o[o.index("-b") + 1], o[o.index("-ub") + 1]), tuple(map(str, sale)))
+
     def test_compartir_nunca_sin_clave(self):
         boveda = {}
         with mock.patch.object(core, "_vault_put", lambda n, v: boveda.__setitem__(n, v) or True), mock.patch.object(core, "_vault_get", boveda.get):

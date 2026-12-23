@@ -135,7 +135,7 @@ verificación SHA-256) y deja todo configurado.
 
 ## Qué funciona en cada sistema
 
-| | Windows 10/11 | macOS 11+ | Linux X11 | Linux Wayland |
+| | Windows 10/11 | macOS 14.4+ | Linux X11 | Linux Wayland |
 |---|---|---|---|---|
 | Chat, Jayth Code, lienzo, navegador, documentos, imágenes, voz | ✅ | ✅ | ✅ | ✅ |
 | Modelos locales en CPU | ✅ | ✅ | ✅ | ✅ |
@@ -237,7 +237,7 @@ Tus datos y modelos no se borran al desinstalar; están en las carpetas de la ta
 
 ## Requisitos
 
-Windows 10/11 (64 bits), macOS 11 o posterior, o una distribución Linux de 64 bits con glibc 2.35+ (Ubuntu 22.04,
+Windows 10/11 (64 bits), macOS 14.4 o posterior, o una distribución Linux de 64 bits con glibc 2.35+ (Ubuntu 22.04,
 Debian 12, Fedora 36 o posteriores). La memoria necesaria depende del modelo: el asistente indica qué cuantizaciones
 caben. Con GPU NVIDIA el modelo se reparte automáticamente entre la VRAM y la RAM; en los Mac con Apple Silicon usa la
 memoria unificada con Metal.

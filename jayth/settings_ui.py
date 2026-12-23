@@ -1074,8 +1074,8 @@ class SettingsDialog(QDialog):
                    help=tr("Si el equipo tiene una tarjeta gráfica que el motor no aprovecha (por ejemplo, una que se añadió después), Jayth "
                            "ofrece instalar el motor para ella con un clic. Si la gráfica falla al cargar un modelo, vuelve solo al procesador."))
         self.field(v, "gpu_layers", tr("Capas en la GPU"), "int", min=-1, max=999, special=tr("automático"), help=tr("Solo con GPU. Automático reparte el modelo entre GPU y RAM."))
-        self.field(v, "batch_size", tr("Tamaño de lote"), "choice", choices=[(str(x), x) for x in (128, 256, 512, 1024, 2048)],
-                   help=tr("Más grande procesa más rápido los textos largos, con algo más de memoria."))
+        self.field(v, "batch_size", tr("Tamaño de lote"), "choice", choices=[(tr("Automático"), 0)] + [(str(x), x) for x in (128, 256, 512, 1024, 2048, 4096)],
+                   help=tr("Más grande procesa más rápido los textos largos, con algo más de memoria. Automático lo decide según la memoria libre de tu gráfica."))
         self.field(v, "cache_type", tr("Contexto comprimido"), "choice",
                    choices=[(tr("Automático (8 bits solo si no cabe)"), "auto"), (tr("No (máxima calidad)"), "f16"),
                             (tr("8 bits (la mitad de memoria, casi sin pérdida)"), "q8_0"), (tr("4 bits (un cuarto de memoria)"), "q4_0")])

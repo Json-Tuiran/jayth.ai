@@ -41,7 +41,7 @@ DEFAULTS = {
     "ctx_auto_migrated": False,  # el antiguo valor fijo por defecto (16384) ya se paso a automatico
     "kv_auto_migrated": False,   # el antiguo «Contexto comprimido» de fábrica (f16) ya se pasó a automático
     "gpu_layers": -1,            # -1 = automatico (--fit); 0 = solo CPU; N = capas en la GPU
-    "batch_size": 512,
+    "batch_size": 0,             # cuánto texto se calcula de una vez al leer; 0 = automático, según la memoria de la gráfica (ver batch)
     "flash_attn": "auto",        # auto | on | off
     "cache_type": "auto",        # auto | f16 | q8_0 | q4_0 (contexto comprimido: menos memoria; auto = 8 bits solo si no cabe)
     "mmap": True,
@@ -481,7 +481,7 @@ class Settings:
             self.v["ctx_auto_migrated"] = True
         if not self.v.get("limits_auto_migrated"):
             # topes de fábrica de antes, iguales para un modelo de 1 000 millones de parámetros y para el mejor por API
-            for k, old in (("max_tokens", 4096), ("max_steps", 30), ("keep_images", 1), ("max_tool_output", 8000)):
+            for k, old in (("max_tokens", 4096), ("max_steps", 30), ("keep_images", 1), ("max_tool_output", 8000), ("batch_size", 512)):
                 if self.v.get(k) == old:
                     self.v[k] = 0
                 elif k == "keep_images" and disk.get(k) == 0:
@@ -1007,6 +1007,21 @@ def effective_ctx(cfg, m=None):
             fits = min(max(fits, CTX_FLOOR), max(inside, CTX_GPU))
     ctx = min(native, max(min(native, CTX_FLOOR), fits))
     return max(2048, ctx // 1024 * 1024)
+
+
+def batch(cfg, m=None):
+    """(lote que se envía, lote que se calcula de una vez) al leer. Con una gráfica a la que le sobra memoria después del modelo y
+    su contexto, calcular más de golpe lee antes los textos largos; si va justa, esa memoria hace más falta para el modelo. Lo
+    elegido a mano vale para los dos (el motor sigue calculando de 512 en 512 si solo se le sube el primero)."""
+    n = int(cfg.get("batch_size") or 0)
+    if n > 0:
+        return n, n
+    if not gpu_engine(cfg):
+        return 512, 512
+    GB = 1 << 30
+    kv = (int((model_caps(m, compute=False) or {}).get("kv") or 0) * _KV_BYTES.get(kv_type(cfg, m), 2.0) + 2048) * effective_ctx(cfg, m)
+    free = int(_hardware().get("vram") or 0) - _model_weight(cfg, m) - kv
+    return 2048, 2048 if free >= 4 * GB else 1024 if free >= 2.5 * GB else 512
 
 
 def _model_weight(cfg, m):
@@ -2154,10 +2169,11 @@ class LLM:
         """La orden para encender el modelo. share: abierto a la red (start() le pone clave; sin ella no se abre nunca)."""
         cfg = cfg or SET.snapshot()
         m = active_model(cfg) or {}
+        bt, ub = batch(cfg, m)
         cmd = [cfg["llama_exe"], "-m", m.get("path", ""), "--host", "0.0.0.0" if share else "127.0.0.1", "--port", str(cfg["llm_port"]),
                "-t", str(cfg["threads"]), "-c", str(effective_ctx(cfg, m)), "--jinja", "--no-warmup",
                "-np", "1",                       # una sola ranura: todo el contexto disponible y la cache de prompt siempre se reutiliza
-               "-b", str(cfg["batch_size"])]
+               "-b", str(bt), "-ub", str(ub)]
         tb = threads_batch(cfg)
         if tb != int(cfg["threads"]):
             cmd += ["-tb", str(tb)]             # leer (cálculo) aprovecha todos los hilos; escribir (memoria), los núcleos físicos

@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineE
                                QComboBox, QTimeEdit, QDateEdit, QCheckBox, QSpinBox, QMessageBox)
 from . import APP_NAME, core, schedule as SC
 from .wizard import btn, lbl, Form
-from .widgets import named, title_help
+from .widgets import FlowLayout, named, title_help
 from .i18n import tr
 
 MODES = [("auto", tr("Automático: actúa sin preguntar (lo delicado siempre pide permiso)")),
@@ -102,13 +102,15 @@ class TasksDialog(QDialog):
         v.addWidget(self.info)
         self.msg = lbl("", "faint")
         v.addWidget(self.msg)
+        acts = FlowLayout(spacing=8)              # en su fila: con las de abajo no cabían en todos los idiomas
+        self.b_run = btn(tr("Ejecutar ahora"), None, self._run_now, "hub_lanzar")
+        acts.addWidget(self.b_run)
+        self.b_open = btn(tr("Ver último resultado"), None, self._open_last)
+        acts.addWidget(self.b_open)
+        v.addLayout(acts)
         foot = QHBoxLayout()
         self.b_del = btn(tr("Quitar"), "danger", self._delete)
         foot.addWidget(self.b_del)
-        self.b_run = btn(tr("Ejecutar ahora"), None, self._run_now, "hub_lanzar")
-        foot.addWidget(self.b_run)
-        self.b_open = btn(tr("Ver último resultado"), None, self._open_last)
-        foot.addWidget(self.b_open)
         foot.addStretch(1)
         foot.addWidget(btn(tr("Guardar"), "primary", self._save))
         foot.addWidget(btn(tr("Cerrar"), None, self.accept))

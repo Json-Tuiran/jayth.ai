@@ -1571,7 +1571,7 @@
  "Más alta = más creativa y variada; más baja = más precisa y estable.": "Higher = more creative and varied; lower = more precise and stable.",
  "Más calidad, hasta 6 minutos. Pesado: va bien con una gráfica de 16 GB o más. Permite el uso comercial mostrando «MiniMax-Music3» y cumpliendo su política de uso.": "Higher quality, up to 6 minutes. Heavy: works well with a 16 GB or larger graphics card. Commercial use is allowed if you display “MiniMax-Music3” and follow its usage policy.",
  "Más contexto permite tareas más largas, pero usa más memoria.": "More context allows longer tasks, but uses more memory.",
- "Más grande procesa más rápido los textos largos, con algo más de memoria.": "Larger processes long texts faster, using a bit more memory.",
+ "Más grande procesa más rápido los textos largos, con algo más de memoria. Automático lo decide según la memoria libre de tu gráfica.": "Larger processes long texts faster, using a bit more memory. Automatic decides based on your graphics card's free memory.",
  "Más información": "More information",
  "Más información: %s": "More information: %s",
  "Más ligera, pierde algo de calidad": "Lighter, loses some quality",

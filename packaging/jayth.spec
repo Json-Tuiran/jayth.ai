@@ -118,10 +118,12 @@ if MAC:
             "CFBundleShortVersionString": VERSION,
             "CFBundleVersion": VERSION,
             "NSHumanReadableCopyright": "Copyright (C) 2026 Ing. Jeison Tuiran · GPL-3.0",
-            "LSMinimumSystemVersion": "11.0",
+            "LSMinimumSystemVersion": "14.4",       # lo que pide Qt 6.12; con menos, el Mac lo dice en vez de cerrarse sin más
             "NSHighResolutionCapable": True,
             "LSApplicationCategoryType": "public.app-category.developer-tools",
             # control de otras apps y ventanas (osascript / System Events)
             "NSAppleEventsUsageDescription": "Jayth controla otras aplicaciones cuando se lo pides (con tu aprobación).",
+            # sin esta frase, macOS cierra la aplicación en cuanto intenta abrir el micrófono (dictado, crear tu voz)
+            "NSMicrophoneUsageDescription": "Jayth usa el micrófono cuando dictas un mensaje o grabas tu voz.",
         },
     )

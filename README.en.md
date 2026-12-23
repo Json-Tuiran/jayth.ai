@@ -138,7 +138,7 @@ New to this kind of tool? Read **[Getting started](docs/getting-started.md)**: a
 
 ## What works on each system
 
-| | Windows 10/11 | macOS 11+ | Linux X11 | Linux Wayland |
+| | Windows 10/11 | macOS 14.4+ | Linux X11 | Linux Wayland |
 |---|---|---|---|---|
 | Chat, Jayth Code, canvas, browser, documents, images, voice | ✅ | ✅ | ✅ | ✅ |
 | Local models on CPU | ✅ | ✅ | ✅ | ✅ |
@@ -239,7 +239,7 @@ Your data and models are not deleted when uninstalling; they are in the folders 
 
 ## Requirements
 
-Windows 10/11 (64-bit), macOS 11 or later, or a 64-bit Linux distribution with glibc 2.35+ (Ubuntu 22.04, Debian 12,
+Windows 10/11 (64-bit), macOS 14.4 or later, or a 64-bit Linux distribution with glibc 2.35+ (Ubuntu 22.04, Debian 12,
 Fedora 36 or later). The memory you need depends on the model: the wizard shows which quantizations fit. With an NVIDIA
 GPU the model is split automatically between VRAM and RAM; on Apple Silicon Macs it uses unified memory with Metal.
 
