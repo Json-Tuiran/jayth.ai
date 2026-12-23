@@ -3084,7 +3084,7 @@ def generate_music(a, ctx):
        "path": S("Archivo .mp4 donde guardarlo (opcional; por defecto en «videos»)")}, ["scenes"])
 def create_video(a, ctx):
     import tempfile, shutil
-    from . import video as VID, voice as V, core
+    from . import video as VID, core
     cfg = core.SET.snapshot()
     raw = a.get("scenes") or []
     if not isinstance(raw, list) or not raw:
@@ -3129,6 +3129,7 @@ def create_video(a, ctx):
     if not ok:
         raise ToolError("Este equipo no puede montar vídeo con la parte multimedia de Jayth (%s). Díselo al usuario: "
                         "puede hacerse con ffmpeg si está instalado (run_command), o en otro equipo." % why)
+    from . import voice as V
     t0, info, spoken = time.time(), {}, 0
     tmp = tempfile.mkdtemp(prefix="jayth_video_voz_")
     try:
