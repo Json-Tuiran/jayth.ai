@@ -91,6 +91,8 @@ class TasksDialog(QDialog):
         dl.addStretch(1)
         v.addWidget(self.days_w)
         self.mode = ElideCombo()                 # (en francés e italiano, lo que explica cada opción ensanchaba la ventana)
+        self.mode.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.mode.setMinimumContentsLength(24)
         v.addWidget(named(self.mode, tr("Cómo actúa")))
         for k, l in MODES:
             self.mode.addItem(l, k)
