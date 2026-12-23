@@ -281,6 +281,8 @@ def _music_entry(e):
         raise ValueError("ctx")
     m.update(repo=e["repo"], files=tuple((f["file"], f["size"], f["sha256"]) for f in fs), ctx=ctx, ram=ram, score=score,
              commercial=bool(e.get("commercial")), about=_text(e.get("about")))
+    if e.get("max_seconds"):
+        m["max_seconds"] = max(10, min(7200, int(e["max_seconds"])))
     return m
 
 

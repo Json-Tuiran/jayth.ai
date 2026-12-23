@@ -1,10 +1,11 @@
 # Voz, música, vídeo, imágenes, componentes, conocimiento y tareas programadas: un fallo corregido, una prueba. Sin
 # pantalla, sonido, internet ni modelos: los motores son un servidor de mentira que se arranca con el propio Python.
-import os, re, sys, json, time, wave, shutil, tempfile, threading, unittest, importlib.util
+import os, re, sys, json, math, time, wave, array, shutil, tempfile, threading, unittest, importlib.util
 HOME = os.environ.get("JAYTH_HOME") if "jayth" in sys.modules else tempfile.mkdtemp(prefix="jayth_medios_")
 os.environ.update(JAYTH_HOME=HOME, QT_QPA_PLATFORM="offscreen", JAYTH_LANG="es")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from jayth import core, hardware, osys, paths, componentes as CP, conocimiento as KN, imagegen, musica, provision as P, schedule as SC, tools, voces, voice
+from jayth import core, hardware, imagegen, musica, osys, paths, tools, video, voces, voice
+from jayth import componentes as CP, conocimiento as KN, provision as P, schedule as SC
 
 TMP = tempfile.mkdtemp(prefix="jayth_medios_t_")
 
@@ -893,6 +894,254 @@ class WhisperModel:
             i = max(j, i + 1)
         return iter(out), types.SimpleNamespace(language="es", language_probability=1.0)
 '''
+
+
+# ---------------------------------------------------------------- vídeo, música, imágenes y las herramientas del agente
+def tono(secs, f=220, amp=9000, rate=video.RATE):
+    return array.array("h", (int(amp * math.sin(i * f * 6.2831853 / rate)) for i in range(int(secs * rate))))
+
+
+class Sonido(Base):
+    def test_estereo_y_cambio_de_frecuencia(self):
+        izq, der = tono(0.5, 220, rate=44100), tono(0.5, 880, 3000, rate=44100)
+        two = array.array("h", bytes(4 * len(izq)))
+        two[0::2], two[1::2] = izq, der
+        p = os.path.join(self.folder(), "m.wav")
+        with wave.open(p, "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(44100)
+            w.writeframes(two.tobytes())
+        a = video._read_wav16(p, 60, True)
+        self.assertEqual(len(a), video.RATE)                        # 0,5 s, dos canales
+        cruces = lambda x: sum(1 for i, j in zip(x, x[1:]) if i < 0 <= j)
+        self.assertAlmostEqual(cruces(a[0::2]), 110, delta=1)
+        self.assertAlmostEqual(cruces(a[1::2]), 440, delta=1)
+        self.assertEqual(len(video._read_wav16(p, 60)), video.RATE // 2)
+
+    def test_la_musica_baja_mientras_se_habla(self):
+        voz, musica_ = tono(1.0, 300), array.array("h", [8000, -8000] * video.RATE)      # izquierda y derecha opuestas
+        mix = video._Mix([voz], [3.0], 6.0, musica_, 0.5)
+        pcm = array.array("h")
+        while len(pcm) < 2 * mix.n:
+            pcm += mix.piece(len(pcm) // 2, video.RATE // 10)
+        self.assertEqual(len(pcm), 2 * 6 * video.RATE)
+        side = lambda t: (pcm[int(t * video.RATE) * 2] - pcm[int(t * video.RATE) * 2 + 1]) / 2     # solo la música
+        self.assertAlmostEqual(side(2.4), 4000, delta=80)
+        self.assertAlmostEqual(side(3.6), 1600, delta=80)
+        self.assertGreater(side(4.4), 3000)
+        self.assertLess(abs(side(0.05)), 200)                       # entra poco a poco
+        fuerte = video._Mix([tono(1, 300, 32000)], [0.0], 1.0, array.array("h", [32000] * video.RATE), 1.0)
+        self.assertLessEqual(max(fuerte.piece(0, video.RATE)), 30100)       # sin saturar
+
+    def test_preparar_el_sonido_es_rapido(self):
+        v = tono(10, rate=24000)
+        t = time.time()
+        mix = video._Mix([video._channels(v, 1, 24000, False)], [0.3], 11, video._channels(v, 1, 24000, True), 0.2)
+        for i in range(110):
+            mix.piece(i * video.RATE // 10, video.RATE // 10)
+        self.assertLess(time.time() - t, 6)                         # 11 s de vídeo: décimas; antes, unos 5 s
+
+
+class Subtitulos(Base):
+    def test_frase_a_frase_y_sin_perder_nada(self):
+        for lang, t in (("es", "Hola. Soy Ana, de Jayth.ai. Cuesta 3.5 euros (o $35.50 al mes) y abrimos a las 10:30: ¿te vienes? "
+                               "Una frase muy larga que sigue y sigue sin una sola pausa hasta que ya no cabe en la pantalla del vídeo."),
+                        ("en", "Dr. Smith said: \"No way!\" Then he left... The U.S. market grew 3.5% in 2025."),
+                        ("ja", "こんにちは。今日は三つのことを紹介します。音声の作り方、動画の作り方、そして公開の仕方です！")):
+            for top in (70, 42):
+                r = video.phrases(t, 12.0, None, lang, top)
+                self.assertEqual("".join("".join(x[2].split()) for x in r), "".join(t.split()))
+                self.assertTrue(all(len(x[2]) <= (top // 2 if lang == "ja" else top) for x in r), r)
+                self.assertTrue(all(a[1] == b[0] for a, b in zip(r, r[1:])))
+                self.assertEqual((r[0][0], r[-1][1]), (0.0, 12.0))
+        self.assertEqual([x[2] for x in video.phrases("Cuesta 3.5 euros (o $35.50 al mes)", 3, None, "es")],
+                         ["Cuesta 3.5 euros (o $35.50 al mes)"])
+
+    def test_cambian_en_la_pausa_de_la_voz(self):
+        pcm = tono(2.6) + array.array("h", bytes(int(0.3 * video.RATE) * 2)) + tono(2.1)
+        r = video.phrases("Primera frase más bien larga que la otra. Segunda frase algo más corta, creo.", 5.0, pcm, "es")
+        self.assertAlmostEqual(r[0][1], 2.75, delta=0.05)
+
+
+class Video(Base):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def photo(self, w, h, turn=False):
+        from PySide6.QtGui import QImage, QImageWriter, QImageIOHandler, QColor
+        q = QImage(w, h, QImage.Format_RGB32)
+        q.fill(QColor("#336699"))
+        p = os.path.join(self.folder(), "foto.jpg")
+        wr = QImageWriter(p, b"jpg")
+        if turn:
+            wr.setTransformation(QImageIOHandler.Transformation.TransformationRotate90)
+        self.assertTrue(wr.write(q))
+        return p
+
+    def test_una_foto_vertical_sale_derecha(self):
+        img = video._photo(self.photo(400, 300, turn=True), 1280, 720)
+        self.assertEqual((img.width(), img.height()), (300, 400))
+        with self.assertRaises(RuntimeError):
+            p = os.path.join(self.folder(), "rota.png")
+            with open(p, "wb") as f:
+                f.write(b"esto no es una imagen")
+            video._photo(p, 1280, 720)
+
+    def test_tamano_segun_el_equipo(self):
+        old = dict(video._SPEED)
+        self.addCleanup(video._SPEED.update, old)
+        video._SPEED["px"] = 0
+        self.assertEqual(video.pick_size("9:16", 60), (1080, 1920))
+        self.assertEqual(video.pick_size("16:9", 60, "4k"), (3840, 2160))
+        video._SPEED["px"] = 30 * 1920 * 1080 / 10                  # monta diez veces más despacio de lo que dura
+        self.assertEqual(video.pick_size("16:9", 20), (1920, 1080))    # corto: se espera
+        self.assertEqual(video.pick_size("16:9", 600), (1280, 720))
+        self.assertEqual(video.pick_size("16:9", 600, "1080p"), (1920, 1080))
+        video._SPEED["px"] = 30 * 1920 * 1080
+        self.assertEqual(video.pick_size("16:9", 3600), (1920, 1080))
+
+    def test_cada_fotograma_se_dibuja_una_vez(self):
+        ok, why = video.can_encode()
+        if not ok:
+            self.skipTest(why)
+        drawn, real = [], video._Scene.draw
+        self.put(video._Scene, "draw", lambda s, p, t: drawn.append(t) or real(s, p, t))
+        out = os.path.join(self.folder(), "v.mp4")
+        video.assemble([{"image": self.photo(640, 360), "seconds": 2}], out, quality="720p")
+        self.assertEqual(len(drawn), 60)
+        drawn.clear()
+        video.assemble([{"color": "#114433", "title": "Quieto", "seconds": 3}], out, quality="720p")
+        self.assertLess(len(drawn), 35)                             # sin movimiento, solo la entrada y la salida
+
+    def test_un_fallo_a_medias_se_dice_enseguida(self):
+        ok, why = video.can_encode()
+        if not ok:
+            self.skipTest(why)
+
+        def boom(*a):
+            raise RuntimeError("la imagen está dañada")
+        self.put(video._Scene, "draw", boom)
+        t = time.time()
+        with self.assertRaisesRegex(RuntimeError, "dañada"):
+            video.assemble([{"color": "#114433", "seconds": 2}], os.path.join(self.folder(), "v.mp4"), quality="720p")
+        self.assertLess(time.time() - t, 30)
+
+
+class Herramientas(Base):
+    def ctx(self, room=0):
+        d = self.folder()
+        c = tools.Ctx(d, threading.Event(), d, max_out=room or 30000)
+        c.call_id = "h1"
+        return c
+
+    def test_el_video_avisa_de_todo_antes_de_crear_voces(self):
+        said, made = [], []
+        self.put(tools, "_speech_file", lambda text, *a, **kw: said.append(text) or (1.0, "voz"))
+        self.put(video, "can_encode", lambda: (True, ""))
+
+        def fake(scenes, out, **kw):
+            made.append((scenes, kw))
+            kw["info"].update(size=(1920, 1080), starts=[i * 2.0 for i in range(len(scenes))])
+            return 2.0 * len(scenes)
+        self.put(video, "assemble", fake)
+        fn, c = tools.TOOLS["create_video"]["fn"], self.ctx()
+        with self.assertRaises(tools.ToolError) as e:
+            with open(os.path.join(c.workspace, "d.heic"), "wb") as f:
+                f.write(b"otra cosa")
+            fn({"scenes": [{"narration": "Uno"}, {"image": "a.png", "narration": "Dos"}, {"audio": "b.mp3"}, {"image": "d.heic"}],
+                "music": "c.mp3"}, c)
+        for x in ("a.png", "b.mp3", "c.mp3", "d.heic"):
+            self.assertIn(x, str(e.exception))
+        self.assertEqual(said, [])
+        r = fn({"scenes": [{"narration": "Escena número %d." % i} for i in range(60)], "music_volume": 0}, c)
+        self.assertEqual(len(said), 60)
+        self.assertEqual(made[0][1]["music_volume"], 0.0)            # callar la música es una respuesta válida
+        self.assertEqual(made[0][0][5]["subtitle"], "Escena número 5.")
+        self.assertIn("0:10", r)
+
+    def test_el_audio_largo_se_une_sin_cargarlo_entero_y_se_cancela(self):
+        self.put(voice, "plan", lambda c, lang: {"kind": "kokoro", "lang": lang, "voice": "ef_dora"})
+        n = []
+
+        def synth(p, part, out, speed, cfg, cut=None):
+            n.append(part)
+            if len(n) == stop_at[0]:
+                c.stop.set()
+                end = time.time() + 5
+                while not cut.off and time.time() < end:
+                    time.sleep(0.02)
+                raise RuntimeError("Cancelado.")
+            with wave.open(out, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(24000)
+                w.writeframes(tono(1.0, rate=24000).tobytes())
+        self.put(voice, "synth_runs", synth)
+        self.put(voice, "_tidy_wav", lambda f, pause: None)
+        c, stop_at = self.ctx(), [0]
+        text = "\n\n".join("Párrafo número %d con bastante texto para que ocupe un trozo entero. " % i * 6 for i in range(5))
+        fn = tools.TOOLS["generate_speech"]["fn"]
+        r = fn({"text": text, "path": "libro.wav"}, c)
+        with wave.open(os.path.join(c.workspace, "libro.wav")) as w:
+            self.assertEqual(w.getnframes(), 24000 * len(n))
+        self.assertGreater(len(n), 3)
+        n.clear()
+        stop_at[0] = 2
+        t = time.time()
+        with self.assertRaisesRegex(tools.ToolError, "Cancelado por el usuario"):
+            fn({"text": text, "path": "otro.wav"}, c)
+        self.assertLess(time.time() - t, 3)
+        self.assertFalse(os.path.exists(os.path.join(c.workspace, "otro.wav")))
+
+    def test_buscar_da_fragmentos_enteros_y_dice_que_falta(self):
+        d = self.folder()
+        here = os.path.join(d, "a.md")
+        open(here, "w").close()
+        hits = [{"path": here, "line": 3, "score": 0.9, "text": "A" * 1200},
+                {"path": os.path.join(d, "fuera.md"), "line": 1, "score": 0.8, "text": "B" * 1200}]
+        asked = []
+        self.put(KN, "ready", lambda *a: True)
+        self.put(KN, "search", lambda q, k: asked.append(k) or (hits * 10)[:k])
+        fn = tools.TOOLS["search_knowledge"]["fn"]
+        r = fn({"query": "algo", "k": 20}, self.ctx(6000))
+        self.assertEqual(asked, [20])
+        self.assertIn("A" * 1200, r)
+        self.assertIn("ahora no está", r)
+        self.assertIn("no caben", r)
+        self.assertLessEqual(len(r), 6000)
+
+    def test_no_se_imita_a_nadie(self):
+        for t in ("al estilo de Bad Bunny", "Al estilo de shakira", "como Bad Bunny", "Sounds like Adele", "Cover de Shakira", "Imitando a Rosalía",
+                  "imitando a morat", "in the vein of Coldplay", "a lo Bad Bunny", "balada inspirada en Mon Laferte", "im Stil von Helene Fischer",
+                  "canta como Juanes", "la letra de «Despacito»", "estilo de queen", "rock like Arctic Monkeys", "dans le style de Édith Piaf"):
+            self.assertTrue(musica.safe_request(t), t)
+        for t in ("pop al estilo de los 80", "jazz al estilo de Nueva Orleans", "estilo de Navidad", "banda sonora estilo de Hollywood",
+                  "cumbia con acordeón, voz de mujer", "soft voice like a whisper", "imitando a un pájaro", "Inspired by Latin Jazz",
+                  "Genre: acoustic pop. BPM: 96. Key: C major. Vocals: soft female lead. Mood: warm",
+                  "in the style of 90s Eurodance",
+                  "queen of the night mood", "estilo Synthwave, 100 BPM", "in the style of a Baroque concerto by Bach"):
+            self.assertFalse(musica.safe_request(t), t)
+        # en la letra se puede nombrar a cualquiera
+        self.assertFalse(musica.safe_request("pop", "[verse]\nBailando como Shakira"))
+
+    def test_la_musica_se_ajusta_a_lo_medido(self):
+        self.settings(backend="cpu")
+        self.put(musica, "PACE", os.path.join(self.folder(), "ritmo.json"))
+        self.assertEqual(musica.default_seconds("yue2"), 30)
+        musica._learn("yue2", None, 17.0)
+        self.assertEqual(musica.default_seconds("yue2"), 35)
+        musica._learn("yue2", None, 2.0)                             # un procesador capaz: canciones enteras
+        self.assertEqual(musica.default_seconds("yue2"), 300)
+        self.settings(backend="cuda")
+        self.assertEqual(musica.default_seconds("yue2"), 0)
+
+    def test_un_modelo_de_imagen_mayor_no_se_queda_corto(self):
+        cfg = {"image_size": "3072", "backend": "cuda"}
+        self.assertEqual(imagegen.pick_size(cfg, "square", m={"max_side": 4096}), (3072, 3072))
+        self.assertEqual(imagegen.pick_size({"image_size": "1024", "backend": "cuda"}, "square", m={}), (1024, 1024))
 
 
 if __name__ == "__main__":
