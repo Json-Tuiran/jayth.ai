@@ -11,7 +11,7 @@ from . import APP_NAME, __version__, core, paths, osys, i18n, hardware as HW, ag
 from .i18n import tr
 from . import theme
 from .theme import C, icon, pix
-from .wizard import SetupWizard, ModelsDialog, btn, lbl, browse_row, run_bg
+from .wizard import SetupWizard, ModelsDialog, btn, lbl, browse_row, run_bg, ok_to_cut
 from .widgets import Switch, ElideCombo, Columns, name_with_help
 import shutil
 from html import escape as html_escape
@@ -1170,7 +1170,7 @@ class SettingsDialog(QDialog):
             r = QMessageBox.question(self, tr("Optimizar para este equipo"),
                                      tr("Para medir bien, %s apaga el modelo unos minutos y lo vuelve a encender al terminar. ¿Seguir?") % APP_NAME,
                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-            if r != QMessageBox.StandardButton.Yes:
+            if r != QMessageBox.StandardButton.Yes or not ok_to_cut(self, tr("Optimizar para este equipo")):
                 return
             core.LLM_MGR.stop()
 
@@ -1845,6 +1845,8 @@ class SettingsDialog(QDialog):
         run_bg(updater.check_app, done)
 
     def _restart_llm(self):
+        if not ok_to_cut(self, tr("Reiniciar el modelo")):
+            return
         core.LLM_MGR.stop()
         err = core.LLM_MGR.start()
         if err:

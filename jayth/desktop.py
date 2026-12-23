@@ -17,7 +17,7 @@ if osys.WIN:
     from ctypes import wintypes
 from . import theme, panels
 from .theme import C, restyle, make_icon, icon, pix
-from .wizard import SetupWizard, ModelsDialog, btn, lbl, set_icon, run_bg
+from .wizard import SetupWizard, ModelsDialog, btn, lbl, set_icon, run_bg, ok_to_cut
 from .settings_ui import SettingsDialog
 from .codeview import EditorTabs, FileTree, Terminal, ProjectDialog
 from .feedback import FeedbackDialog
@@ -6693,13 +6693,13 @@ class Main(QMainWindow):
                 a.setChecked(ext and cfg.get("external_provider") == p["id"] and cfg["external_model"] == name)
                 a.setToolTip("%s · %s" % (name, p["url"]))
                 grp.addAction(a)
-                a.triggered.connect(lambda _=False, p=p, n=name: (PV.use(p, n), setattr(self, "llm", {"state": "off"}), self.poll(), self.sync()))
+                a.triggered.connect(lambda _=False, p=p, n=name: self._use_external(lambda: PV.use(p, n)))
         if (ext or cfg["external_model"]) and not provs:
             a = m.addAction(tr("%s\tservidor externo") % (cfg["external_model"] or cfg["external_url"]))
             a.setCheckable(True)
             a.setChecked(ext)
             grp.addAction(a)
-            a.triggered.connect(lambda: (core.LLM_MGR.stop(), core.SET.update({"llm_mode": "external"}), self.poll()))
+            a.triggered.connect(lambda: self._use_external(lambda: (core.LLM_MGR.stop(), core.SET.update({"llm_mode": "external"}))))
         if not cfg["models"] and not (ext or cfg["external_model"]) and not provs:
             na = m.addAction(tr("Aún no tienes modelos"))
             na.setEnabled(False)
@@ -6808,6 +6808,12 @@ class Main(QMainWindow):
             s = core.SESSIONS.get(sid)
             if s is None or s.run is None:
                 self._task_runs.pop(sid)
+                bad = next((e.get("text") for e in reversed(s.events[-6:]) if e.get("t") == "error"), "") if s is not None else ""
+                if bad and s.data.get("task"):       # el servicio se cayó o el modelo falló: no se da por hecha
+                    t = next((t for t in SC.all_tasks() if t["id"] == s.data["task"]), None)
+                    if t is not None:
+                        self._task_failed(t, bad, sid)
+                        continue
                 if s is not None:
                     self.toast(tr("Tarea «%s» terminada.") % name, tr("Ver resultado"), lambda sid=sid: self.open_task_result(sid),
                                ms=15000, icon_name="ui_check", color=C["ok"])
@@ -6826,8 +6832,30 @@ class Main(QMainWindow):
             if err is None and t["id"] in self._task_queue:
                 self._task_queue.remove(t["id"])
             elif err and err != "esperando al modelo":
-                self.toast(tr("No se pudo ejecutar la tarea «%s»: %s") % (t["name"], err), icon_name="est_aviso", color=C["warn"])
-                SC.update(t["id"], enabled=False)
+                if t["id"] in self._task_queue:
+                    self._task_queue.remove(t["id"])
+                self._task_failed(t, err)
+
+    def _task_failed(self, t, err, sid=None):
+        """Una tarea no pudo empezar o falló: se vuelve a intentar sola, cada vez más espaciado, y se avisa. (Antes se
+        apagaba al primer fallo: un corte de internet de un minuto dejaba sin hacer el resumen de cada mañana.)"""
+        from . import schedule as SC
+        if hasattr(SC, "retry"):
+            at = SC.retry(t["id"], str(err))
+        else:
+            n = int(t.get("tries") or 0)
+            at = time.time() + (2, 10, 30, 120)[n] * 60 if n < 4 else None
+            SC.update(t["id"], tries=n + 1 if at else 0, last_error=str(err)[:500], enabled=True, retry_at=at or 0)
+            if at:
+                SC.update(t["id"], next=at)
+        txt = tr("La tarea «%s» no se pudo hacer: %s") % (t["name"], " ".join(str(err).split())[:160]) + "\n" + (
+            tr("La intento otra vez %s.") % SC.when_text(at) if at else tr("La he intentado varias veces: revísala en Tareas programadas."))
+        self.toast(txt, tr("Ver qué pasó") if sid else tr("Ver tareas"), (lambda: self.open_task_result(sid)) if sid else self.tasks,
+                   ms=15000, icon_name="est_aviso", color=C["warn"])
+        if not self.isActiveWindow() and core.SET.snapshot().get("notifications", True):
+            self.tray.showMessage(APP_NAME, txt, QSystemTrayIcon.Warning, 8000)
+        self._sig_chat = None
+        self.refresh_lists()
 
     def open_task_result(self, sid):
         if sid not in core.SESSIONS:
@@ -6851,7 +6879,7 @@ class Main(QMainWindow):
 
     def _use_model(self, mid):
         cfg = core.SET.snapshot()
-        if cfg["active_model"] == mid and cfg["llm_mode"] == "local":
+        if cfg["active_model"] == mid and cfg["llm_mode"] == "local" or not ok_to_cut(self, tr("Cambiar de modelo")):
             return
         core.LLM_MGR.stop()
         core.SET.update({"active_model": mid, "llm_mode": "local"})
@@ -6860,6 +6888,15 @@ class Main(QMainWindow):
         self.warn_if_not_agent(core.active_model(core.SET.snapshot()))
         if QMessageBox.question(self, APP_NAME, tr("¿Encender el nuevo modelo ahora?")) == QMessageBox.StandardButton.Yes:
             self.toggle_llm()
+
+    def _use_external(self, change):
+        """Pasa a un modelo por API (el local se apaga: si el agente trabaja con él, se pregunta antes)."""
+        if core.SET.snapshot()["llm_mode"] != "external" and not ok_to_cut(self, tr("Cambiar de modelo")):
+            return
+        change()
+        self.llm = {"state": "off"}
+        self.poll()
+        self.sync()
 
     def warn_if_not_agent(self, m):
         """Avisa si el modelo elegido no sabe usar herramientas (el agente no podrá actuar con él)."""
@@ -7180,6 +7217,8 @@ class Main(QMainWindow):
                 return QMessageBox.warning(self, APP_NAME, err)
             self.llm = {"state": "loading"}
             QTimer.singleShot(1500, lambda: self.memory_warning(plan))
+        elif not ok_to_cut(self, tr("Apagar el modelo")):
+            return
         else:
             core.LLM_MGR.stop()
             self.llm = {"state": "off"}
@@ -7214,7 +7253,7 @@ class Main(QMainWindow):
 
     def setup(self, start="welcome", repo=None):
         w = SetupWizard(self, start=start, repo=repo)
-        if w.exec() and w.start_llm:
+        if w.exec() and w.start_llm and ok_to_cut(self, tr("Cambiar de modelo")):
             core.LLM_MGR.stop()
             core.LLM_MGR.start()
         self.poll()

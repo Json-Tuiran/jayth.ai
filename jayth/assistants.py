@@ -13,7 +13,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QListWidget, QListWidgetItem, QWidget,
                                QTabWidget, QFileDialog, QMessageBox, QCheckBox, QMenu)
 from . import APP_NAME, core, paths
-from .wizard import btn, lbl
+from .wizard import btn, lbl, Form
 from .i18n import tr
 
 SKILLS_DIR = os.path.join(paths.DATA, "skills")
@@ -257,6 +257,7 @@ class AssistantsDialog(QDialog):
         v.setContentsMargins(14, 12, 14, 12)
         self.tabs = QTabWidget()
         v.addWidget(self.tabs, 1)
+        self.a_form = self.s_form = None                 # (se crean con su pestaña: preguntan antes de perder lo escrito)
         self.tabs.addTab(self._assistants_tab(), tr("Asistentes"))
         self.tabs.addTab(self._skills_tab(), tr("Habilidades"))
         self.tabs.setCurrentIndex(tab)
@@ -265,6 +266,20 @@ class AssistantsDialog(QDialog):
         foot.addWidget(self.msg, 1)
         foot.addWidget(btn(tr("Cerrar"), "primary", self.accept))
         v.addLayout(foot)
+
+    def done(self, r):
+        for i, f in enumerate((self.a_form, self.s_form)):
+            if f.state() != f.clean:
+                self.tabs.setCurrentIndex(i)             # que se vea de qué se pregunta
+            if not f.leave():
+                return
+        super().done(r)
+
+    @staticmethod
+    def _select(lst, key):
+        lst.blockSignals(True)
+        lst.setCurrentRow(next((i for i in range(lst.count()) if lst.item(i).data(Qt.UserRole) == key), -1))
+        lst.blockSignals(False)
 
     # ---- asistentes
     def _assistants_tab(self):
@@ -307,8 +322,13 @@ class AssistantsDialog(QDialog):
         f.addLayout(row)
         h.addLayout(f, 1)
         self.a_cur = None
+        self.a_form = Form(self, lambda: (self.a_name.text().strip(), self.a_inst.toPlainText().strip(), self._a_paths()), self._a_save,
+                           lambda: self.a_name.text().strip())
         self._a_reload()
         return w
+
+    def _a_paths(self):
+        return [self.a_files.item(i).data(Qt.UserRole) for i in range(self.a_files.count())]
 
     def _a_reload(self, select=None):
         self.a_list.blockSignals(True)
@@ -327,16 +347,21 @@ class AssistantsDialog(QDialog):
                 self._a_new()
 
     def _a_pick(self, row):
-        a = get(self.a_list.item(row).data(Qt.UserRole)) if row >= 0 else None
+        want = self.a_list.item(row).data(Qt.UserRole) if row >= 0 else None
+        if want != self.a_cur and not self.a_form.leave():
+            return self._select(self.a_list, self.a_cur)
+        a = get(want) if want else None
         if not a:
             return
         self.a_cur = a["id"]
+        self._select(self.a_list, a["id"])               # (guardar rehace la lista y deja marcado lo guardado)
         self.a_name.setText(a["name"])
         self.a_inst.setPlainText(a.get("instructions", ""))
         self.a_files.clear()
         for fp in a.get("files") or []:
             self._a_add_file(fp)
         self.a_del.show()
+        self.a_form.mark()
 
     def _a_add_file(self, fp):
         it = QListWidgetItem(("%s" if os.path.isfile(fp) else tr("%s  (no encontrado)")) % os.path.basename(fp))
@@ -345,20 +370,21 @@ class AssistantsDialog(QDialog):
         self.a_files.addItem(it)
 
     def _a_new(self):
+        if not self.a_form.leave():
+            return
         self.a_cur = None
-        self.a_list.blockSignals(True)
-        self.a_list.setCurrentRow(-1)
-        self.a_list.blockSignals(False)
+        self._select(self.a_list, None)
         self.a_name.clear()
         self.a_inst.clear()
         self.a_files.clear()
         self.a_del.hide()
+        self.a_form.mark()
         self.a_name.setFocus()
 
     def _a_files(self):
         files, _ = QFileDialog.getOpenFileNames(self, tr("Archivos de referencia"), core.SET.snapshot()["workspace"],
                                                 tr("Documentos y texto (*.txt *.md *.pdf *.docx *.xlsx *.pptx *.csv *.json *.html *.py);;Todos (*.*)"))
-        have = {self.a_files.item(i).data(Qt.UserRole) for i in range(self.a_files.count())}
+        have = set(self._a_paths())
         for fp in files:
             if os.path.normpath(fp) not in have:
                 self._a_add_file(os.path.normpath(fp))
@@ -372,18 +398,20 @@ class AssistantsDialog(QDialog):
         if a is None:
             a = {"id": uuid.uuid4().hex[:8]}
             items.append(a)
-        a.update({"name": name, "instructions": self.a_inst.toPlainText().strip(),
-                  "files": [self.a_files.item(i).data(Qt.UserRole) for i in range(self.a_files.count())]})
+        a.update({"name": name, "instructions": self.a_inst.toPlainText().strip(), "files": self._a_paths()})
         core.SET.update({"assistants": items})
         self.a_cur = a["id"]
+        self.a_form.mark()
         self._a_reload(a["id"])
         self.a_del.show()
         self.msg.setText(tr("✓ Asistente guardado. Elígelo con el botón + de la barra del mensaje."))
+        return True
 
     def _a_delete(self):
         a = get(self.a_cur)
         if a and QMessageBox.question(self, tr("Quitar asistente"), tr("¿Quitar el asistente «%s»?") % a["name"]) == QMessageBox.StandardButton.Yes:
             core.SET.update({"assistants": [x for x in all_assistants() if x["id"] != a["id"]]})
+            self.a_form.mark()
             self._a_reload()
 
     # ---- habilidades
@@ -429,6 +457,8 @@ class AssistantsDialog(QDialog):
         f.addLayout(row)
         h.addLayout(f, 1)
         self.s_cur = None
+        self.s_form = Form(self, lambda: (self.s_name.text().strip(), self.s_desc.text().strip(), self.s_body.toPlainText().strip(), self.s_on.isChecked()),
+                           self._s_save, lambda: self.s_name.text().strip())
         self._s_reload()
         return w
 
@@ -453,28 +483,33 @@ class AssistantsDialog(QDialog):
 
     def _s_pick(self, row):
         sid = self.s_list.item(row).data(Qt.UserRole) if row >= 0 else None
+        if sid != self.s_cur and not self.s_form.leave():
+            return self._select(self.s_list, self.s_cur)
         s = next((x for x in all_skills() if x["id"] == sid), None)
         if not s:
             return
         self.s_cur = s["id"]
+        self._select(self.s_list, s["id"])
         self.s_name.setText(s["name"])
         self.s_desc.setText(s["description"])
         self.s_body.setPlainText(s["body"])
         self.s_on.setChecked(s["id"] not in set(core.SET.snapshot().get("skills_disabled") or []))
         self.s_del.show()
         self.s_open.show()
+        self.s_form.mark()
 
     def _s_new(self):
+        if not self.s_form.leave():
+            return
         self.s_cur = None
-        self.s_list.blockSignals(True)
-        self.s_list.setCurrentRow(-1)
-        self.s_list.blockSignals(False)
+        self._select(self.s_list, None)
         for w in (self.s_name, self.s_desc):
             w.clear()
         self.s_body.clear()
         self.s_on.setChecked(True)
         self.s_del.hide()
         self.s_open.hide()
+        self.s_form.mark()
 
     def _s_save(self):
         name = self.s_name.text().strip()
@@ -489,14 +524,17 @@ class AssistantsDialog(QDialog):
             off.add(sid)
         core.SET.update({"skills_disabled": sorted(x for x in off if x)})
         self.s_cur = sid
+        self.s_form.mark()
         self._s_reload(sid)
         self.s_del.show()
         self.s_open.show()
         self.msg.setText(tr("✓ Habilidad guardada."))
+        return True
 
     def _s_delete(self):
         if self.s_cur and QMessageBox.question(self, tr("Quitar habilidad"), tr("¿Quitar esta habilidad y su carpeta?")) == QMessageBox.StandardButton.Yes:
             shutil.rmtree(os.path.join(SKILLS_DIR, self.s_cur), ignore_errors=True)
+            self.s_form.mark()
             self._s_reload()
 
     def _s_import(self):
@@ -515,6 +553,8 @@ class AssistantsDialog(QDialog):
             self._s_import_from(src)
 
     def _s_import_from(self, src):
+        if not self.s_form.leave():
+            return
         try:
             ids = import_skills(src)
         except (ValueError, OSError) as e:
@@ -522,6 +562,7 @@ class AssistantsDialog(QDialog):
         except Exception as e:                  # .zip dañado u otro formato
             return self.msg.setText("✗ " + tr("No se pudo importar: %s") % e)
         self._s_reload(ids[0])
+        self._s_pick(self.s_list.currentRow())           # (se marcaba en la lista, pero a la derecha seguía la de antes)
         warn = [(i, suspicious(i)) for i in ids]
         warn = [(i, w) for i, w in warn if w]
         if warn:

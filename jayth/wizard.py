@@ -24,6 +24,42 @@ class _Bridge(QObject):
     done = Signal(object)
 
 
+def ok_to_cut(parent, title):
+    """Apagar o cambiar el modelo deja a medias lo que el agente esté haciendo: si está trabajando, se pregunta antes."""
+    runs = [s for s in list(core.SESSIONS.values()) if s.run is not None]
+    if not runs:
+        return True
+    txt = (tr("El agente está trabajando en «%s» y se quedaría a medias. ¿Seguir de todas formas?") % (runs[0].title or tr("Nuevo chat")) if len(runs) == 1
+           else tr("El agente está trabajando en %d conversaciones y se quedarían a medias. ¿Seguir de todas formas?") % len(runs))
+    return QMessageBox.question(parent, title, txt, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+
+
+class Form:
+    """Un formulario junto a una lista (tareas, asistentes, habilidades). Si escribiste algo y vas a otro elemento, a uno nuevo
+    o cierras, pregunta antes: se perdía sin avisar. state() resume lo escrito; save() guarda y devuelve True si pudo."""
+
+    def __init__(self, dlg, state, save, name):
+        self.dlg, self.state, self.save, self.name = dlg, state, save, name
+        self.clean = state()
+
+    def mark(self):
+        """Lo que hay ahora en el formulario es lo guardado."""
+        self.clean = self.state()
+
+    def leave(self):
+        """True si se puede dejar el formulario: no había cambios, se guardaron o se descartan."""
+        if self.state() == self.clean:
+            return True
+        B = QMessageBox.StandardButton
+        r = QMessageBox.question(self.dlg, tr("Cambios sin guardar"), tr("¿Guardar los cambios de «%s»?") % (self.name() or tr("sin nombre")),
+                                 B.Save | B.Discard | B.Cancel, B.Save)
+        if r == B.Discard:
+            self.mark()
+            return True
+        return r == B.Save and bool(self.save())
+
+
 def run_bg(fn, cb):
     """Ejecuta fn() en un hilo y entrega el resultado (o la excepcion) a cb en el hilo de la interfaz."""
     b = _Bridge()
@@ -1511,7 +1547,7 @@ class ModelsDialog(QDialog):
 
     def activate(self):
         m = self._sel()
-        if m:
+        if m and ok_to_cut(self, tr("Cambiar de modelo")):
             core.LLM_MGR.stop()
             core.SET.update({"active_model": m["id"], "llm_mode": "local"})
             self.changed = True
@@ -1526,7 +1562,7 @@ class ModelsDialog(QDialog):
         w = SetupWizard(self, start="model")
         if w.exec():
             self.changed = True
-            if w.start_llm:
+            if w.start_llm and ok_to_cut(self, tr("Cambiar de modelo")):
                 core.LLM_MGR.stop()
                 core.LLM_MGR.start()
         self.refresh()
@@ -1554,6 +1590,8 @@ class ModelsDialog(QDialog):
             if QMessageBox.question(self, tr("Borrar archivos del modelo"), txt) != QMessageBox.StandardButton.Yes:
                 return
             if m["id"] == core.SET.snapshot()["active_model"]:
+                if not ok_to_cut(self, tr("Borrar archivos del modelo")):
+                    return
                 core.LLM_MGR.stop()
             for f in files:
                 try:

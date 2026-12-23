@@ -382,5 +382,134 @@ class TemaYLetra(unittest.TestCase):
             self.assertGreaterEqual(con(p["on_acc"], p["acc"]), 4.5)
 
 
+B = QMessageBox.StandardButton
+
+
+class Trabajando:
+    """Una conversación con el agente en marcha."""
+
+    def __enter__(self):
+        self.s = charla("Informe")
+        self.s.run = mock.Mock(waiting=None)
+        return self.s
+
+    def __exit__(self, *a):
+        self.s.run = None
+
+
+class NoCortarAlAgente(unittest.TestCase):
+    def setUp(self):
+        self.w = ventana()
+        self.addCleanup(core.SET.update, {"llm_mode": "external", "models": [], "active_model": ""})
+        self.addCleanup(setattr, self.w, "llm", {"state": "ready"})
+
+    def _cortes(self, fn, respuesta):
+        with Trabajando(), mock.patch.object(core.LLM_MGR, "stop") as stop, mock.patch.object(core.LLM_MGR, "start", return_value=None), \
+                mock.patch.object(QMessageBox, "question", return_value=respuesta) as q:
+            fn()
+        return stop.call_count, q.call_count
+
+    def test_apagar_el_modelo_pregunta(self):
+        core.SET.update({"llm_mode": "local", "models": [{"id": "a", "name": "A", "path": __file__}], "active_model": "a"})
+        self.w.llm = {"state": "ready"}
+        with mock.patch.object(core.SET, "ready", return_value=True):
+            self.assertEqual(self._cortes(self.w.toggle_llm, B.No), (0, 1))
+            self.assertEqual(self.w.llm["state"], "ready")
+            self.assertEqual(self._cortes(self.w.toggle_llm, B.Yes), (1, 1))
+
+    def test_cambiar_de_modelo_pregunta(self):
+        core.SET.update({"llm_mode": "local", "models": [{"id": "a", "name": "A", "path": __file__}, {"id": "b", "name": "B", "path": __file__}],
+                         "active_model": "a"})
+        self.assertEqual(self._cortes(lambda: self.w._use_model("b"), B.No), (0, 1))
+        self.assertEqual(core.SET.snapshot()["active_model"], "a")
+        from jayth.wizard import ModelsDialog
+        d = ModelsDialog(None)
+        self.addCleanup(d.deleteLater)
+        d.t.selectRow(1)
+        self.assertEqual(self._cortes(d.activate, B.No), (0, 1))
+        self.assertEqual(core.SET.snapshot()["active_model"], "a")
+
+
+class FormulariosSinGuardar(unittest.TestCase):
+    def test_tareas(self):
+        from jayth.tasks_ui import TasksDialog
+        from jayth import schedule as SC
+        core.SET.update({"tasks": []})
+        self.addCleanup(core.SET.update, {"tasks": []})
+        a, b = SC.add(SC.new_task("A", "haz a")), SC.add(SC.new_task("B", "haz b"))
+        d = TasksDialog(None)
+        self.addCleanup(d.deleteLater)
+        d.e_prompt.setPlainText("texto largo que no quiero perder")
+        with mock.patch.object(QMessageBox, "question", return_value=B.Cancel) as q:
+            d.lst.setCurrentRow(1)
+            d.reject()
+            d._new()
+        self.assertEqual(q.call_count, 3)
+        self.assertEqual(d.e_prompt.toPlainText(), "texto largo que no quiero perder")
+        self.assertEqual((d.cur, d.lst.currentRow()), (a["id"], 0))
+        with mock.patch.object(QMessageBox, "question", return_value=B.Save):
+            d.lst.setCurrentRow(1)
+        self.assertEqual((d.cur, d.lst.currentRow(), d.e_prompt.toPlainText()), (b["id"], 1, "haz b"))
+        self.assertEqual(SC.all_tasks()[0]["prompt"], "texto largo que no quiero perder")
+        with mock.patch.object(QMessageBox, "question") as q:         # sin cambios, ni una pregunta
+            d.lst.setCurrentRow(0)
+            d.reject()
+        self.assertEqual(q.call_count, 0)
+
+    def test_asistentes_y_habilidades(self):
+        from jayth.assistants import AssistantsDialog
+        core.SET.update({"assistants": [{"id": "x", "name": "Uno", "instructions": "i", "files": []}]})
+        self.addCleanup(core.SET.update, {"assistants": []})
+        d = AssistantsDialog(None)
+        self.addCleanup(d.deleteLater)
+        d._a_new()
+        d.a_inst.setPlainText("instrucciones largas")
+        with mock.patch.object(QMessageBox, "question", return_value=B.Save) as q:      # sin nombre no se puede guardar: no se cierra
+            d.reject()
+        self.assertEqual((q.call_count, d.a_inst.toPlainText()), (1, "instrucciones largas"))
+        with mock.patch.object(QMessageBox, "question", return_value=B.Cancel) as q:
+            d.a_list.setCurrentRow(0)
+        self.assertEqual((q.call_count, d.a_inst.toPlainText(), d.a_list.currentRow()), (1, "instrucciones largas", -1))
+        with mock.patch.object(QMessageBox, "question", return_value=B.Discard):
+            d.a_list.setCurrentRow(0)
+        d.s_body.setPlainText("pasos")
+        with mock.patch.object(QMessageBox, "question", return_value=B.Cancel) as q:
+            d.reject()
+        self.assertEqual((q.call_count, d.tabs.currentIndex()), (1, 1))
+
+
+class TareasProgramadas(unittest.TestCase):
+    def setUp(self):
+        self.w = ventana()
+        core.SET.update({"tasks": []})
+        self.addCleanup(core.SET.update, {"tasks": []})
+        self.w._task_runs, self.w._task_queue = {}, []
+
+    def test_un_fallo_no_la_apaga(self):
+        from jayth import schedule as SC
+        t = SC.add(SC.new_task("Noticias", "resume"))
+        SC.update(t["id"], next=time.time() - 5)
+        with mock.patch.object(core.Session, "send", return_value="sin conexión"), mock.patch.object(self.w, "toast") as aviso:
+            self.w._tick_tasks()
+        t = SC.all_tasks()[0]
+        self.assertTrue(t["enabled"])
+        self.assertTrue(30 < t["next"] - time.time() < 600, "se reintenta pronto")
+        self.assertIn("sin conexión", aviso.call_args[0][0])
+
+    def test_si_falla_a_medias_tambien_se_reintenta(self):
+        from jayth import schedule as SC
+        t = SC.add(SC.new_task("Una vez", "haz", kind="once", time_="23:59"))
+        s = charla("Tarea")
+        s.add_event({"t": "error", "text": "se cayó"})
+        s.data["task"] = t["id"]
+        SC.update(t["id"], enabled=False, last_run=time.time(), next=None)
+        self.w._task_runs = {s.id: "Una vez"}
+        with mock.patch.object(self.w, "toast") as aviso:
+            self.w._tick_tasks()
+        t = SC.all_tasks()[0]
+        self.assertTrue(t["enabled"] and t["next"] and t["next"] > time.time())
+        self.assertIn("se cayó", aviso.call_args[0][0])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
