@@ -130,5 +130,37 @@ class Frases(unittest.TestCase):
         self.assertEqual(piezas.describe_parts("browser_nav", {"action": "key", "key": "Escape"}, "done")[1], "Escape")
 
 
+class Descargas(unittest.TestCase):
+    """Una descarga que se corta sigue donde iba: nunca se da por buena a medias."""
+
+    def test_un_corte_no_es_el_final(self):
+        import http.server, threading
+        from jayth import provision as P
+        todo, veces = bytes(range(256)) * 4000, []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                desde = int((self.headers.get("Range") or "bytes=0-")[6:-1])
+                veces.append(desde)
+                self.send_response(206 if desde else 200)
+                self.send_header("Content-Length", str(len(todo) - desde))
+                self.end_headers()
+                self.wfile.write(todo[desde:desde + (300000 if len(veces) == 1 else len(todo))])     # la primera se corta
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        dest, antes = os.path.join(carpeta(), "paquete.bin"), P.time.sleep
+        P.time.sleep = lambda s: antes(min(s, 0.01))
+        self.addCleanup(setattr, P.time, "sleep", antes)
+        P.download("http://127.0.0.1:%d/paquete.bin" % srv.server_port, dest)                # sin tamaño conocido de antemano
+        with open(dest, "rb") as f:
+            self.assertEqual(f.read(), todo)
+        self.assertEqual(veces, [0, 300000])
+
+
 if __name__ == "__main__":
     unittest.main()

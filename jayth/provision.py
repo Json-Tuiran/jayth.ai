@@ -770,9 +770,7 @@ def download(url, dest, size=0, sha256="", progress=None, stop=None, retries=8, 
                         done += len(b)
                         if progress:
                             progress(done, total, "descargando")
-            if not size:
-                break
-            if os.path.getsize(part) >= size:
+            if os.path.getsize(part) >= total:             # (sin `size`, lo que anunció el servidor: un corte no es el final)
                 break
             raise IOError(tr("conexión cortada"))
         except Cancelled:
