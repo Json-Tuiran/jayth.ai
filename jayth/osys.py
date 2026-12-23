@@ -105,8 +105,9 @@ def interactive_shell_argv():
 
 def popen_kwargs(interactive=False):
     """Sin ventana de consola en Windows; grupo de procesos propio en macOS/Linux (para poder cerrarlo entero).
-    interactive: algo que el usuario está esperando oír o ver (la voz): prioridad por encima de lo normal, para que una
-    compilación u otra tarea pesada en segundo plano no lo frene."""
+    interactive: algo que el usuario está esperando oír o ver (la voz), o un intermediario que solo pasa texto (la
+    PowerShell de un comando): prioridad por encima de lo normal, para que una compilación u otra tarea pesada no lo
+    frene. Los programas que abra a su vez van con la normal (Windows no hereda la de encima)."""
     if WIN:
         return {"creationflags": NO_WINDOW | (0x00008000 if interactive else 0)}     # ABOVE_NORMAL_PRIORITY_CLASS
     return {"start_new_session": True}

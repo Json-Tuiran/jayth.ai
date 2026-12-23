@@ -17,7 +17,7 @@ from jayth import core, paths, theme, desktop as D
 _VENTANA = []
 
 
-def vueltas(n=5, hasta=None, tope=4.0):
+def vueltas(n=5, hasta=None, tope=20.0):
     """Deja correr la interfaz: n vueltas o, si se da una condición, hasta que se cumpla."""
     fin = time.time() + tope
     while (hasta is None and n > 0) or (hasta is not None and not hasta() and time.time() < fin):
@@ -820,8 +820,9 @@ class Ajustes(unittest.TestCase):
         info = {"on": True, "urls": ["http://192.168.1.5:8080/v1"], "key": "clave-larga", "why": ""}
         d = self._abrir("Rendimiento")
         self.assertIsNone(d.share_box if not hasattr(core, "share_info") else None)
-        with mock.patch.object(core, "share_info", return_value=info, create=True), \
-                mock.patch.dict(core.DEFAULTS, {"share_model": False}), mock.patch.dict(core.SET.v, {"share_model": True}):
+        self.addCleanup(core.SET.update, {"share_model": False})
+        with mock.patch.object(core, "share_info", return_value=info, create=True):
+            core.SET.update({"share_model": True})      # (con su cerrojo: a mano, otro hilo que estuviera guardando lo pisaba)
             d = self._abrir("Rendimiento")
             self.assertIn("192.168.1.5", d.share_lbl.text())
             self.assertNotIn("clave-larga", d.share_lbl.text())

@@ -1678,8 +1678,10 @@ def run_command(a, ctx):
         pid = harness.bg_start(cmd, cwd)
         bg_wait(pid, ctx, 4, quiet=1.0)
         return "Iniciado en segundo plano con id %s.\n%s" % (pid, clip(harness.bg_output(pid, 60), room(ctx, 100)))
+    # PowerShell pasa la salida del programa línea a línea; con el procesador ocupado (el propio programa, si compila) esperaba
+    # turno en cada una: 4 000 líneas, más de dos minutos y medio. Con prioridad, menos de un segundo
     p = subprocess.Popen(osys.shell_argv(cmd, report_exit=True, wrap=True), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, env=cmd_env(), **osys.popen_kwargs())
+                         stderr=subprocess.STDOUT, env=cmd_env(), **osys.popen_kwargs(interactive=True))
     chunks, tail, size, lost = [], deque(), [0, 0], [0]
 
     def reader():

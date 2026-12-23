@@ -587,6 +587,14 @@ class ComandosSinTope(Base):
         with open(re.search(r"está en (.+?): ", t).group(1), encoding="utf-8") as f:
             self.assertIn("\n2017\n", f.read())
 
+    @unittest.skipUnless(osys.WIN, "solo en Windows la orden pasa por PowerShell")
+    def test_la_terminal_va_con_prioridad_y_lo_que_abre_no(self):
+        """La PowerShell intermediaria no espera turno en cada línea con el procesador ocupado; el programa, con la normal."""
+        t = self.usa("run_command", command="(Get-Process -Id $PID).PriorityClass; " + self.orden(
+            "import ctypes as c; k = c.windll.kernel32; k.GetCurrentProcess.restype = c.c_void_p; print(k.GetPriorityClass(c.c_void_p(k.GetCurrentProcess())))"))
+        self.assertIn("AboveNormal", t)
+        self.assertIn("\n%d\n" % 0x20, t)                          # NORMAL_PRIORITY_CLASS
+
     def test_tiempo_agotado_dice_que_hacer(self):
         t = self.usa("run_command", command=self.orden("import time; time.sleep(30)"), timeout=1)
         self.assertIn("background=true", t)
