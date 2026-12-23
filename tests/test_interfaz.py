@@ -1,0 +1,202 @@
+# La interfaz: que no se pierda lo que escribes, que los textos digan la verdad y que las ventanas se usen con comodidad.
+# Sin ventanas a la vista, sin internet y sin modelos: la ventana principal se crea fuera de la pantalla y se maneja por código.
+import os, sys, time, shutil, tempfile, unittest
+from unittest import mock
+os.environ.setdefault("JAYTH_HOME", tempfile.mkdtemp(prefix="jayth_interfaz_"))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("JAYTH_LANG", "es")
+os.environ["JAYTH_NO_HOTKEY"] = "1"
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import Qt, QEvent, QCoreApplication
+APP = QApplication.instance() or QApplication([])
+from jayth import core, paths, theme, desktop as D
+
+_VENTANA = []
+
+
+def vueltas(n=5, hasta=None, tope=4.0):
+    """Deja correr la interfaz: n vueltas o, si se da una condición, hasta que se cumpla."""
+    fin = time.time() + tope
+    while (hasta is None and n > 0) or (hasta is not None and not hasta() and time.time() < fin):
+        APP.processEvents()
+        n -= 1
+        if hasta is not None:
+            time.sleep(0.005)
+    return hasta() if hasta is not None else None
+
+
+def ventana():
+    """La ventana principal (una para todas las pruebas: crearla tarda), con un servicio por API de mentira."""
+    core.SET.update({"setup_done": True, "llm_mode": "external", "external_url": "http://127.0.0.1:1/v1", "external_model": "prueba",
+                     "mode": "ask", "quick_hotkey": "", "auto_update_check": False, "model_news": False, "notifications": False,
+                     "theme": "light", "font_scale": 100, "close_to_tray": False})
+    if not _VENTANA:
+        theme.apply(APP, "light", 100)
+        w = D.Main()
+        for t in (w.poll_t, w.news_t, w.task_t, w.models_t):
+            t.stop()
+        w.tray.hide()
+        w.resize(1200, 800)
+        _VENTANA.append(w)
+    w = _VENTANA[0]
+    w.poll = lambda: None
+    w.llm = {"state": "ready"}
+    w.set_mode("chat", save=False)
+    w.chat._outbox, w.chat._drafts = [], {}
+    w.chat.open_session(None)
+    w.chat.input.clear()
+    w.chat.pending_imgs, w.chat.pending_files = [], []
+    return w
+
+
+class Enviados:
+    """Sustituye al envío de verdad: apunta a qué conversación fue cada mensaje."""
+
+    def __enter__(self):
+        self.lista = []
+
+        def send(s, text, images=(), files=(), **k):
+            self.lista.append((s.id, text, list(images), list(files)))
+            s.add_event({"t": "user", "text": text, "images": list(images), "files": [os.path.basename(f) for f in files]})
+        self.p = mock.patch.object(core.Session, "send", send)
+        self.p.start()
+        return self.lista
+
+    def __exit__(self, *a):
+        self.p.stop()
+
+
+def charla(titulo, *mensajes):
+    s = core.new_session()
+    s.title = titulo
+    for m in mensajes or ("hola",):
+        s.add_event({"t": "user", "text": m, "images": [], "files": []})
+        s.data["messages"].append({"role": "user", "content": m})
+        s.add_event({"t": "turn_start", "step": 1})
+        s.add_event({"t": "delta", "kind": "content", "text": "respuesta a " + m})
+        s.add_event({"t": "assistant_end", "text": "respuesta a " + m, "final": True})
+        s.add_event({"t": "turn_end"})
+        s.data["messages"].append({"role": "assistant", "content": "respuesta a " + m})
+    s.save()
+    return s
+
+
+class NoPerderLoEscrito(unittest.TestCase):
+    def setUp(self):
+        self.w = ventana()
+        self.p = self.w.chat
+
+    def test_cada_conversacion_guarda_su_borrador(self):
+        a, b = charla("A"), charla("B")
+        self.p.open_session(a.id)
+        self.p.input.setPlainText("para A")
+        self.p.pending_files = ["C:/x/informe.pdf"]
+        self.p.open_session(b.id)
+        self.assertEqual(self.p.input.toPlainText(), "")
+        self.assertEqual(self.p.pending_files, [])
+        self.p.input.setPlainText("para B")
+        self.p.open_session(a.id)
+        self.assertEqual((self.p.input.toPlainText(), self.p.pending_files), ("para A", ["C:/x/informe.pdf"]))
+        self.p.open_session(b.id)
+        self.assertEqual(self.p.input.toPlainText(), "para B")
+
+    def _modelo_local(self, estado):
+        core.SET.update({"llm_mode": "local"})
+        self.addCleanup(core.SET.update, {"llm_mode": "external"})
+        self.w.llm = {"state": estado}
+        for quien, que in ((self.w, "toggle_llm"), (core.LLM_MGR, "mine")):
+            p = mock.patch.object(quien, que, (lambda: self.w.llm.update(state="loading")) if que == "toggle_llm" else (lambda: False))
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(core.SET, "ready", lambda: True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_el_mensaje_en_espera_va_a_su_chat(self):
+        a, b = charla("A"), charla("B")
+        self._modelo_local("off")
+        with Enviados() as env:
+            self.p.open_session(a.id)
+            self.p.input.setPlainText("esto era para A")
+            self.p.send()
+            self.assertEqual(env, [])
+            self.assertFalse(self.p.queue_box.isHidden(), "debe verse que el mensaje espera")
+            self.p.open_session(b.id)                    # mientras se enciende, miras otro
+            self.p.input.setPlainText("borrador de B")
+            self.w.llm = {"state": "ready"}
+            self.p.sync()
+            vueltas(hasta=lambda: env)
+            self.assertEqual([(i, t) for i, t, _, _ in env], [(a.id, "esto era para A")])
+            self.assertEqual(self.p.input.toPlainText(), "borrador de B")
+            self.assertEqual(self.p.sid, b.id)
+
+    def test_si_el_modelo_no_enciende_el_mensaje_vuelve_a_su_chat(self):
+        a, b = charla("A"), charla("B")
+        self._modelo_local("off")
+        with Enviados() as env:
+            self.p.open_session(a.id)
+            self.p.input.setPlainText("importante")
+            self.p.send()
+            self.p.open_session(b.id)
+            self.w.llm = {"state": "off"}
+            self.p.sync()
+            vueltas()
+            self.assertEqual(env, [])
+            self.assertEqual(self.p.input.toPlainText(), "")
+            self.p.open_session(a.id)
+            self.assertEqual(self.p.input.toPlainText(), "importante")
+
+    def test_adjuntos_mientras_trabaja_no_se_pierden(self):
+        a = charla("A")
+        self.p.open_session(a.id)
+        a.run = mock.Mock(t0=time.time())
+        a.run.queued.return_value = []
+        self.p.busy = True
+        with Enviados() as env:
+            self.p.input.setPlainText("mira este archivo")
+            self.p.pending_files = ["C:/x/datos.csv"]
+            self.p.send()
+            self.assertEqual(env, [])
+            a.run = None
+            self.p.pump()
+            vueltas(hasta=lambda: env)
+            self.assertEqual(env, [(a.id, "mira este archivo", [], ["C:/x/datos.csv"])])
+
+    def test_pregunta_rapida_con_el_agente_ocupado(self):
+        a = charla("A")
+        self.p.open_session(a.id)
+        self.p.input.setPlainText("a medio escribir en A")
+        a.run = mock.Mock(t0=time.time())
+        a.run.queued.return_value = []
+        self.p.busy = True
+        try:
+            with Enviados() as env, mock.patch.object(self.w, "_show"):
+                self.w.quick_send("¿qué hora es en Tokio?", None)
+                vueltas(hasta=lambda: env)
+                self.assertEqual([t for _, t, _, _ in env], ["¿qué hora es en Tokio?"])
+                self.assertNotEqual(env[0][0], a.id)
+        finally:
+            a.run = None
+        self.p.open_session(a.id)
+        self.assertEqual(self.p.input.toPlainText(), "a medio escribir en A")
+
+    def test_mensaje_que_no_llego_a_verse_aunque_mires_otro_chat(self):
+        a, b = charla("A"), charla("B")
+        self.p.open_session(b.id)
+        a.leftover = ["esto no lo vio"]              # terminó mientras mirabas B
+        self.p.open_session(a.id)
+        self.p.pump()
+        self.assertEqual(self.p.input.toPlainText(), "esto no lo vio")
+
+    def test_ajustes_no_apaga_el_chat_temporal(self):
+        self.w.toggle_temp(True)
+        self.assertTrue(self.p.temp_next)
+        with mock.patch.object(D, "SettingsDialog"):
+            self.w.settings()
+        self.assertTrue(self.p.temp_next, "lo que escribieras después se guardaría en el historial")
+        self.w.toggle_temp(False)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -2785,6 +2785,10 @@ class ChatPanel(QWidget):
         self.waiting = 0
         self.busy = False
         self.pending_imgs = []
+        self.pending_files = []
+        self._drafts = {}                    # lo que dejaste a medio escribir en cada conversación (texto y adjuntos)
+        self._dk = self._dkey(None)          # de qué conversación es lo que hay ahora en el cuadro
+        self._outbox = []                    # mensajes ya enviados que esperan su momento, cada uno con su conversación
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
@@ -2851,7 +2855,6 @@ class ChatPanel(QWidget):
         self._ban_timer.setSingleShot(True)   # retomar un modelo ya cargado) no lo hacen parpadear
         self._ban_timer.setInterval(1200)
         self._ban_timer.timeout.connect(lambda: self.banner.setVisible(self._ban_want))
-        self._queued = False                 # mensaje esperando a que el modelo termine de encenderse
         iv.addWidget(self.banner)
         self.plan_panel = PlanPanel()
         iv.addWidget(self.plan_panel)
@@ -3210,9 +3213,12 @@ class ChatPanel(QWidget):
             if old.run:
                 old.run.request_stop()
             core.SESSIONS.pop(old.id, None)
+        if getattr(self, "temp_next", False):                   # …y lo que esperaba para empezarlo, también
+            self._outbox = [e for e in self._outbox if not (e["temp"] and not e["sid"])]
         self.temp_next = False
         self.assistant_next = None
         self.sid = sid
+        self._swap_draft(sid)
         self.ev_i = 0
         self.cur = None
         self.steps = None
@@ -3242,6 +3248,64 @@ class ChatPanel(QWidget):
         self.plan_panel.set_items((s.data.get("plan") if s else None) or [], live=False)
         self.sync()
         self.changed.emit()
+
+    # ---- lo que hay en el cuadro: cada conversación guarda lo suyo
+    def _dkey(self, sid):
+        """De quién es un borrador: de la conversación o, si aún no existe, de la «nueva» de este panel (o proyecto)."""
+        return sid or ("nueva", self.project_id)
+
+    def _take_box(self):
+        """Saca lo que haya en el cuadro (texto y adjuntos) y lo deja vacío. None si no había nada."""
+        d = {"text": self.input.toPlainText().strip(), "imgs": list(self.pending_imgs), "files": list(self.pending_files)}
+        self.input.clear()
+        self.pending_imgs, self.pending_files = [], []
+        return d if (d["text"] or d["imgs"] or d["files"]) else None
+
+    @staticmethod
+    def _join(a, b):
+        """Dos mensajes en uno, en orden y sin perder nada de ninguno."""
+        if not a or not b:
+            return a or b
+        return {"text": "\n\n".join(x for x in (a["text"], b["text"]) if x),
+                "imgs": a["imgs"] + [n for n in b["imgs"] if n not in a["imgs"]],
+                "files": a["files"] + [f for f in b["files"] if f not in a["files"]]}
+
+    def _put_box(self, d):
+        """Pone en el cuadro un mensaje; si ya había algo escrito, lo conserva detrás."""
+        d = self._join(d, self._take_box())
+        if d:
+            self.input.setPlainText(d["text"])
+            self.input.moveCursor(QTextCursor.End)
+            self.pending_imgs, self.pending_files = list(d["imgs"]), list(d["files"])
+        self._render_thumbs()
+
+    def _swap_draft(self, sid):
+        """Al cambiar de conversación, lo que estabas escribiendo se queda en la suya y aparece lo que dejaste en esta.
+        Antes el cuadro era uno para todas: lo escrito en un chat salía, sin querer, en otro."""
+        new, old = self._dkey(sid), self._dk
+        if new != old:
+            self._dk = new
+            d = self._take_box()
+            if d and (not isinstance(old, str) or old in core.SESSIONS):      # (el de un chat borrado o temporal se va con él)
+                self._drafts[old] = d
+            self._put_box(self._drafts.pop(new, None))
+            self._drafts = {k: v for k, v in self._drafts.items() if not isinstance(k, str) or k in core.SESSIONS}
+        self._render_thumbs()
+
+    def _give(self, key, d):
+        """Devuelve un mensaje a su conversación: al cuadro, si es la que está a la vista; si no, a su borrador."""
+        if key == self._dk:
+            self._put_box(d)
+        elif d:
+            self._drafts[key] = self._join(d, self._drafts.get(key))
+
+    def refresh_empty(self):
+        """Vuelve a pintar la bienvenida de una conversación sin empezar (cambió el nombre, el modo…) sin tocar nada más:
+        reabrirla apagaba el chat temporal, y lo siguiente que escribías sí se guardaba."""
+        if self.empty is not None:
+            self.empty.hide()
+            self.empty.deleteLater()
+            self.empty = self.add(self._empty_state())
 
     def _empty_state(self):
         if self.project_id:
@@ -3273,7 +3337,9 @@ class ChatPanel(QWidget):
                                "te pido permiso."))
 
     def _pick(self, text):
-        self.input.setPlainText(text)
+        c = self.input.textCursor()              # como si lo escribieras: Ctrl+Z devuelve lo que hubiera antes
+        c.select(QTextCursor.Document)
+        c.insertText(text)
         self.input.setFocus()
         self.input.moveCursor(self.input.textCursor().MoveOperation.End)
 
@@ -3325,16 +3391,13 @@ class ChatPanel(QWidget):
             self.busy = busy
             if not busy:
                 self._stale()
-                left = list(getattr(s, "leftover", None) or [])
-                if left:                                 # lo escribiste mientras trabajaba y no llegó a verlo
-                    s.leftover = []
-                    cur = self.input.toPlainText().strip()
-                    self.input.setPlainText("\n\n".join(([cur] if cur else []) + left))
-                    self.input.moveCursor(QTextCursor.End)
-                    self.main.toast(tr("Tu mensaje en cola no llegó a enviarse: sigue en el cuadro de texto."),
-                                    icon_name="est_info", ms=8000)
             self.sync()
             self.changed.emit()
+        left = [] if busy else list(getattr(s, "leftover", None) or [])
+        if left:                                 # lo escribiste mientras trabajaba y no llegó a verlo (también si mirabas otro chat)
+            s.leftover = []
+            self._put_box({"text": "\n\n".join(left), "imgs": [], "files": []})
+            self.main.toast(tr("Tu mensaje en cola no llegó a enviarse: sigue en el cuadro de texto."), icon_name="est_info", ms=8000)
         self._render_queue()
 
     def handle(self, ev):
@@ -3894,7 +3957,8 @@ class ChatPanel(QWidget):
     def _render_queue(self, force=False):
         s = self.session()
         items = s.run.queued() if (s is not None and s.run is not None) else []
-        sig = tuple(i["id"] for i in items)
+        held = [e for e in self._outbox if e["back"] == self._dk]
+        sig = tuple(i["id"] for i in items) + tuple((id(e), e["text"], len(e["imgs"]) + len(e["files"]), e["why"]) for e in held)
         if not force and sig == getattr(self, "_queue_sig", ()):
             return
         self._queue_sig = sig
@@ -3904,30 +3968,142 @@ class ChatPanel(QWidget):
             if it.widget():
                 it.widget().hide()
                 it.widget().deleteLater()
-        for i in items:
+        rows = [(i["text"], tr("lo verá en su próximo paso"), lambda i=i: self._unqueue(i)) for i in items]
+        for e in held:
+            n = len(e["imgs"]) + len(e["files"])
+            text = " · ".join(x for x in (e["text"], (tr("%d adjunto") if n == 1 else tr("%d adjuntos")) % n if n else "") if x)
+            rows.append((text, tr("saldrá cuando termine") if e["why"] == "busy" else tr("saldrá en cuanto el modelo esté listo"),
+                         lambda e=e: self._unhold(e)))
+        for text, when, undo in rows:
             row = QWidget()
             h = QHBoxLayout(row)
             h.setContentsMargins(0, 0, 0, 0)
             h.setSpacing(8)
             h.addWidget(pix_label("lista_subir", C["faint"], 13))
-            t = ElidedLabel(i["text"].replace("\n", " "))
-            t.setToolTip(i["text"])
+            t = ElidedLabel(text.replace("\n", " "))
+            t.setToolTip(text)
             h.addWidget(t, 1)
-            w = QLabel(tr("lo verá en su próximo paso"))
+            w = QLabel(when)
             w.setObjectName("faint")
             h.addWidget(w)
-            h.addWidget(tbtn("ui_cerrar", tr("Quitar de la cola (vuelve al cuadro de texto)"),
-                             lambda _=False, i=i: self._unqueue(i), size=11))
+            h.addWidget(tbtn("ui_cerrar", tr("Quitar de la cola (vuelve al cuadro de texto)"), lambda _=False, undo=undo: undo(), size=11))
             lay.addWidget(row)
-        self.queue_box.setVisible(bool(items))
+        self.queue_box.setVisible(bool(rows))
 
     def _unqueue(self, item):
         s = self.session()
         if s is not None and s.unsteer(item["id"]):
-            cur = self.input.toPlainText().strip()
-            self.input.setPlainText("\n\n".join([x for x in (cur, item["text"]) if x]))
-            self.input.moveCursor(QTextCursor.End)
+            self._put_box({"text": item["text"], "imgs": [], "files": []})
         self._render_queue(force=True)
+
+    # ---- mensajes que esperan su momento (el modelo se enciende, el agente termina)
+    def _entry(self, msg, back=None, why="model"):
+        """Un mensaje con su destino apuntado al pulsar Enviar: la conversación que estaba a la vista o, si era nueva, con qué
+        proyecto, asistente y tipo de chat hay que crearla. Mires lo que mires cuando salga, va a su sitio."""
+        new = back is not None                       # (pregunta rápida: siempre una conversación nueva)
+        return {"sid": None if new else self.sid, "key": object() if new else self._dk, "back": back or self._dk, "why": why,
+                "project": self.project_id, "temp": not new and bool(getattr(self, "temp_next", False)),
+                "assistant": None if new else getattr(self, "assistant_next", None), "tried": False,
+                "text": msg["text"], "imgs": list(msg.get("imgs") or []), "files": list(msg.get("files") or [])}
+
+    def _hold(self, e):
+        """Guarda un mensaje para luego (si ya esperaba otro de la misma conversación, salen juntos)."""
+        old = next((x for x in self._outbox if x["key"] == e["key"] and x["why"] == e["why"]), None)
+        if old is not None:
+            old.update(self._join(old, e))
+        else:
+            self._outbox.append(e)
+        self._sync_send()
+        self._render_queue(force=True)
+
+    def _unhold(self, e):
+        if e in self._outbox:
+            self._outbox.remove(e)
+            self._give(e["back"], {k: e[k] for k in ("text", "imgs", "files")})
+        self._render_queue(force=True)
+
+    def _submit(self, e):
+        """Envía un mensaje a su conversación, o lo deja esperando si el modelo local aún no está encendido."""
+        local, st = core.SET.snapshot()["llm_mode"] == "local", self.main.llm.get("state", "off")
+        if st != "checking" and not (local and st in ("off", "loading")):
+            return self._deliver(e)
+        self._hold(e)
+        if st != "checking":                         # (recién abierto: en un momento se sabe si está encendido)
+            self.main.toast(tr("Enciendo el modelo; tu mensaje se enviará en cuanto esté listo."), icon_name="est_cargando", ms=6000)
+            self._flush_outbox()
+
+    def _flush_outbox(self):
+        """Lo que esperaba: sale en cuanto se puede, de uno en uno; si el modelo no llega a encenderse, vuelve a su cuadro."""
+        if not self._outbox or getattr(self, "_flushing", False):
+            return
+        self._flushing = True
+        try:
+            local, st = core.SET.snapshot()["llm_mode"] == "local", self.main.llm.get("state", "off")
+            if st == "checking" or (local and st == "loading"):
+                return
+            if local and st == "off":
+                if not all(e["tried"] for e in self._outbox):
+                    for e in self._outbox:
+                        e["tried"] = True
+                    return self.main.toggle_llm()
+                if core.LLM_MGR.mine():              # (respuesta atrasada: el motor ya está arrancando)
+                    return
+                gone, self._outbox = self._outbox, []
+                for e in gone:
+                    self._give(e["back"], {k: e[k] for k in ("text", "imgs", "files")})
+                self._render_queue(force=True)
+                return self.main.toast(tr("El modelo no se pudo encender; tu mensaje sigue en el cuadro de texto."), icon_name="est_aviso",
+                                       color=C["warn"])
+            busy = {sid for sid, s in list(core.SESSIONS.items()) if s.run is not None}
+            if local and busy:                       # el modelo de este equipo atiende una conversación cada vez
+                return
+            e = next((e for e in self._outbox if e["sid"] not in busy), None)
+            if e is not None:
+                self._outbox.remove(e)
+                QTimer.singleShot(0, lambda: self._deliver(e))
+        finally:
+            self._flushing = False
+
+    def _deliver(self, e):
+        """Entrega un mensaje en su conversación (creándola si hacía falta), esté o no a la vista."""
+        s = core.SESSIONS.get(e["sid"]) if e["sid"] else None
+        if s is None and e["sid"]:                   # borraste la conversación mientras esperaba
+            return self._render_queue(force=True)
+        here = self._dk == e["back"]
+        if s is None:
+            s = core.new_session(e["project"], temp=e["temp"])
+            if e["assistant"]:
+                s.data["assistant"] = e["assistant"]
+            if here:
+                more = self._take_box() if e["key"] == e["back"] else None      # lo que siguieras escribiendo va con ella
+                self.open_session(s.id)
+                self._put_box(more)
+                if e["temp"]:
+                    self.add(note(tr("Chat temporal: esta conversación no se guarda en el historial y no usa ni cambia la memoria.")))
+        err = s.send(e["text"], list(e["imgs"]), list(e["files"]))
+        if err:
+            self._give(s.id, {k: e[k] for k in ("text", "imgs", "files")})
+            return QMessageBox.information(self, APP_NAME, err)
+        if self.sid == s.id:
+            self.busy = True
+            self.stick = True
+            self.sync()
+            self._render_queue(force=True)
+        else:
+            self.main.toast(tr("Tu mensaje salió en «%s».") % s.title, tr("Ver"), lambda sid=s.id: self.main.go_to_session(sid),
+                            ms=8000, icon_name="lista_subir")
+        self.changed.emit()
+
+    def _model_on(self):
+        """¿Se puede pedir algo al modelo ahora? Si el de este equipo está apagado, lo dice y ofrece encenderlo: rehacer una
+        respuesta con el modelo apagado la borraba y dejaba un error en su lugar."""
+        if core.SET.snapshot()["llm_mode"] != "local" or self.main.llm.get("state") in ("ready", "checking"):
+            return True
+        if self.main.llm.get("state") == "loading":
+            self.main.toast(tr("El modelo se está encendiendo; vuelve a intentarlo en cuanto esté listo."), icon_name="est_cargando")
+        else:
+            self.main.toast(tr("El modelo está apagado."), tr("Encender modelo"), self.main.toggle_llm, icon_name="est_aviso", color=C["warn"])
+        return False
 
     def _just_above(self, w):
         """El elemento visible inmediatamente anterior a w en la conversación."""
@@ -3950,7 +4126,7 @@ class ChatPanel(QWidget):
         return f
 
     def execute_plan(self, card=None):
-        if self.busy or not self.session():
+        if self.busy or not self.session() or not self._model_on():
             return
         mode = getattr(self, "exec_mode", "ask")
         core.SET.update({"mode": mode})
@@ -4166,6 +4342,8 @@ class ChatPanel(QWidget):
             return
         if not core.SET.ready():
             return self.main.fix_not_ready()
+        if not self._model_on():
+            return
         q = tr("Se quitarán las respuestas a partir de este mensaje y se volverá a enviar.") if text is None else \
             tr("Se quitará lo que vino después de este mensaje y se enviará la versión editada.")
         undo = self._ask_files(s, i, q)
@@ -4204,9 +4382,7 @@ class ChatPanel(QWidget):
             return QMessageBox.information(self, APP_NAME, str(e))
         self.reload_quiet(i)
         self._restored(files)
-        self.input.setPlainText(old["text"])
-        self.pending_imgs = [n for n in old["images"] if os.path.isfile(os.path.join(paths.IMG_DIR, n))]
-        self._render_thumbs()
+        self._put_box({"text": old["text"], "imgs": [n for n in old["images"] if os.path.isfile(os.path.join(paths.IMG_DIR, n))], "files": []})
         if old["files"]:
             self.main.toast(tr("Los documentos adjuntos de ese mensaje no se recuperan: vuelve a añadirlos si los necesitas."),
                             icon_name="est_info", ms=8000)
@@ -4223,9 +4399,8 @@ class ChatPanel(QWidget):
         except ValueError as e:
             return QMessageBox.information(self, APP_NAME, str(e))
         self.open_session(ns.id)
-        self.input.setPlainText(text)
+        self._put_box({"text": text, "imgs": [], "files": []})
         self.input.setFocus()
-        self.input.moveCursor(QTextCursor.End)
         self.changed.emit()
         self.main.toast(tr("Nueva conversación desde ese punto; la original sigue igual."), icon_name="acc_nuevo", ms=5000)
 
@@ -4244,68 +4419,47 @@ class ChatPanel(QWidget):
 
     def send(self):
         text = self.input.toPlainText().strip()
-        files = list(getattr(self, "pending_files", []))
+        extra = bool(self.pending_imgs or self.pending_files)
         if self.busy:                        # trabajando: lo que escribes lo verá en su próximo paso (sin pararlo)
             s = self.session()
-            if text and s is not None and s.steer(text):
+            if extra:                        # con adjuntos no se puede colar a mitad de un paso: sale entero al terminar
+                self._hold(self._entry(self._take_box(), why="busy"))
+                self._render_thumbs()
+            elif text and s is not None and s.steer(text):
                 self.input.clear()
                 self.stick = True
                 self._render_queue(force=True)
             return
-        if not text and not self.pending_imgs and not files:
+        if not text and not extra:
             return
         if not core.SET.ready():
             return self.main.fix_not_ready()
-        if self.main.llm.get("state") == "checking":          # recién abierto: en un momento se sabe si está encendido
-            return QTimer.singleShot(300, self.send)
-        if core.SET.snapshot()["llm_mode"] == "local" and self.main.llm.get("state", "off") in ("off", "loading"):
-            # modelo apagado o encendiéndose: se enciende y el mensaje sale solo cuando esté listo (sin error rojo)
-            if self.main.llm.get("state", "off") == "off":
-                self.main.toggle_llm()
-            self._queued = True
-            self.main.toast(tr("Enciendo el modelo; tu mensaje se enviará en cuanto esté listo."), icon_name="est_cargando", ms=6000)
-            return
-        if not self.session():
-            temp = bool(getattr(self, "temp_next", False))
-            aid = getattr(self, "assistant_next", None)
-            ns = core.new_session(self.project_id, temp=temp)
-            if aid:
-                ns.data["assistant"] = aid
-            self.open_session(ns.id)
-            if temp:
-                self.add(note(tr("Chat temporal: esta conversación no se guarda en el historial y no usa ni cambia la memoria.")))
-        err = self.session().send(text, list(self.pending_imgs), files)
-        if err:
-            return QMessageBox.information(self, APP_NAME, err)
-        self.input.clear()
-        self.pending_imgs = []
-        self.pending_files = []
+        e = self._entry(self._take_box())
         self._render_thumbs()
-        self.busy = True
-        self.stick = True
-        self.sync()
-        self.changed.emit()
+        self._submit(e)
 
     def stop(self):
         s = self.session()
         if s and s.run:
             s.run.request_stop()
+            for e in [e for e in self._outbox if e["sid"] == s.id]:      # lo paraste tú: lo que esperaba no sale solo
+                self._unhold(e)
 
     def _service_ready(self, name):
         """Botón «Continuar» de la ficha de un servicio recién conectado: avisa al agente."""
         if self.busy:
             return self.main.toast(tr("El agente sigue trabajando; díselo cuando termine."), icon_name="est_info")
-        self.input.setPlainText(tr("Ya conecté %s: continúa.") % name)
-        self.send()
+        self._submit(self._entry({"text": tr("Ya conecté %s: continúa.") % name}))      # (sin pisar lo que tengas escrito)
 
     def _images_ready(self):
         """Botón «Continuar» de la tarjeta del generador de imágenes: avisa al agente de que ya puede crearlas."""
         if self.busy:
             return self.main.toast(tr("El agente sigue trabajando; díselo cuando termine."), icon_name="est_info")
-        self.input.setPlainText(tr("Ya está instalado el generador de imágenes: continúa y crea la imagen."))
-        self.send()
+        self._submit(self._entry({"text": tr("Ya está instalado el generador de imágenes: continúa y crea la imagen.")}))
 
-    def _add_image(self, src=None, qimage=None):
+    @staticmethod
+    def save_image(src=None, qimage=None):
+        """Guarda una imagen adjunta (de un archivo o de la memoria) y devuelve su nombre."""
         name = uuid.uuid4().hex[:12] + ".png"
         if qimage is None:
             ext = os.path.splitext(src)[1].lower()
@@ -4314,7 +4468,13 @@ class ChatPanel(QWidget):
             shutil.copyfile(src, os.path.join(paths.IMG_DIR, name))
         else:
             qimage.save(os.path.join(paths.IMG_DIR, name), "PNG")
-        self.pending_imgs.append(name)
+        return name
+
+    def _add_image(self, src=None, qimage=None):
+        try:
+            self.pending_imgs.append(self.save_image(src, qimage))
+        except OSError as e:                         # (sin permiso, un disco lleno…: antes no pasaba nada y no se decía)
+            self.main.toast(tr("No pude adjuntar «%s»: %s") % (os.path.basename(src or ""), e.strerror or e), icon_name="est_aviso", color=C["warn"])
         self._render_thumbs()
 
     def attach(self):
@@ -4330,7 +4490,7 @@ class ChatPanel(QWidget):
         imgs = [f for f in files if os.path.splitext(f)[1].lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif")]
         for f in imgs:
             self._add_image(src=f)
-        self.pending_files = list(getattr(self, "pending_files", [])) + [os.path.normpath(f) for f in files if f not in imgs]
+        self.pending_files = self.pending_files + [os.path.normpath(f) for f in files if f not in imgs]
         self._render_thumbs()
 
     def _fit_model_chip(self):
@@ -4407,8 +4567,8 @@ class ChatPanel(QWidget):
                 dirs.append(f)
             elif os.path.splitext(f)[1].lower() in self.IMG_EXTS:
                 self._add_image(src=f)
-            elif os.path.isfile(f) and f not in getattr(self, "pending_files", []):
-                self.pending_files = list(getattr(self, "pending_files", [])) + [f]
+            elif os.path.isfile(f) and f not in self.pending_files:
+                self.pending_files = self.pending_files + [f]
         if dirs:                             # una carpeta no se adjunta entera: el agente la explora con sus herramientas
             cur = self.input.toPlainText()
             self.input.setPlainText((cur + ("\n" if cur and not cur.endswith("\n") else "")) + "\n".join(tr("Carpeta: %s") % d for d in dirs))
@@ -4497,7 +4657,7 @@ class ChatPanel(QWidget):
             if not (self.session() and self.session().events):
                 h.addWidget(tbtn("ui_cerrar", tr("Quitar el asistente"), lambda _=False: self.set_assistant(None), size=11))
             self.thumbs.addWidget(w)
-        for f in getattr(self, "pending_files", []):
+        for f in self.pending_files:
             w = QFrame()
             w.setObjectName("noteBox")
             h = QHBoxLayout(w)
@@ -4510,7 +4670,7 @@ class ChatPanel(QWidget):
             h.addWidget(tbtn("ui_cerrar", tr("Quitar"), lambda _=False, f=f: (self.pending_files.remove(f), self._render_thumbs()), size=11))
             w.setToolTip(f)
             self.thumbs.addWidget(w)
-        self.thumbs_w.setVisible(bool(self.pending_imgs or getattr(self, "pending_files", []) or a))
+        self.thumbs_w.setVisible(bool(self.pending_imgs or self.pending_files or a))
         self._sync_send()
 
     # ---- dictado por voz
@@ -4529,6 +4689,7 @@ class ChatPanel(QWidget):
             self._rec = None
             return self.main.toast(tr("No se pudo usar el micrófono: %s") % e, icon_name="est_aviso", color=C["warn"])
         self._rec_t0 = time.time()
+        self._rec_key = self._dk                  # lo dictado va a la conversación en la que empezaste a hablar
         voice.warm_dictation(core.SET.snapshot().get("voice_model") or "auto")   # el modelo se carga mientras hablas
         self._rec_ph = self.input.placeholderText()
         self.input.setPlaceholderText(tr("Escuchando… habla con normalidad y pulsa ■ para terminar"))
@@ -4586,7 +4747,7 @@ class ChatPanel(QWidget):
         self.rec_time.setText("…")
         self.input.setPlaceholderText(tr("Pasando tu voz a texto…"))
         self.mic_btn.setEnabled(False)
-        cfg = core.SET.snapshot()
+        cfg, key = core.SET.snapshot(), getattr(self, "_rec_key", self._dk)
 
         def done(r):
             self._end_rec_ui()
@@ -4594,6 +4755,10 @@ class ChatPanel(QWidget):
                 return self.main.toast(str(r), icon_name="est_aviso", color=C["warn"])
             if not str(r).strip():
                 return self.main.toast(tr("No entendí nada en la grabación."), icon_name="est_aviso", color=C["warn"])
+            if key != self._dk:
+                d = self._drafts.get(key)
+                self._drafts[key] = self._join(d, {"text": str(r).strip(), "imgs": [], "files": []})
+                return self.main.toast(tr("Lo que dictaste está en el cuadro de texto de la otra conversación."), icon_name="est_info")
             cur = self.input.toPlainText()
             self.input.setPlainText((cur + (" " if cur and not cur.endswith((" ", "\n")) else "")) + str(r).strip())
             self.input.moveCursor(QTextCursor.End)
@@ -4620,8 +4785,8 @@ class ChatPanel(QWidget):
         run_bg(lambda: voice.ensure_stt(model=model), done)
 
     def _sync_send(self):
-        has = bool(self.input.toPlainText().strip() or self.pending_imgs or getattr(self, "pending_files", []))
-        self.queue_btn.setVisible(self.busy and bool(self.input.toPlainText().strip()))
+        has = bool(self.input.toPlainText().strip() or self.pending_imgs or self.pending_files)
+        self.queue_btn.setVisible(self.busy and has)
         self.send_btn.setEnabled(self.busy or has)
         self.send_btn.setIcon(icon("trans_detener" if self.busy else "lista_subir", C["on_send"] if (self.busy or has) else C["faint"], 14 if self.busy else 16))
         self.send_btn.setToolTip(tr("Detener") if self.busy else tr("Enviar (Enter)"))
@@ -4661,13 +4826,7 @@ class ChatPanel(QWidget):
             self.banner.hide()
         elif self.banner.isHidden() and not self._ban_timer.isActive():
             self._ban_timer.start()
-        # mensaje en espera: se envía en cuanto el modelo está listo; si no llega a encenderse, se avisa
-        if self._queued and st == "ready":
-            self._queued = False
-            QTimer.singleShot(0, self.send)
-        elif self._queued and st == "off":
-            self._queued = False
-            self.main.toast(tr("El modelo no se pudo encender; tu mensaje sigue en el cuadro de texto."), icon_name="est_aviso", color=C["warn"])
+        self._flush_outbox()                    # lo que esperaba a que el modelo estuviera listo (o a que el agente terminara)
         self.mode_chip.setText(MODE_LABEL.get(cfg["mode"], cfg["mode"]))
         self.mode_chip.setToolTip(A.MODES.get(cfg["mode"], ""))
         if getattr(self, "_chip_mode", None) != cfg["mode"]:      # un icono por modo; Automático, en color de aviso
@@ -5657,13 +5816,14 @@ class Main(QMainWindow):
         if self.mode != "chat":
             self.set_mode("chat")
         p = self.chat
-        if p.busy:
-            return self.toast(tr("El agente sigue trabajando; espera a que termine o detenlo."), icon_name="est_aviso", color=C["warn"])
-        p.open_session(None)
-        if shot:
-            p._add_image(qimage=QImage.fromData(shot))
-        p.input.setPlainText(text)
-        p.send()
+        msg = {"text": text, "imgs": [p.save_image(qimage=QImage.fromData(shot))] if shot else [], "files": []}
+        cur = p.session()
+        if not (cur is not None and cur.temp and cur.events):     # un chat temporal desaparece al salir de él: se queda a la vista
+            p.open_session(None)
+        if not core.SET.ready():                 # aún no hay modelo: la pregunta espera en el cuadro de una conversación nueva
+            p._give(p._dkey(None), msg)
+            return self.fix_not_ready()
+        p._submit(p._entry(msg, back=p._dkey(None)))
 
     # ---- lienzo
     def open_canvas(self, item):
@@ -6503,12 +6663,7 @@ class Main(QMainWindow):
         p.open_session(None)                 # conversación nueva (y, si había un chat temporal, se descarta)
         if on:
             p.temp_next = True
-            p.open_session(None)             # redibuja el estado vacío…
-            p.temp_next = True               # …que vuelve a apagar la marca
-            if p.empty is not None:
-                p.empty.hide()
-                p.empty.deleteLater()
-            p.empty = p.add(p._empty_state())
+            p.refresh_empty()
         p.input.setFocus()
         self.sync()
 
@@ -6994,8 +7149,7 @@ class Main(QMainWindow):
         self.poll()
         self.sync()
         for p in (self.chat, self.code.chat):
-            if p.empty is not None:
-                p.open_session(p.sid)
+            p.refresh_empty()
 
     def _swap_window(self):
         """Aplica un tema nuevo recreando la ventana (los iconos se tiñen al crearse)."""
