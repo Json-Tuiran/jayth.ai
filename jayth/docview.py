@@ -13,10 +13,10 @@ Las de texto (Markdown, HTML, SVG, CSV) también se pueden ver como código y ed
 import os, re, csv, html, io, zipfile, hashlib, datetime, posixpath
 import xml.etree.ElementTree as ET
 from PySide6.QtCore import Qt, QUrl, QSize, Signal, QByteArray, QAbstractTableModel, QModelIndex
-from PySide6.QtGui import QPixmap, QPainter, QColor, QDesktopServices, QFont, QKeySequence, QGuiApplication
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextBrowser, QScrollArea, QFrame, QToolButton, QTableView, QTabBar,
-                               QAbstractItemView, QSizePolicy, QSlider)
-from . import paths, osys
+from PySide6.QtGui import QPixmap, QPainter, QDesktopServices, QFont, QKeySequence, QGuiApplication
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextBrowser, QScrollArea, QFrame, QToolButton,
+                               QTableView, QTabBar, QAbstractItemView, QSlider)
+from . import paths
 from .theme import C, icon, pix, css as _scaled
 from .i18n import tr
 

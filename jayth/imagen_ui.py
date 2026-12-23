@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Instalar, ver y quitar el generador de imágenes (imagegen) desde Ajustes o desde una tarjeta en el chat."""
 import os
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import QFrame, QVBoxLayout, QLabel, QProgressBar, QMessageBox
 from . import APP_NAME, core, osys, imagegen as IG, provision as P, hardware as HW
 from .i18n import tr

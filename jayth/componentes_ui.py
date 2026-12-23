@@ -3,7 +3,7 @@ la hay, cómo se actualiza (en general o ese en concreto), volver a la versión 
 import time
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QLabel, QMessageBox
-from . import core, i18n, componentes as CP, provision as P
+from . import core, componentes as CP, provision as P
 from .i18n import tr
 from .wizard import btn, lbl, run_bg
 from .widgets import ElideCombo, SettingRow, buttons

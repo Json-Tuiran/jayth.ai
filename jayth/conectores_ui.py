@@ -3,8 +3,8 @@
 """Fichas para conectar servicios externos con la cuenta del usuario (Ajustes › Herramientas y tarjetas en el chat)."""
 import webbrowser
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QLabel, QDialog, QLineEdit, QGridLayout, QWidget,
-                               QDialogButtonBox, QMessageBox)
+from PySide6.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QLabel, QDialog, QLineEdit, QGridLayout, QDialogButtonBox,
+                               QMessageBox)
 from . import APP_NAME, conectores as CN, harness
 from .i18n import tr
 from .theme import C

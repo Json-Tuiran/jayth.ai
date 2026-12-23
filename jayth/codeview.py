@@ -1,16 +1,15 @@
 # Jayth · Copyright (C) 2026 Ing. Jeison Tuiran · Licencia GPL-3.0 (ver LICENSE y MARCA.md)
 # SPDX-License-Identifier: GPL-3.0-only
 """Piezas del modo Jayth Code: editor con resaltado, pestañas, arbol de archivos, terminal y dialogo de proyecto."""
-import os, re, json, time, uuid
-from PySide6.QtCore import Qt, QEvent, QRect, QSize, Signal, QFileSystemWatcher, QProcess, QDir, QModelIndex, QTimer, QUrl
-from PySide6.QtGui import (QColor, QFont, QPainter, QTextFormat, QSyntaxHighlighter, QTextCharFormat, QKeySequence, QShortcut,
-                           QPixmap, QGuiApplication, QTextCursor, QDesktopServices, QTextOption)
-from PySide6.QtWidgets import (QWidget, QPlainTextEdit, QTextEdit, QTabWidget, QTreeView, QFileSystemModel, QVBoxLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QMenu, QMessageBox, QInputDialog, QDialog, QFormLayout, QFileDialog, QHeaderView,
-                               QAbstractItemView, QScrollArea, QToolButton, QPushButton, QDialogButtonBox, QRadioButton, QButtonGroup,
-                               QStackedWidget, QFrame, QApplication)
+import os, re, time
+from PySide6.QtCore import Qt, QEvent, QRect, QSize, Signal, QFileSystemWatcher, QProcess, QTimer, QUrl
+from PySide6.QtGui import (QColor, QFont, QPainter, QTextFormat, QSyntaxHighlighter, QTextCharFormat, QKeySequence,
+                           QShortcut, QPixmap, QTextOption)
+from PySide6.QtWidgets import (QWidget, QPlainTextEdit, QTextEdit, QTabWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QMessageBox, QDialog, QFormLayout, QFileDialog, QToolButton, QPushButton, QDialogButtonBox,
+                               QRadioButton, QButtonGroup, QStackedWidget, QFrame, QApplication)
 from . import core, paths, osys
-from .theme import C, icon, pix, css as _scaled
+from .theme import C, icon, css as _scaled
 from .wizard import btn, lbl, browse_row
 from .i18n import tr
 
@@ -919,10 +918,6 @@ class EditorTabs(QTabWidget):
 
     def has_dirty(self):
         return any(t.dirty for t in self.tabs())
-
-
-# ---------------------------------------------------------------- arbol de archivos
-from .explorer import FileTree   # el explorador vive en explorer.py (iconos, guías, «Ir a un archivo»)
 
 
 # ---------------------------------------------------------------- terminal

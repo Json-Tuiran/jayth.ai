@@ -4,8 +4,8 @@
 grabándola o desde un archivo, o diseñarla con una descripción). La lógica está en voces.py."""
 import os, glob, time, shutil, tempfile, threading
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QFrame, QDialog, QLineEdit,
-                               QPlainTextEdit, QCheckBox, QFileDialog, QMessageBox, QListWidget, QListWidgetItem)
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QDialog, QLineEdit, QPlainTextEdit,
+                               QCheckBox, QFileDialog, QMessageBox, QListWidget, QListWidgetItem)
 from . import core, i18n, voces as VS, voice as V
 from .i18n import tr
 from .wizard import btn, lbl

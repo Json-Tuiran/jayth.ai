@@ -227,7 +227,7 @@ QComboBox { padding-right: 26px; }
 QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; border: none; width: 26px; }
 QComboBox::down-arrow { image: url(%(down)s); width: 10px; height: 10px; }
 QComboBox::down-arrow:on { image: url(%(up)s); }
-QSpinBox, QDoubleSpinBox { padding-left: 8px; padding-right: 24px; }
+QSpinBox, QDoubleSpinBox { padding-right: 24px; }
 QSpinBox::up-button, QDoubleSpinBox::up-button { subcontrol-origin: border; subcontrol-position: top right; width: 22px;
   border: none; border-top-right-radius: 8px; background: transparent; margin: 1px 1px 0 0; }
 QSpinBox::down-button, QDoubleSpinBox::down-button { subcontrol-origin: border; subcontrol-position: bottom right; width: 22px;

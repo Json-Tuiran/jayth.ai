@@ -6,9 +6,9 @@ guardar una versión (un commit) en este equipo. Nunca sube nada.
 Las funciones de arriba no tocan la ventana (se llaman desde un hilo); el diálogo, abajo."""
 import os, shutil, subprocess
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat
-from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QLineEdit, QSplitter,
-                               QWidget)
+from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat
+from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QListWidget, QListWidgetItem, QPlainTextEdit, QLineEdit,
+                               QSplitter, QWidget)
 from . import APP_NAME, core, osys
 from .theme import C, css as _scaled
 from .i18n import tr

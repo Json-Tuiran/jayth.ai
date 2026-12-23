@@ -3,13 +3,13 @@
 """Asistente de configuracion, gestor de modelos y ajustes (ventanas de dialogo)."""
 import os, re, time, shutil, threading, urllib.request
 from PySide6.QtCore import Qt, QTimer, Signal, QObject
-from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QLabel, QPushButton, QRadioButton,
-                               QButtonGroup, QStackedWidget, QComboBox, QLineEdit, QTableWidget, QTableWidgetItem, QAbstractItemView,
-                               QHeaderView, QCheckBox, QSpinBox, QDoubleSpinBox, QFileDialog, QProgressBar, QMessageBox, QPlainTextEdit,
-                               QTabWidget, QScrollArea, QFrame, QSizePolicy)
-from . import APP_NAME, core, paths, osys, hardware as HW, provision as P, agent as A, convert as CV
+from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QLabel, QPushButton,
+                               QRadioButton, QButtonGroup, QStackedWidget, QComboBox, QLineEdit, QTableWidget,
+                               QTableWidgetItem, QAbstractItemView, QHeaderView, QCheckBox, QSpinBox, QFileDialog,
+                               QProgressBar, QMessageBox, QFrame)
+from . import APP_NAME, core, paths, osys, hardware as HW, provision as P, convert as CV
 from . import theme
-from .theme import C, restyle, icon
+from .theme import C, icon
 from .widgets import fit_to_screen, scrollable, name_with_help, tight_stack, narrow, ElideCombo
 from . import i18n
 from .i18n import tr
@@ -900,9 +900,6 @@ class SetupWizard(QDialog):
                 self.load_repo(repo)
 
     # --- Hugging Face
-    def _repo_text(self):
-        return self.cur_repo
-
     def load_repo(self, repo=None, keep_choice=False):
         repo = (repo or self.cur_repo or "").strip()
         if not repo:

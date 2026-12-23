@@ -3,15 +3,16 @@
 """Aplicacion de escritorio Jayth (Qt). Dos modos:
 - Chat: conversaciones para cualquier tarea.
 - Code: proyectos con arbol de archivos, editor, terminal y el agente trabajando dentro de la carpeta del proyecto."""
-import os, re, sys, html, json, uuid, time, shutil, threading, ctypes, datetime, subprocess
-from PySide6.QtCore import (Qt, QTimer, Signal, QObject, QSize, QPoint, QRect, QRectF, QEvent, QPropertyAnimation, QEasingCurve,
-                            QParallelAnimationGroup)
-from PySide6.QtGui import (QPixmap, QImage, QKeySequence, QShortcut, QGuiApplication, QActionGroup, QCursor, QTransform, QFont, QIcon,
-                           QTextCursor, QColor, QCloseEvent, QAccessible, QAccessibleAnnouncementEvent)
-from PySide6.QtWidgets import (QApplication, QWidgetAction, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
-                               QListWidget, QListWidgetItem, QScrollArea, QFrame, QPlainTextEdit, QFileDialog, QMessageBox, QMenu,
-                               QSystemTrayIcon, QSizePolicy, QToolButton, QInputDialog, QLineEdit, QStackedWidget, QSplitter,
-                               QGraphicsOpacityEffect, QAbstractButton, QComboBox, QLayout, QTextEdit)
+import os, re, sys, html, json, uuid, time, shutil, threading, ctypes, datetime
+from PySide6.QtCore import (Qt, QTimer, Signal, QObject, QSize, QPoint, QRect, QRectF, QEvent, QPropertyAnimation,
+                            QEasingCurve)
+from PySide6.QtGui import (QPixmap, QImage, QKeySequence, QShortcut, QGuiApplication, QActionGroup, QCursor, QTransform,
+                           QIcon, QTextCursor, QColor, QCloseEvent, QAccessible, QAccessibleAnnouncementEvent)
+from PySide6.QtWidgets import (QApplication, QWidgetAction, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
+                               QLabel, QPushButton, QListWidget, QListWidgetItem, QScrollArea, QFrame, QPlainTextEdit,
+                               QFileDialog, QMessageBox, QMenu, QSystemTrayIcon, QSizePolicy, QToolButton, QInputDialog,
+                               QLineEdit, QStackedWidget, QGraphicsOpacityEffect, QAbstractButton, QComboBox, QLayout,
+                               QTextEdit)
 from . import APP_NAME, core, paths, osys, i18n, agent as A, tools as T
 from .i18n import tr
 if osys.WIN:
@@ -20,9 +21,9 @@ from . import theme, panels
 from .buscar import FindBar, scroll_to
 from .theme import C, restyle, make_icon, icon, pix
 from . import wizard as WZ, sugerencias as SUG
-from .wizard import ModelsDialog, btn, lbl, set_icon, run_bg, ok_to_cut, where_runs
+from .wizard import ModelsDialog, btn, lbl, run_bg, ok_to_cut, where_runs
 from .settings_ui import SettingsDialog
-from .codeview import EditorTabs, FileTree, Terminal, ProjectDialog
+from .codeview import EditorTabs, Terminal, ProjectDialog
 from .feedback import FeedbackDialog
 from .widgets import TextView, FlowLayout, OptionRow, ElidedLabel, FitLabel, Collapsible, elide_list, run_dialog, by_keyboard
 from . import updater
@@ -5397,17 +5398,6 @@ class CodePage(QWidget):
         self.chat.project_id = p["id"]
         ss = core.sessions_for(p["id"])
         self.chat.open_session(ss[0].id if ss else None)
-
-    def _new_file(self):
-        if not self.project:
-            return
-        n, ok = QInputDialog.getText(self, tr("Nuevo archivo"), tr("Nombre (puede incluir carpetas, p. ej. src/main.py):"))
-        if ok and n.strip():
-            fp = os.path.join(self.project["path"], n.strip())
-            os.makedirs(os.path.dirname(fp), exist_ok=True)
-            if not os.path.exists(fp):
-                open(fp, "w", encoding="utf-8").close()
-            self.tabs.open(fp)
 
 
 class _Sig(QObject):

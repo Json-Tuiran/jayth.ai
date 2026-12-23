@@ -4,7 +4,7 @@
 con la opción de adjuntar una captura de lo que había en pantalla en ese momento."""
 import sys, threading, ctypes
 from PySide6.QtCore import Qt, QObject, Signal, QSize, QTimer, QEvent
-from PySide6.QtGui import QPixmap, QGuiApplication, QKeySequence
+from PySide6.QtGui import QPixmap, QGuiApplication
 from PySide6.QtWidgets import QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QToolButton
 from . import APP_NAME, theme
 from .theme import C, icon

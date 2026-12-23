@@ -1,6 +1,6 @@
 """Ajustes › Música: el modelo de música (elegir, descargar, quitar), su licencia y lo que hace falta en el equipo. La
 música la crea el agente cuando se la pides (generate_music); la lógica está en musica.py."""
-import os, threading
+import threading
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QVBoxLayout, QMessageBox
 from . import core, i18n, musica as M

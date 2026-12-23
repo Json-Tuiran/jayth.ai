@@ -1,12 +1,12 @@
 # Jayth · Copyright (C) 2026 Ing. Jeison Tuiran · Licencia GPL-3.0 (ver LICENSE y MARCA.md)
 # SPDX-License-Identifier: GPL-3.0-only
 """Ventana de Ajustes con secciones (los cambios se guardan al instante)."""
-import os, re, sys, json, time, subprocess, threading, webbrowser, urllib.request, datetime
+import os, re, json, time, threading, webbrowser, urllib.request, datetime
 from PySide6.QtCore import Qt, QTimer, QSize, QLocale, QEvent
 from PySide6.QtGui import QFont, QFontMetrics
-from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QPushButton, QListWidget, QListWidgetItem,
-                               QStackedWidget, QScrollArea, QCheckBox, QSpinBox, QDoubleSpinBox, QComboBox, QLineEdit, QPlainTextEdit,
-                               QFrame, QFileDialog, QMessageBox, QGridLayout, QApplication)
+from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+                               QStackedWidget, QScrollArea, QCheckBox, QSpinBox, QDoubleSpinBox, QComboBox, QLineEdit,
+                               QPlainTextEdit, QFrame, QFileDialog, QMessageBox, QGridLayout, QApplication)
 from . import APP_NAME, __version__, core, paths, osys, i18n, hardware as HW, agent as A, tools as T
 from .i18n import tr
 from . import theme
@@ -1942,7 +1942,6 @@ class SettingsDialog(QDialog):
 
     def p_about(self, v):
         cfg = core.SET.snapshot()
-        from .theme import make_icon
         head = QHBoxLayout()
         lg = QLabel()
         from .theme import logo
