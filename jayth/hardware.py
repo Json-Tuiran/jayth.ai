@@ -1,8 +1,8 @@
 # Jayth · Copyright (C) 2026 Ing. Jeison Tuiran · Licencia GPL-3.0 (ver LICENSE y MARCA.md)
 # SPDX-License-Identifier: GPL-3.0-only
 """Deteccion del hardware y recomendacion de cuantizacion / motor en Windows, macOS y Linux."""
-import os, re, shutil, ctypes, platform, subprocess
-from . import osys
+import os, re, json, math, time, shutil, ctypes, platform, threading, subprocess
+from . import osys, paths
 from .i18n import tr
 
 GB = 1024 ** 3
@@ -58,6 +58,64 @@ def ram():
         return total, (min(free, total) if total else free)
     mi = _meminfo()
     return mi.get("MemTotal", 0), mi.get("MemAvailable", mi.get("MemFree", 0))
+
+
+def _copy_rate(threads, block, secs):
+    """Bytes por segundo que copian entre todos los hilos (memmove suelta el cerrojo de Python: van de verdad a la vez)."""
+    bufs = [(ctypes.create_string_buffer(block), ctypes.create_string_buffer(block)) for _ in range(threads)]
+    for a, b in bufs:                                # tocarlos antes: si no, se mediría al sistema repartiendo páginas
+        ctypes.memset(a, 1, block)
+        ctypes.memset(b, 1, block)
+    best = 0.0
+    for _ in range(3):                               # la mejor de tres: el equipo puede estar haciendo otra cosa
+        res, go = [0.0] * threads, threading.Event()
+
+        def work(i):
+            a, b = bufs[i]
+            go.wait()
+            t, n = time.perf_counter(), 0
+            while time.perf_counter() - t < secs:
+                ctypes.memmove(a, b, block)
+                n += 1
+            res[i] = n * block / (time.perf_counter() - t)
+        ts = [threading.Thread(target=work, args=(i,), daemon=True) for i in range(threads)]
+        for t in ts:
+            t.start()
+        go.set()
+        for t in ts:
+            t.join()
+        best = max(best, sum(res))
+    return best
+
+
+def memory_speed(cpu, total, cores):
+    """Velocidad de la memoria principal medida en este equipo (bytes/s; 0 si no se pudo). Es lo que decide a qué ritmo
+    escribe un modelo en el procesador, y va de ~10 GB/s en un portátil a cientos en una estación de trabajo: suponer
+    14 GB/s para todos hacía recomendar modelos diminutos en equipos rápidos. Se mide una vez (medio segundo) y se guarda."""
+    path, sig = os.path.join(paths.DATA, "equipo.json"), "%s|%d" % (cpu, total)
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        if d.get("sig") == sig and float(d.get("ram_bps") or 0) > 0:
+            return float(d["ram_bps"])
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    try:
+        n = max(1, min(int(cores or 1), 16))
+        block = (32 if n <= 8 else 16) << 20         # más que la caché del procesador entre todos
+        if ram()[1] < 4 * n * block:
+            return 0.0                               # sin memoria libre no se mide: se volverá a intentar
+        bps = 2 * _copy_rate(n, block, 0.12)         # copiar lee y escribe: por el bus pasa el doble
+    except Exception:
+        return 0.0
+    try:
+        os.makedirs(paths.DATA, exist_ok=True)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"sig": sig, "ram_bps": round(bps)}, f)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        pass
+    return bps
 
 
 def _cpuinfo():
@@ -200,6 +258,17 @@ def _dedicated(g):
     return False
 
 
+def shares_fast_memory(g, cpu="", ram_bps=0):
+    """¿Gráfica integrada con memoria compartida de verdad rápida (los Ryzen AI Max y parecidos)? Su memoria va por un bus
+    de 256 bits, como la de una gráfica, y puede usar la mitad de la RAM. Las integradas corrientes no: van peor que el
+    procesador (ver _dedicated)."""
+    if g.get("vendor") != "amd" or g.get("dedicated"):
+        return False
+    n = g.get("name") or ""
+    return bool(re.search(r"(?i)\b80\d0S\b", n) or re.search(r"(?i)ryzen ai max", cpu or "")
+                or (float(ram_bps or 0) >= 100e9 and re.search(r"(?i)\b\d{3,4}[MS]\b", n)))
+
+
 def _win_adapters():
     """Gráficas de Windows con su memoria de vídeo real (del registro del controlador: WMI se queda en 4 GB)."""
     import winreg
@@ -319,8 +388,10 @@ def detect():
     hw = {"cpu": cpu_name(), "cores": physical_cores(), "logical": os.cpu_count() or 1, "avx2": has_avx2(),
           "ram": total, "ram_free": avail, "nvidia": nv, "gpus": [g["name"] for g in gl] or all_gpus(), "gpu_list": gl,
           "cuda": nvidia_cuda() if nv else "", "unified": APPLE_SILICON, "os": osys.os_label(), "arch": platform.machine().lower()}
+    hw["ram_bps"] = memory_speed(hw["cpu"], total, hw["cores"])
     eng = recommend_engine(hw)
     hw["vram"] = eng["vram"]                           # la memoria de vídeo que usaría el motor recomendado
+    hw["gpu_shared"] = eng.get("shared", 0)            # …o la parte de la RAM que puede usar una integrada rápida
     hw["engine"] = eng
     return hw
 
@@ -359,6 +430,10 @@ def recommend_engine(hw):
         best = max(ded, key=lambda g: g["vram"])
         return {"backend": "vulkan", "cuda": "", "gpu": best["name"], "vram": sum(g["vram"] for g in ded),
                 "why": tr("Gráfica AMD o Intel dedicada: Vulkan.")}
+    wide = next((g for g in gl if shares_fast_memory(g, hw.get("cpu"), hw.get("ram_bps"))), None)
+    if wide and int(hw.get("ram") or 0) >= 16 * GB:
+        return {"backend": "vulkan", "cuda": "", "gpu": wide["name"], "vram": 0, "shared": int(hw["ram"]) // 2,
+                "why": tr("Gráfica AMD que comparte una memoria muy rápida con el procesador: Vulkan.")}
     small = [g for g in gl if g.get("dedicated")]
     why = tr("La gráfica tiene poca memoria de vídeo: el procesador va igual o mejor.") if small else \
         tr("Sin gráfica dedicada: el procesador (las integradas van más lentas que él).")
@@ -412,8 +487,8 @@ def bits_per_weight(label):
 
 
 def fast_memory(hw, size):
-    """True si el modelo entero cabe en memoria rapida (VRAM de NVIDIA o memoria unificada de Apple)."""
-    return bool(hw.get("unified")) or (hw.get("vram", 0) and size <= hw["vram"] - 1.0 * GB)
+    """True si el modelo entero cabe en memoria rapida (la de la gráfica o la unificada de Apple y de algunos AMD)."""
+    return bool(hw.get("unified")) or bool(size <= max(hw.get("vram") or 0, hw.get("gpu_shared") or 0) - 1.0 * GB)
 
 
 def recommend_quant(quants, hw, vision=True):
@@ -448,30 +523,47 @@ def model_size(params):
 
 
 def ram_bandwidth(hw):
-    """Velocidad útil aproximada de la memoria principal (bytes/s) para escribir con el procesador o la memoria unificada.
-    Portátil o sobremesa: ~14 GB/s medidos. Mac: según el chip (Pro ~200, Max ~400, Ultra ~800 GB/s teóricos). Estaciones y
-    servidores con mucha RAM tienen 4–12 canales: con 192 GB o más se supone uno así (~150 GB/s útiles, prudente)."""
+    """Velocidad útil de la memoria principal (bytes/s) para escribir con el procesador o la memoria unificada. En los Mac,
+    según el chip (Pro ~200, Max ~400, Ultra ~800 GB/s teóricos); en los demás, la medida (memory_speed). Si no se pudo medir:
+    ~14 GB/s, o ~150 con 192 GB o más de RAM (estaciones y servidores tienen de 4 a 12 canales)."""
     cpu = (hw.get("cpu") or "").lower()
     if hw.get("unified"):
         return 450e9 if "ultra" in cpu else 250e9 if " max" in cpu else 130e9 if " pro" in cpu else 90e9
-    if (hw.get("ram") or 0) >= 192 * GB:
-        return 150e9
-    return 14e9
+    if hw.get("ram_bps"):
+        return max(6e9, float(hw["ram_bps"]))
+    return 150e9 if (hw.get("ram") or 0) >= 192 * GB else 14e9
+
+
+GPU_BPS = 250e9            # lectura de una gráfica corriente (las hay de 100 a más de 1000 GB/s: es una estimación prudente)
 
 
 def est_speed(entry, hw):
-    """Tokens por segundo aproximados al generar: la memoria se lee entera por cada palabra (solo los expertos activos
-    en los MoE). GPU NVIDIA ~250 GB/s si el modelo cabe entero en ella; si no, la de la RAM (ram_bandwidth)."""
-    size = model_size(entry["params"])
-    bw = 250e9 if (hw.get("vram") and size <= hw["vram"] - 1.0 * GB) else ram_bandwidth(hw)
-    per_token = entry.get("active", entry["params"]) * Q4_BYTES
-    return 0.6 * bw / max(per_token, 1)
+    """Tokens por segundo aproximados al generar: por cada palabra se lee el modelo entero (en los MoE, solo los expertos
+    activos). Lo que cabe en la gráfica va a su velocidad y el resto a la de la RAM; en un MoE lo que se queda fuera son los
+    expertos, que es la parte que menos se lee."""
+    size = entry.get("size") or model_size(entry["params"])
+    act = entry.get("active") or entry["params"]
+    per_token = max(1.0, act * size / max(entry["params"], 1))
+    slow = ram_bandwidth(hw)
+    vram, shared = hw.get("vram") or 0, hw.get("gpu_shared") or 0
+    if shared and size <= shared - GB:
+        return 0.6 * max(slow, min(1.5 * slow, GPU_BPS)) / per_token   # la integrada saca más de la misma memoria que el procesador
+    out = 1.0 - min(1.0, max(0.0, vram - 1.0 * GB) / size)             # parte que no cabe en la gráfica
+    if out and act < 0.6 * entry["params"]:
+        out *= 0.6
+    return 0.6 / (per_token * ((1 - out) / GPU_BPS + out / slow))
 
 
 def capability(entry):
-    """Capacidad aproximada para ordenar: en los MoE cuenta la media geometrica entre activos y totales."""
-    import math
-    return math.sqrt(entry["params"] * entry.get("active", entry["params"]))
+    """Capacidad aproximada para ordenar: en los MoE cuentan los totales (lo que sabe) y los activos (lo que piensa por palabra),
+    y pesa la fecha: cada pocos meses un modelo nuevo hace lo que antes pedía uno mucho mayor (aquí, el doble de grande cada
+    nueve). Con pocas descargas vale algo menos: suele ser un experimento o una copia nueva de un modelo antiguo."""
+    size = entry["params"] ** 0.7 * (entry.get("active") or entry["params"]) ** 0.3
+    m = re.match(r"(\d{4})-(\d\d)", str(entry.get("created") or ""))
+    months = (int(m.group(1)) - 2024) * 12 + int(m.group(2)) if m else 18
+    d = entry.get("downloads") or 0
+    trust = 0.5 + 0.5 * min(1.0, math.log10(d + 1) / 5) if d else 1.0
+    return size * trust * 2 ** (max(0, min(months, 120)) / 9.0)
 
 
 def rate_models(entries, hw, vision=False):
@@ -479,25 +571,33 @@ def rate_models(entries, hw, vision=False):
     out = []
     for e in entries:
         e = dict(e)
-        e["size"] = model_size(e["params"])
+        e["size"] = e.get("q4") or model_size(e["params"])
         e["fit"] = classify(e["size"], hw, vision and e.get("vision"))
+        e["snug"] = e["size"] > 0.9 * memory_budget(hw, vision and e.get("vision"))      # cabe, pero llenando el equipo
         e["speed"] = est_speed(e, hw)
         out.append(e)
     return out
 
 
+# no son para conversar ni para trabajar con herramientas: sin entrenar para obedecer («Base»), de decisión, de investigación
+_NOT_FOR_ALL = re.compile(r"(?i)(^|[-_/ .])(base|decision|research|reward|prm|draft|varloop|medgemma|translate\w*|math)($|[-_ .])")
+
+
 def recommend_model(rated, min_speed=3.0):
-    """El modelo mas capaz que cabe con margen y va a una velocidad comoda (>= ~3 tok/s, necesaria para un agente);
-    si ninguno llega, el mas rapido de los que caben."""
-    ok = [e for e in rated if e["fit"] == "ok"]
+    """El modelo más capaz que cabe con holgura y va a una velocidad cómoda (>= ~3 tok/s, necesaria para un agente; hasta 20
+    se prefiere, a igualdad, el más ligero). Primero, entre los de la lista corta («pick», provision.short_list), que están
+    comprobados; si ninguno sirve, entre todos. Si ninguno llega a esa velocidad, el más rápido de los que caben."""
+    ok = [e for e in rated if e["fit"] == "ok" and not _NOT_FOR_ALL.search(e.get("repo") or e.get("name") or "")]
     if not ok:
         return None
     # el agente de Jayth trabaja con herramientas: entre los que caben se prefieren los que saben usarlas
-    agents = [e for e in ok if e.get("tools")]
-    ok = agents or ok
-    fast = [e for e in ok if e["speed"] >= min_speed]
-    if fast:
-        return max(fast, key=lambda e: (capability(e), e.get("downloads", 0)))
+    ok = [e for e in ok if e.get("tools")] or ok
+    roomy = [e for e in ok if not e.get("snug")]
+    score = lambda e: capability(e) * min(1.0, e["speed"] / 20.0) ** 0.7
+    for group in ([e for e in roomy if e.get("pick")], [e for e in ok if e.get("pick")], roomy, ok):
+        fast = [e for e in group if e["speed"] >= min_speed]
+        if fast:
+            return max(fast, key=score)
     return max(ok, key=lambda e: e["speed"])
 
 

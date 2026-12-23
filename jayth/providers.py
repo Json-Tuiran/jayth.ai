@@ -5,8 +5,8 @@
 modelos desde el mismo menú que los modelos locales. Las claves se guardan solo en este equipo."""
 import json, re, time, uuid, urllib.request, urllib.error
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QComboBox, QListWidget, QListWidgetItem, QFrame,
-                               QMessageBox, QWidget, QScrollArea)
+from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QComboBox, QListWidget, QListWidgetItem,
+                               QMessageBox, QWidget)
 from . import APP_NAME, core
 from .theme import C
 from .wizard import btn, lbl, run_bg

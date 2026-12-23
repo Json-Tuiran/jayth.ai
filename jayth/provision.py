@@ -36,22 +36,93 @@ LABS = [(r"^(qwen|qwq)", "Alibaba (Qwen)"), (r"^(gemma|medgemma|codegemma|shield
         (r"^smol", "Hugging Face"), (r"^moondream", "Moondream"), (r"gemma", "Google"), (r"^autoglm", "Zhipu AI (Z.ai)")]
 # parametros activos de MoE conocidos cuyo nombre no los indica (para estimar bien la velocidad)
 KNOWN_ACTIVE = [(r"(?i)deepseek-(v3|r1|v4)", 37e9), (r"(?i)kimi-k3", 104e9), (r"(?i)kimi-k", 32e9), (r"(?i)^glm-4\.[5-9](?!.*(air|flash))", 32e9),
-                (r"(?i)^glm-5", 40e9), (r"(?i)glm-4\.\d-air", 12e9), (r"(?i)minimax-m", 10e9), (r"(?i)llama-4-(maverick|scout)", 17e9),
+                (r"(?i)^glm-5[\d.]*-flash", 25e9), (r"(?i)^glm-5", 40e9), (r"(?i)glm-4\.\d-air", 12e9), (r"(?i)minimax-m", 10e9), (r"(?i)llama-4-(maverick|scout)", 17e9),
                 (r"(?i)longcat-flash", 27e9), (r"(?i)mimo-v2[\d.]*-flash", 15e9), (r"(?i)step-?3", 11e9), (r"(?i)mistral-large-3", 41e9),
-                (r"(?i)qwen3-coder-next|qwen3-next", 3e9), (r"(?i)glm-4\.7-flash", 3e9)]
+                (r"(?i)qwen3-coder-next|qwen3-next", 3e9), (r"(?i)glm-4\.7-flash", 3e9),
+                # (calculados con el config.json de cada uno: capas × expertos activos + lo que no son expertos)
+                (r"(?i)inkling-2-mini", 3.2e9), (r"(?i)ornith-1\.\d-35b", 3e9), (r"(?i)ornith-1\.\d-122b", 12e9),
+                (r"(?i)qwen3\.8-flash-next", 7e9)]
 _JUNK_REPO = re.compile(r"(?i)(test|tiny|stories\d|models-moved|spec-for|^vllm-|ocr|diffusion|for-testing|router-download)")
 _NOT_CHAT_PIPE = {"text-to-image", "image-to-image", "image-to-video", "text-to-video", "image-text-to-video", "text-to-speech",
                   "text-to-audio", "automatic-speech-recognition", "audio-to-audio", "feature-extraction", "sentence-similarity",
                   "image-classification", "object-detection", "depth-estimation", "image-segmentation"}
 _NOT_CHAT_ARCH = re.compile(r"^(flux|lumina|wan|ltx|qwen_image|moss_image|sd|sdxl|hunyuan_video|cogvideo|bert|nomic|jina|clip|whisper)", re.I)
 _NOT_CHAT_NAME = re.compile(r"(?i)(embed|rerank|[-_]tts|whisper|-image-|image-?\d|-video|z-image|flux|ltx-|wan\d|-MTP-|-MTP$|guard|safety)")
-OFFLINE_CATALOG = [   # si no hay internet ni cache: unos pocos conocidos de varios laboratorios
-    ("unsloth/Qwen3.5-4B-GGUF", 4.2e9, None, True), ("unsloth/Qwen3.5-9B-GGUF", 9.0e9, None, True),
-    ("unsloth/gemma-4-E4B-it-GGUF", 7.5e9, 4e9, True), ("unsloth/gemma-4-12b-it-GGUF", 11.9e9, None, True),
-    ("unsloth/gpt-oss-20b-GGUF", 20.9e9, 3.6e9, False), ("unsloth/Qwen3.6-35B-A3B-GGUF", 34.7e9, 3e9, True),
-    ("unsloth/gemma-4-26B-A4B-it-GGUF", 25.2e9, 4e9, True), ("unsloth/Qwen3.8-27B-GGUF", 27.3e9, None, True),
-    ("unsloth/Llama-3.2-3B-Instruct-GGUF", 3.2e9, None, False), ("unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", 30.5e9, 3.3e9, False),
-]
+# Lista corta de modelos recomendados, uno o dos por tamaño: de aquí sale el «★ recomendado» del asistente. Se publica en
+# catalogo/modelos.json para ponerla al día sin sacar una versión de Jayth; esta copia es la que se usa hasta leer esa y
+# cuando no hay internet. Tamaños de la variante Q4 y parámetros comprobados en Hugging Face el 23-12-2026.
+SHORT_LIST = {"v": 1, "fecha": "2026-12-23", "modelos": [
+    {"repo": "unsloth/gemma-4-E2B-it-GGUF", "params": 4.6e9, "active": 2e9, "q4": 3.1e9, "vision": True, "audio": True, "ctx": 131072, "created": "2026-04-01"},
+    {"repo": "unsloth/gemma-4-E4B-it-GGUF", "params": 7.5e9, "active": 4e9, "q4": 5.0e9, "vision": True, "audio": True, "ctx": 131072, "created": "2026-04-01"},
+    {"repo": "unsloth/Qwen3.5-9B-GGUF", "params": 9.0e9, "q4": 5.7e9, "vision": True, "ctx": 262144, "created": "2026-02-28"},
+    {"repo": "unsloth/LFM2.5-24B-A2B-GGUF", "params": 24.0e9, "active": 2e9, "q4": 14.9e9, "ctx": 131072, "created": "2026-10-13"},
+    {"repo": "unsloth/Inkling-2-Mini-GGUF", "params": 26.1e9, "active": 3.2e9, "q4": 16.6e9, "vision": True, "ctx": 1048576, "created": "2026-11-20"},
+    {"repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF", "params": 27.9e9, "q4": 15.7e9, "vision": True, "ctx": 1048576, "created": "2026-12-18"},
+    {"repo": "unsloth/Qwen4-35B-A3B-GGUF", "params": 56.4e9, "active": 3e9, "q4": 35.2e9, "vision": True, "ctx": 1048576, "created": "2026-12-03"},
+    {"repo": "unsloth/Ornith-1.5-122B-GGUF", "params": 124.6e9, "active": 12e9, "q4": 79.7e9, "vision": True, "ctx": 262144, "created": "2026-10-20"},
+    {"repo": "unsloth/Qwen3.8-Flash-Next-GGUF", "params": 176.9e9, "active": 7e9, "q4": 111.3e9, "vision": True, "ctx": 262144, "created": "2026-08-26"},
+    {"repo": "unsloth/GLM-5.3-Flash-GGUF", "params": 320.8e9, "active": 25e9, "q4": 199.7e9, "vision": True, "ctx": 1048576, "created": "2026-08-26"},
+    {"repo": "unsloth/GLM-5.3-GGUF", "params": 753.9e9, "active": 40e9, "q4": 467.3e9, "ctx": 1048576, "created": "2026-08-28"},
+    {"repo": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF", "params": 748.5e9, "active": 37e9, "q4": 506.9e9, "vision": True, "ctx": 1048576, "created": "2026-12-14"},
+    {"repo": "unsloth/Kimi-K3-GGUF", "params": 2779.5e9, "active": 104e9, "q4": 1508.7e9, "vision": True, "ctx": 1048576, "created": "2026-07-27"},
+]}
+SHORT_LIST_URL = "https://raw.githubusercontent.com/Json-Tuiran/jayth.ai/main/catalogo/modelos.json"
+SHORT_LIST_FILE = os.path.join(paths.DATA, "modelos.json")
+_REPO_OK = re.compile(r"^[A-Za-z0-9][\w.-]{0,95}/[A-Za-z0-9][\w.-]{0,95}$")
+
+
+def check_short_list(d):
+    """La lista corta con solo lo que tiene sentido (viene de internet), o None si no sirve."""
+    if not isinstance(d, dict) or d.get("v") != 1 or not re.fullmatch(r"\d{4}-\d\d-\d\d", str(d.get("fecha") or "")):
+        return None
+    out = []
+    for m in d.get("modelos") if isinstance(d.get("modelos"), list) else []:
+        try:
+            repo, params, q4 = str(m["repo"]), float(m["params"]), float(m["q4"])
+            act, created = float(m.get("active") or params), str(m.get("created") or "")
+            if not _REPO_OK.match(repo) or not 1e8 < params < 1e14 or not 5e7 < q4 < 1e14 or not 0 < act <= params:
+                continue
+            out.append({"repo": repo, "params": params, "active": act, "q4": q4, "vision": bool(m.get("vision")), "audio": bool(m.get("audio")),
+                        "ctx": int(m.get("ctx") or 0), "created": created if re.fullmatch(r"\d{4}-\d\d-\d\d", created) else d["fecha"]})
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    return {"v": 1, "fecha": d["fecha"], "modelos": out} if out else None
+
+
+def short_list(refresh=False):
+    """La lista corta más nueva: la publicada (la última leída o, con refresh, la de ahora) o la que trae esta versión."""
+    best = check_short_list(SHORT_LIST)
+    try:
+        with open(SHORT_LIST_FILE, encoding="utf-8") as f:
+            saved = check_short_list(json.load(f))
+    except (OSError, ValueError):
+        saved = None
+    if refresh:
+        try:
+            new = check_short_list(get_json(SHORT_LIST_URL, timeout=10))
+            if new and new["fecha"] >= (saved or best)["fecha"]:
+                saved = new
+                with open(SHORT_LIST_FILE + ".tmp", "w", encoding="utf-8") as f:
+                    json.dump(new, f, ensure_ascii=False)
+                os.replace(SHORT_LIST_FILE + ".tmp", SHORT_LIST_FILE)
+        except Exception:
+            pass
+    return saved if saved and saved["fecha"] >= best["fecha"] else best
+
+
+def _with_short_list(entries, refresh=False):
+    """Marca con «pick» los modelos de la lista corta (con su tamaño real) y añade los que falten."""
+    have = {e["repo"].lower(): e for e in entries}
+    for m in short_list(refresh)["modelos"]:
+        e = have.get(m["repo"].lower())
+        if e is None:
+            e = _entry(m["repo"], m["params"], m["active"], m["vision"], ctx=m["ctx"], created=m["created"], pipeline="any-to-any" if m["audio"] else "")
+            e["tools"] = True                          # (si no supiera usar herramientas no estaría en la lista)
+            if "agente" not in e["tags"]:
+                e["tags"].insert(0, "agente")
+            entries.append(e)
+        e.update(pick=True, q4=m["q4"], active=m["active"], created=m["created"])
+    return entries
 
 
 def lab_of(name):
@@ -88,9 +159,11 @@ _TOOLS_NAME = re.compile(r"(?i)qwen[23]|qwq|gpt-oss|gemma-?4|llama-?3\.[1-9]|lla
 _CODE_ONLY = re.compile(r"(?i)coder|codestral|devstral|codegemma|codellama|starcoder|deepseek-coder")
 
 
-def _entry(repo, total, active=None, vision=False, ctx=0, downloads=0, created="", pipeline="", template=None):
+def _entry(repo, total, active=None, vision=False, ctx=0, downloads=0, created="", pipeline="", template=None, arch=""):
     name = pretty_name(repo)
     act = active or active_params(repo, total)
+    if act >= total and re.search(r"(?i)moe", arch):
+        act = total * 0.1                          # por expertos, sin decir cuántos activos: suelen ser del 5 al 12 %
     tools = bool(_TOOLS_TPL.search(template)) if template else bool(_TOOLS_NAME.search(repo))
     think = bool(_THINK_TPL.search(template)) if template else False
     think = think or bool(re.search(r"(?i)thinking|reason|-r1|magistral|qwq", repo))
@@ -160,7 +233,7 @@ def discover_models(limit=150):
                 seen.update({rid.lower(), key})
                 out.append(_entry(rid, float(total), vision=pipe in ("image-text-to-text", "any-to-any"), ctx=g.get("context_length") or 0,
                                   downloads=it.get("downloads") or 0, created=str(it.get("createdAt") or "")[:10], pipeline=pipe,
-                                  template=str(g.get("chat_template") or "") or None))
+                                  template=str(g.get("chat_template") or "") or None, arch=arch))
     return out
 
 
@@ -171,7 +244,7 @@ def catalog(cache_path, max_age=24 * 3600, refresh=False):
             with open(cache_path, encoding="utf-8") as f:
                 data = json.load(f)
             if data and all("tools" in e for e in data):     # una caché anterior sin el tipo de modelo se renueva
-                return data
+                return _with_short_list(data)
     except (OSError, ValueError):
         pass
     try:
@@ -181,7 +254,7 @@ def catalog(cache_path, max_age=24 * 3600, refresh=False):
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False)
             os.replace(tmp, cache_path)
-            return data
+            return _with_short_list(data, refresh=True)
     except Exception:
         pass
     try:
@@ -190,9 +263,9 @@ def catalog(cache_path, max_age=24 * 3600, refresh=False):
         for e in data:                       # caché antigua sin conexión: el tipo se deduce del nombre
             if "tools" not in e:
                 e.update({k: v for k, v in _entry(e["repo"], e["params"], e.get("active"), e.get("vision")).items() if k in ("tools", "audio", "tags")})
-        return data
+        return _with_short_list(data)
     except (OSError, ValueError):
-        return [_entry(r, t, a, v) for r, t, a, v in OFFLINE_CATALOG]
+        return _with_short_list([])
 
 
 # ---------------------------------------------------------------- Hugging Face
@@ -237,7 +310,8 @@ def quant_label(fname):
 
 
 def hf_files(repo):
-    """Lista los GGUF de un repo. Agrupa los archivos divididos (-00001-of-0000N) en una sola entrada."""
+    """Lista los GGUF de un repo. Agrupa los archivos divididos (-00001-of-0000N) en una sola entrada. Los borradores que
+    algunos traen para ir más rápido («mtp-…», «dspark-…») van aparte, en «drafts»: no son el modelo y no se pueden elegir."""
     repo = repo.strip().strip("/")
     if repo.startswith("https://huggingface.co/"):
         repo = "/".join(repo.split("/")[3:5])
@@ -274,7 +348,8 @@ def hf_files(repo):
         g["aux"] = bool(folder) and len(g["parts"]) == 1
         g["label"] = (folder + "/" if g["aux"] else "") + quant_label(g["file"]) + (" (%d partes)" % len(g["parts"]) if len(g["parts"]) > 1 else "")
         quants.append(g)
-    quants.sort(key=lambda q: q["size"])
+    drafts = _drafts(repo, quants)
+    quants = sorted((q for q in quants if q not in drafts), key=lambda q: q["size"])
     mmproj.sort(key=lambda f: (0 if "f16" in f["file"].lower() and "bf16" not in f["file"].lower() else 1, f["size"]))
     # formato original (safetensors o PyTorch): se puede descargar y convertir a GGUF en el propio equipo
     original = None
@@ -286,7 +361,25 @@ def hf_files(repo):
             original["config"] = get_json(hf_url(repo, "config.json"), timeout=20)
         except Exception:
             pass
-    return {"repo": repo, "quants": quants, "mmproj": mmproj, "original": original}
+    return {"repo": repo, "quants": quants, "mmproj": mmproj, "original": original, "drafts": drafts}
+
+
+_DRAFT = re.compile(r"(?i)^(mtp|dspark|dflash|eagle\d?|medusa|draft|drafter|ngram|spec)[-_.]|[-_.](draft|drafter|dflash|dspark|eagle\d?|medusa)([-_.]|$)")
+
+
+def _drafts(repo, quants):
+    """Los archivos de un repositorio que no son el modelo sino un borrador auxiliar: por su nombre o, si el nombre es
+    nuevo, porque llevando el del modelo pesan muchísimo menos de lo que pesaría con esa cuantización."""
+    from .hardware import bits_per_weight
+    base = lambda q: re.sub(r"(?i)(-\d{5}-of-\d{5})?\.gguf$", "", os.path.basename(q["file"]))
+    own = bool(_DRAFT.search(repo.split("/")[-1]))         # el repositorio entero es de borradores: entonces se enseñan
+    out = [] if own else [q for q in quants if _DRAFT.search(base(q))]
+    rest = [q for q in quants if q not in out]
+    if not rest:
+        return []
+    weights = lambda q: q["size"] * 8 / bits_per_weight(quant_label(q["file"]))      # parámetros que tendría
+    top, model = max(map(weights, rest)), pretty_name(repo).lower()
+    return out + [q for q in rest if weights(q) < 0.2 * top and model in pretty_name(base(q)).lower()]
 
 
 def base_model(repo):

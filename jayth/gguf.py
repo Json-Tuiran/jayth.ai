@@ -15,13 +15,17 @@ _ALWAYS = (".context_length", ".block_count", ".embedding_length", ".attention.h
            ".attention.key_length", ".attention.value_length", ".full_attention_interval", ".nextn_predict_layers")
 
 
+LIST_MAX = 2048
+
+
 class NotGGUF(ValueError):
     pass
 
 
 def read_meta(path, want=None, max_bytes=256 << 20):
     """Metadatos clave -> valor. Con `want` (conjunto de claves) se detiene en cuanto las tiene todas.
-    Las listas largas (el vocabulario) se saltan sin guardarlas."""
+    Las listas largas (el vocabulario) se saltan sin guardarlas; las que van por capas caben (hay modelos de 88 y más: con
+    el tope de antes, 64, se perdían y su memoria se calculaba hasta diez veces por lo alto)."""
     out = {}
     with open(path, "rb") as f:
         def rd(n):
@@ -53,11 +57,11 @@ def read_meta(path, want=None, max_bytes=256 << 20):
             if t == ARRAY:
                 et, n = u32(), u64()
                 if et in _FIXED:
-                    if keep and n <= 64:
+                    if keep and n <= LIST_MAX:
                         return [struct.unpack(_FMT[et], rd(_FIXED[et]))[0] for _ in range(n)]
                     f.seek(_FIXED[et] * n, 1)
                     return None
-                small = keep and n <= 64
+                small = keep and n <= LIST_MAX
                 items = []
                 for _ in range(n):
                     v = value(et, small)
