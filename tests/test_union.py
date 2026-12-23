@@ -63,6 +63,21 @@ class Imagenes(ConModelo):
             self.assertEqual(vistas, llegan, ctx)
 
 
+class Nombres(unittest.TestCase):
+    """Lo que se crea no pisa un archivo que ya estaba, salvo que se pida con su nombre exacto."""
+
+    def test_lo_nuevo_no_pisa_lo_que_habia(self):
+        d = carpeta()
+        ctx = T.Ctx(d, None, d)
+        for n in ("transcripciones/clase.srt", "voz.wav"):
+            escribe(os.path.join(d, *n.split("/")), "mío")
+        nombre = lambda *a: os.path.basename(T._new_file(ctx, *a))
+        self.assertEqual(nombre(None, "transcripciones", "clase", ".txt"), "clase.txt")
+        self.assertEqual(nombre(None, "transcripciones", "clase", ".txt", ".srt"), "clase_2.txt")
+        self.assertEqual(nombre("voz.mp3", "audios", "x", ".wav"), "voz_2.wav")
+        self.assertEqual(nombre("voz.wav", "audios", "x", ".wav"), "voz.wav")
+
+
 class Conocimiento(unittest.TestCase):
     def test_el_indice_lee_todos_los_formatos_y_enteros(self):
         from jayth import conocimiento as KN

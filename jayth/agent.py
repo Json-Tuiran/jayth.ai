@@ -160,7 +160,8 @@ _HINTS = {
     "imagenes": r"(?:imagen(?:es)?\b|ilustra\w*|logos?\b|logotipos?\b|fotos?\b|fotografias?\b|dibuj\w+|portadas?\b|iconos?\b|fondos? de pantalla|"
                 r"images?\b|pictures?\b|drawings?\b|imagem\b|imagens\b|desenh\w+)",
     "audio": r"(?:audios?\b|locucion\w*|narra(?:r|cion|dor|me)?\b|voz\b|voces\b|voice\b|canci(?:on|ones)\b|musica\b|music\b|songs?\b|"
-             r"melodia\b|podcasts?\b|transcri\w+|subtitul\w+|narrac\w+|mp3\b|wav\b|dublagem\b)",
+             r"melodia\b|podcasts?\b|transcri\w+|subtit\w+|legendas?\b|narrac\w+|grabacion(?:es)?\b|gravac\w+|recordings?\b|"
+             r"actas? de\b|minutes of\b|srt\b|mp3\b|wav\b|m4a\b|dublagem\b)",
     "video": r"(?:videos?\b|reels?\b|tiktok\b|shorts\b|montaje\b|videoclips?\b|anuncio animado|slideshow\b|movies?\b|mp4\b)",
     "conocimiento": r"(?:mis (?:notas|documentos|apuntes|archivos|proyectos)\b|segun mis\b|base de conocimiento|conocimiento\b|"
                     r"my (?:notes|documents|files)\b|knowledge\b|minhas notas|meus (?:documentos|arquivos)\b)",
@@ -170,7 +171,7 @@ _HINTS = {
               r"schedule\b|every (?:day|morning|week)\b|todo dia\b|toda semana\b|agendar\b)",
 }
 
-# las mismas pistas en francés, alemán e italiano (sin interfaz traducida, pero el agente responde en su idioma)
+# las mismas pistas en francés, alemán e italiano
 _HINTS_MORE = {
     "web": r"(?:recherch\w*|cherche\b|actualites?\b|prix\b|meteo\b|suche\b|nachrichten\b|preise?\b|wetter\b|ricerca\b|cerca (?:su|sul|in|online)\b|"
            r"notizi[ae]\b|prezz[oi]\b)",
@@ -180,7 +181,8 @@ _HINTS_MORE = {
     "documentos": r"(?:rapports?\b|tableur\b|feuille de calcul|bericht\w*|tabellen?\b|prasentation\w*|rapporto\b|foglio di calcolo|presentazion[ei]\b|dokument\w*)",
     "procesos": r"(?:donnees\b|graphiques?\b|daten\b|diagramm\w*|dati\b|grafic[oi]\b)",
     "imagenes": r"(?:dessin\w*|bild(?:er)?\b|zeichn\w+|immagin[ei]\b|disegn\w+)",
-    "audio": r"(?:voix\b|chansons?\b|musique\b|stimme\b|musik\b|lied\b|voce\b|canzon[ei]\b)",
+    "audio": r"(?:voix\b|chansons?\b|musique\b|sous-titr\w+|enregistrement\w*|compte rendu\b|stimme\b|musik\b|lied\b|untertitel\w*|aufnahmen?\b|"
+             r"protokoll der\b|voce\b|canzon[ei]\b|sottotitol\w+|registrazion[ei]\b|trascri\w+|verbale (?:di|della)\b)",
     "video": r"(?:montage\b|filmchen\b|filmat[oi]\b)",
     "conocimiento": r"(?:mes (?:notes|documents)\b|meine (?:notizen|dokumente)\b|miei (?:appunti|documenti)\b)",
     "agenda": r"(?:chaque (?:jour|matin|semaine)\b|jeden (?:tag|morgen)\b|ogni (?:giorno|mattina)\b|rappel\w*|erinner\w*|promemoria\b|oublie\b|vergiss\b|dimentica\b)",
@@ -193,7 +195,7 @@ _HINTS_CJK = {
     "documentos": r"(ワード|エクセル|パワーポイント|ドキュメント|文書|報告書|レポート|資料|表計算|スライド|プレゼン|文档|报告|表格|演示|幻灯片)",
     "procesos": r"(データ|グラフ|統計|分析|サーバー|数据|图表|统计|服务器)",
     "imagenes": r"(画像|イラスト|ロゴ|写真|絵を|描い|アイコン|壁紙|图片|图像|插画|照片|画一|绘制|图标|壁纸)",
-    "audio": r"(音声|ナレーション|音楽|曲を|歌を|文字起こし|语音|配音|音乐|歌曲|旁白|转录)",
+    "audio": r"(音声|ナレーション|音楽|曲を|歌を|文字起こし|書き起こし|字幕|録音|議事録|语音|配音|音乐|歌曲|旁白|转录|录音|会议纪要)",
     "video": r"(動画|ビデオ|ムービー|视频|短片|影片)",
     "conocimiento": r"(私のメモ|私の資料|私のドキュメント|私のファイル|メモによると|ナレッジ|我的笔记|我的文档|我的文件|根据我的|知识库)",
     "agenda": r"(毎日|毎朝|毎週|毎時|リマインダー|忘れて|スケジュール|定期的|每天|每周|每早|每小时|提醒|忘记|定时)",
@@ -2342,7 +2344,8 @@ class Run:
         if name == "move_path":
             return [self.ctx.path(args.get("source", "")), self.ctx.path(args.get("dest", ""))]
         if args.get("path"):
-            return [self.ctx.path(args["path"])]
+            p = self.ctx.path(args["path"])
+            return [p] + ([os.path.splitext(p)[0] + ".srt"] if name == "transcribe_audio" and args.get("srt") else [])
         return []
 
     def _activate(self, groups):

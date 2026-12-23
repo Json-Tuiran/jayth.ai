@@ -4078,16 +4078,21 @@ def _speech_file(text, out, cfg, voice=None, lang=None, speed=None, ctx=None, la
     return secs, V.describe(p)
 
 
-def _new_file(ctx, given, folder, name, ext):
-    """Dónde guardar lo creado: la ruta pedida (con su extensión) o un nombre libre en `folder` de la carpeta de trabajo."""
+def _new_file(ctx, given, folder, name, ext, also=""):
+    """Dónde guardar lo creado: la ruta pedida (con su extensión) o un nombre libre en `folder` de la carpeta de trabajo.
+    `also`: extensión de otro archivo que irá a su lado y que tampoco se puede pisar. Solo se sustituye lo que se pidió con
+    su nombre exacto: de eso sí queda copia para deshacer."""
     if given:
         out = ctx.path(given)
-        return out if os.path.splitext(out)[1].lower() == ext else os.path.splitext(out)[0] + ext
-    base = os.path.join(ctx.workspace, folder, re.sub(r"[^\w-]+", "_", name)[:60].strip("_") or folder)
-    out, n = base + ext, 2
-    while os.path.exists(out):                        # dos creaciones con el mismo comienzo no se pisan
-        out, n = "%s_%d%s" % (base, n, ext), n + 1
-    return out
+        base, had = os.path.splitext(out)
+        if had.lower() == ext:
+            return out
+    else:
+        base = os.path.join(ctx.workspace, folder, re.sub(r"[^\w-]+", "_", name)[:60].strip("_") or folder)
+    out, n = base, 2
+    while os.path.exists(out + ext) or also and os.path.exists(out + also):      # dos creaciones con el mismo comienzo no se pisan
+        out, n = "%s_%d" % (base, n), n + 1
+    return out + ext
 
 
 @tool("transcribe_audio", "write",
@@ -4124,7 +4129,7 @@ def transcribe_audio(a, ctx):
         PROGRESS.pop(ctx.call_id, None)
     if not r["segments"]:
         return "En %s (%s) no se entiende ninguna voz: no hay nada que transcribir." % (src, V.clock(r["seconds"]))
-    out = _new_file(ctx, given, "transcripciones", os.path.splitext(os.path.basename(src))[0], ".txt")
+    out = _new_file(ctx, given, "transcripciones", os.path.splitext(os.path.basename(src))[0], ".txt", ".srt" if a.get("srt") else "")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write(r["text"] + "\n")
