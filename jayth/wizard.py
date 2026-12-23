@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout, QGrid
 from . import APP_NAME, core, paths, osys, hardware as HW, provision as P, convert as CV
 from . import theme
 from .theme import C, icon
-from .widgets import fit_to_screen, scrollable, name_with_help, tight_stack, narrow, ElideCombo
+from .widgets import fit_to_screen, scrollable, name_with_help, TightStack, narrow, ElideCombo
 from . import i18n
 from .i18n import tr
 from PySide6.QtCore import QSize
@@ -246,7 +246,7 @@ class SetupWizard(QDialog):
         self.activated = True
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 18, 22, 16)
-        self.stack = QStackedWidget()
+        self.stack = TightStack()
         # las páginas se desplazan si no caben (pantallas de poca altura); los botones de abajo siempre quedan a la vista
         lay.addWidget(scrollable(self.stack), 1)
         nav = QHBoxLayout()
@@ -261,7 +261,6 @@ class SetupWizard(QDialog):
         self.p_welcome, self.p_model, self.p_engine, self.p_progress, self.p_done = (self._welcome(), self._model(), self._engine(), self._progress(), self._done())
         for p in (self.p_welcome, self.p_model, self.p_engine, self.p_progress, self.p_done):
             self.stack.addWidget(p)
-        tight_stack(self.stack)
         self.timer = QTimer(self, interval=300, timeout=self._tick)
         self.history = []
         self.go(self.p_model if start == "model" else self.p_welcome, push=False)
@@ -362,7 +361,7 @@ class SetupWizard(QDialog):
                                    (self.r_file, tr("un archivo GGUF, o de Ollama, LM Studio o Magnitude")),
                                    (self.r_ext, tr("Ollama, LM Studio, otro equipo de tu red…"))]))
         self.r_hf.setChecked(True)
-        self.sub = QStackedWidget()
+        self.sub = TightStack()
         v.addWidget(self.sub, 1)
         # -- Hugging Face
         hf = QWidget()
@@ -416,6 +415,7 @@ class SetupWizard(QDialog):
         self.cat_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.cat_table.setMinimumHeight(190)
         self.cat_table.itemSelectionChanged.connect(self._cat_selected)
+        self._fit_catalog_columns()                      # (sin internet se queda vacía: que se lean los títulos)
         hv.addWidget(self.cat_table, 2)
         orow = QHBoxLayout()
         orow.addWidget(lbl(tr("¿Otro? Repositorio de Hugging Face:"), "muted", wrap=False))
@@ -516,7 +516,6 @@ class SetupWizard(QDialog):
         self.sub.addWidget(self._cloud_panel())
         for i, r in enumerate((self.r_hf, self.r_file, self.r_ext, self.r_cloud)):
             r.toggled.connect(lambda on, i=i: on and self.sub.setCurrentIndex(i))
-        tight_stack(self.sub)
         return w
 
     def _cloud_panel(self):

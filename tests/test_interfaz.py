@@ -1078,6 +1078,33 @@ def libro(ruta, *hojas):
                 '<row r="%d">%s</row>' % (r, "".join(celda(r, c, v) for c, v in enumerate(f))) for r, f in enumerate(filas, 1) if f)))
 
 
+class Paginas(unittest.TestCase):
+    def test_una_pagina_corta_no_ensena_barra_por_culpa_de_las_largas(self):
+        from PySide6.QtWidgets import QLabel, QStackedWidget
+        from jayth.widgets import TightStack, scrollable
+
+        def barra(clase):
+            pila = clase()
+            for texto in ("corta", "larga " * 900):
+                p = QWidget()
+                v = QVBoxLayout(p)
+                l = QLabel(texto)
+                l.setWordWrap(True)
+                v.addWidget(l)
+                pila.addWidget(p)
+            a = scrollable(pila)
+            self.addCleanup(a.deleteLater)
+            a.resize(300, 200)
+            a.show()
+            vueltas(5)
+            corta = a.verticalScrollBar().maximum()
+            pila.setCurrentIndex(1)
+            vueltas(5)
+            return corta, a.verticalScrollBar().maximum() > 0
+        self.assertGreater(barra(QStackedWidget)[0], 0)
+        self.assertEqual(barra(TightStack), (0, True))
+
+
 class HojasDeCalculo(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()

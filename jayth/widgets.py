@@ -15,7 +15,7 @@ from PySide6.QtGui import (QTextOption, QTextCursor, QColor, QTextFormat, QDeskt
 from PySide6.QtWidgets import (QTextBrowser, QFrame, QLayout, QSizePolicy, QHBoxLayout, QLabel, QWidget, QAbstractScrollArea, QApplication,
                                QToolButton, QPushButton, QStyledItemDelegate, QScrollArea, QDialog, QBoxLayout)
 from PySide6.QtCore import QObject, QEvent, QRectF, QVariantAnimation
-from PySide6.QtWidgets import QCheckBox, QComboBox
+from PySide6.QtWidgets import QCheckBox, QComboBox, QStackedWidget
 from PySide6.QtGui import QKeySequence, QShortcut
 from .theme import C, pix, icon, css as _scaled
 from .i18n import tr
@@ -56,17 +56,29 @@ def run_dialog(d):
     return r
 
 
-def tight_stack(stack):
-    """Que un QStackedWidget mida lo que su página a la vista, no lo que la más grande: las cortas enseñaban una barra de
-    desplazamiento sin nada que desplazar."""
-    def fit(_=0):
-        for i in range(stack.count()):
-            p = stack.widget(i).sizePolicy()
-            p.setVerticalPolicy(QSizePolicy.Preferred if i == stack.currentIndex() else QSizePolicy.Ignored)
-            stack.widget(i).setSizePolicy(p)
-        stack.updateGeometry()
-    stack.currentChanged.connect(fit)
-    fit()
+class TightStack(QStackedWidget):
+    """Páginas de las que se ve una: mide lo que la que está a la vista, no lo que la más grande. (Las cortas enseñaban una barra
+    de desplazamiento sin nada que desplazar.)"""
+
+    def __init__(self):
+        super().__init__()
+        self.currentChanged.connect(lambda _i: self.updateGeometry())
+
+    def sizeHint(self):
+        p = self.currentWidget()
+        return p.sizeHint() if p else super().sizeHint()
+
+    def minimumSizeHint(self):
+        p = self.currentWidget()
+        return p.minimumSizeHint() if p else super().minimumSizeHint()
+
+    def hasHeightForWidth(self):
+        p = self.currentWidget()
+        return bool(p and p.hasHeightForWidth())
+
+    def heightForWidth(self, w):
+        p = self.currentWidget()
+        return p.heightForWidth(w) if p else -1
 
 
 class ScreenFit(QObject):
