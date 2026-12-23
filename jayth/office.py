@@ -13,15 +13,19 @@ El contenido llega en Markdown sencillo (lo que mejor escriben los modelos peque
   y formulas (=SUMA… o =SUM…) se guardan como tales; cabecera fija con filtros.
 - PowerPoint: cada # (o cada ---) empieza una diapositiva; vinetas, tablas e imagenes dentro de ella.
 """
-import os, re, io, zlib, struct, zipfile, datetime
+import os, re, io, html, zlib, struct, zipfile, datetime
 from xml.sax.saxutils import escape as _x
 
 ACCENT = "2E8F62"          # verde Jayth
 DARK = "16201B"
 
 
+# Lo que ni Word ni Excel admiten (un solo carácter de control hacía que el archivo no se pudiera abrir) y los colores de la consola
+_BAD = re.compile("\x1b\\[[0-9;]*[A-Za-z]|[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
+
+
 def x(s):
-    return _x(str(s), {'"': "&quot;"})
+    return _x(_BAD.sub("", str(s)), {'"': "&quot;"})
 
 
 # ---------------------------------------------------------------- Markdown -> bloques
@@ -60,12 +64,12 @@ def _cells(line):
         s = s[1:]
     if s.endswith("|"):
         s = s[:-1]
-    return [c.strip() for c in re.split(r"(?<!\\)\|", s)]
+    return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", s)]
 
 
 def parse(md):
     """Markdown -> lista de bloques (tipo, ...)."""
-    lines = (md or "").replace("\r\n", "\n").replace("\t", "    ").split("\n")
+    lines = _BAD.sub("", md or "").replace("\r\n", "\n").replace("\t", "    ").split("\n")
     blocks, i, para = [], 0, []
 
     def flush():
@@ -495,7 +499,7 @@ def _col(n):
 
 
 def _sheets_from(md):
-    """Tablas del Markdown -> [(nombre, filas)]; si no hay tablas, admite CSV (coma, punto y coma o tabulador)."""
+    """Tablas del Markdown -> ([(nombre, filas)], párrafos que no caben en una hoja); si no hay tablas, admite CSV."""
     blocks = parse(md)
     sheets, last_h = [], ""
     for b in blocks:
@@ -505,7 +509,7 @@ def _sheets_from(md):
             sheets.append((last_h or "Hoja%d" % (len(sheets) + 1), [b[1]] + b[2]))
             last_h = ""
     if not sheets:
-        lines = [l for l in (md or "").splitlines() if l.strip()]
+        blocks, lines = [], [l for l in (md or "").splitlines() if l.strip()]
         if lines:
             sep = max((";", "\t", ","), key=lambda c: sum(l.count(c) for l in lines[:5]))
             import csv
@@ -519,7 +523,7 @@ def _sheets_from(md):
             k += 1
         names.add(n.lower())
         out.append((n, rows))
-    return out
+    return out, sum(b[0] not in ("h", "table", "hr", "pagebreak") for b in blocks)
 
 
 X_STYLES = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
@@ -545,7 +549,7 @@ X_STYLES = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet 
 
 
 def write_xlsx(path, md, title=""):
-    sheets = _sheets_from(md)
+    sheets, left = _sheets_from(md)
     if not sheets:
         raise ValueError("No hay ninguna tabla en el contenido. Para Excel escribe tablas Markdown (| a | b |) o líneas CSV.")
     files, wb_sheets, wb_rels, ct = [], [], [], []
@@ -602,7 +606,7 @@ def write_xlsx(path, md, title=""):
     _zip(path, [("[Content_Types].xml", ct_all), ("_rels/.rels", ROOT_RELS % "xl/workbook.xml"), ("docProps/core.xml", _core(title or sheets[0][0])),
                 ("docProps/app.xml", _app()), ("xl/workbook.xml", wb), ("xl/styles.xml", X_STYLES),
                 ("xl/_rels/workbook.xml.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">%s</Relationships>' % "".join(wb_rels))] + files)
-    return {"hojas": [(n, len(r) - 1) for n, r in sheets]}
+    return {"hojas": [(n, len(r) - 1) for n, r in sheets], "fuera": left}
 
 
 # ---------------------------------------------------------------- PowerPoint
@@ -638,10 +642,12 @@ LAYOUT = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldLayout %
           '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>') % (P_NS, EMPTY_TREE)
 
 
-def _slides_from(md):
+def _slides_from(md, base):
     """# Titulo (o ---) empieza diapositiva. Devuelve [{'title', 'items': bloques}]."""
     slides, cur = [], None
     for b in parse(md):
+        if b[0] == "img" and not _img_path(b[1], base):
+            b = ("p", "[imagen no encontrada: %s]" % b[1])
         if b[0] == "h" and b[1] == 1 or b[0] in ("hr", "pagebreak"):
             cur = {"title": b[2] if b[0] == "h" else "", "items": []}
             slides.append(cur)
@@ -653,7 +659,47 @@ def _slides_from(md):
             cur["title"] = b[2]
         else:
             cur["items"].append(b)
-    return [s for s in slides if s["title"] or s["items"]]
+    out = []
+    for s in slides:
+        if s["title"] or s["items"]:
+            out += _spread(s)
+    return out
+
+
+SLIDE_ROWS = 12                 # filas de una tabla que se leen bien en una diapositiva
+
+
+def _spread(s):
+    """Una diapositiva lleva el texto, una tabla y una imagen: lo demás sigue en otras con el mismo título."""
+    first, more, seen = [], [], set()
+    for b in s["items"]:
+        parts = [b]
+        if b[0] == "table" and len(b[2]) > SLIDE_ROWS:
+            parts = [("table", b[1], b[2][i:i + SLIDE_ROWS], b[3]) for i in range(0, len(b[2]), SLIDE_ROWS)]
+        for p in parts:
+            if p[0] in ("table", "img") and seen:
+                more.append(p)
+            else:
+                first.append(p)
+                seen.update([p[0]] if p[0] in ("table", "img") else [])
+    return [dict(s, items=first)] + [{"title": s["title"], "items": [b]} for b in more]
+
+
+def _fit(texts, width, height):
+    """Cuánto hay que encoger el texto (1.0 = nada) para que no se salga de la diapositiva."""
+    def lines(scale):
+        n = 0.0
+        for b in texts:
+            each = ([(t, 2000 - 200 * lvl) for lvl, t, _ in b[1]] if b[0] in ("ul", "ol") else [(t, 1400) for t in b[1].split("\n")] if b[0] == "code" else
+                    [(b[2], 2200)] if b[0] == "h" else [(b[1], 1800)] if b[0] in ("p", "quote") else [])
+            for t, size in each:
+                pt = size / 100 * scale
+                n += -(-len(plain(t)) * pt * 0.5 // (width / 12700 - 40)) * pt * 1.2 + (0 if b[0] == "code" else 6)
+        return n
+    for scale in (1.0, 0.9, 0.8, 0.7, 0.625, 0.55, 0.475, 0.4):
+        if lines(scale) <= height / 12700 - 8:
+            break
+    return scale
 
 
 def _p_runs(text, size, bold=False, color=None):
@@ -666,19 +712,19 @@ def _p_runs(text, size, bold=False, color=None):
     return "".join(out) or '<a:endParaRPr lang="es-ES" sz="%d"/>' % size
 
 
-def _sp(sid, name, x0, y0, w, h, paras, anchor="t", fill=None):
+def _sp(sid, name, x0, y0, w, h, paras, anchor="t", fill=None, scale=1.0):
     fill_xml = '<a:solidFill><a:srgbClr val="%s"/></a:solidFill>' % fill if fill else "<a:noFill/>"
     return ('<p:sp><p:nvSpPr><p:cNvPr id="%d" name="%s"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="%d" y="%d"/>'
             '<a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>%s</p:spPr><p:txBody><a:bodyPr wrap="square" lIns="91440" '
-            'tIns="45720" rIns="91440" bIns="45720" anchor="%s"><a:normAutofit/></a:bodyPr><a:lstStyle/>%s</p:txBody></p:sp>') % (
-        sid, x(name), x0, y0, w, h, fill_xml, anchor, paras)
+            'tIns="45720" rIns="91440" bIns="45720" anchor="%s"><a:normAutofit%s/></a:bodyPr><a:lstStyle/>%s</p:txBody></p:sp>') % (
+        sid, x(name), x0, y0, w, h, fill_xml, anchor, ' fontScale="%d"' % (scale * 100000) if scale < 1 else "", paras)
 
 
 def write_pptx(path, md, title=""):
-    slides = _slides_from(md)
+    base = os.path.dirname(os.path.abspath(path))
+    slides = _slides_from(md, base)
     if not slides:
         raise ValueError("No hay contenido para las diapositivas. Usa un «# Título» por diapositiva y viñetas debajo.")
-    base = os.path.dirname(os.path.abspath(path))
     files, pres_ids, pres_rels, ct = [], [], [], []
     media_n = 0
     for si, s in enumerate(slides, 1):
@@ -726,10 +772,11 @@ def write_pptx(path, md, title=""):
             if tables:
                 body_h = int(body_h * 0.42) if paras else 0
             if paras:
-                shapes.append(_sp(sid, "Contenido", left, top, text_w, body_h or SH - top - 500000, "".join(paras)))
+                box = body_h or SH - top - 500000
+                shapes.append(_sp(sid, "Contenido", left, top, text_w, box, "".join(paras), scale=_fit(texts, text_w, box)))
                 sid += 1
-            for b in tables[:1]:
-                head, rows = b[1], b[2][:12]
+            for b in tables:                       # una como mucho (_spread)
+                head, rows = b[1], b[2]
                 ncol = max(1, len(head))
                 ty = top + (body_h + 150000 if paras else 0)
                 th = SH - ty - 450000
@@ -751,10 +798,8 @@ def write_pptx(path, md, title=""):
                               '<a:tblGrid>%s</a:tblGrid>%s</a:tbl></a:graphicData></a:graphic></p:graphicFrame>' % (
                                   sid, left, ty, cw * ncol, rh * (len(rows) + 1), grid, trs))
                 sid += 1
-            for b in imgs[:1]:
+            for b in imgs:
                 p = _img_path(b[1], base)
-                if not p:
-                    continue
                 kind, w, h = image_info(p)
                 ext = "png" if kind == "png" else "jpeg"
                 media_n += 1
@@ -831,10 +876,81 @@ _HELVB = [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 
 _BASE = str.maketrans("áéíóúàèìòùäëïöüâêîôûñçÁÉÍÓÚÀÈÌÒÙÄËÏÖÜÂÊÎÔÛÑÇ", "aeiouaeiouaeiouaeiouncAEIOUAEIOUAEIOUAEIOUNC")
 
 
+_LIKE = str.maketrans({"−": "-", "‑": "-", "→": "->", "←": "<-", "≤": "<=", "≥": ">=", "✓": "v", "☑": "[x]", "☐": "[ ]", "\u202f": "\u00a0",
+                       "\u2009": " ", "\u200b": None, "\u200d": None, "\u2060": None, "\ufe0f": None, "\ufeff": None})
+
+
 def _cp(s):
     """Texto -> bytes cp1252 (WinAnsi) con sustituciones para lo que no existe en esa codificación."""
-    s = s.replace("−", "-").replace("‑", "-").replace("→", "->").replace("←", "<-").replace("≤", "<=").replace("≥", ">=").replace("✓", "v").replace("☑", "[x]").replace("☐", "[ ]")
-    return s.encode("cp1252", "replace")
+    return s.translate(_LIKE).encode("cp1252", "replace")
+
+
+def _lost(text):
+    """Los caracteres que saldrían como «?» en un PDF con las letras de serie: emojis y otros alfabetos."""
+    return "".join(sorted(set(c for c in set(text.translate(_LIKE)) if not c.isspace() and c.encode("cp1252", "replace") == b"?" and c != "?")))
+
+
+QT_CSS = ("body,p,li,td,th{font-family:'Segoe UI','Helvetica Neue','Noto Sans',sans-serif;font-size:11pt;color:#212624}h1{font-size:20pt;color:#2E8F62}"
+          "h2{font-size:15pt;color:#2E8F62}h3{font-size:12.5pt}code,pre{font-family:Consolas,Menlo,'DejaVu Sans Mono',monospace;font-size:9.5pt;"
+          "background-color:#f2f4f3}td,th{padding:5px}th{background-color:#E3EFE8}blockquote{color:#525954;font-style:italic}"
+          ".salto{page-break-after:always}")
+
+
+def _pdf_with_qt(path, md, title):
+    """El PDF con los tipos de letra del sistema (cualquier alfabeto, emojis). Devuelve las páginas, o 0 si aquí no se puede."""
+    try:
+        from PySide6.QtCore import QMarginsF, QRectF, QSizeF, Qt, QUrl
+        from PySide6.QtGui import QColor, QFont, QGuiApplication, QPageLayout, QPageSize, QPainter, QPdfWriter, QTextDocument
+    except ImportError:
+        return 0
+    if QGuiApplication.instance() is None:
+        return 0
+    base = os.path.dirname(os.path.abspath(path))
+    os.makedirs(base, exist_ok=True)
+    page = re.sub(r"<style>.*?</style>", "<style>%s</style>" % QT_CSS.replace("\\", ""), md_html(md, title), count=1, flags=re.S)
+    page = page.replace("<table>", '<table border="1" cellspacing="0" cellpadding="5" style="border-collapse:collapse;border-color:#ccd6d1" width="100%">')
+
+    def image(m):                            # Qt no encoge las imágenes solo, ni dice cuál falta
+        p = _img_path(html.unescape(m.group(1)), base)
+        if not p:
+            return "<p><i>[imagen no encontrada: %s]</i></p>" % m.group(1)
+        return '<p align="center"><img src="%s" width="%d">%s</p>' % (x(QUrl.fromLocalFile(p).toString()), min(image_info(p)[1], 640),
+                                                                      "<br><i>%s</i>" % m.group(2) if m.group(2) else "")
+    page = re.sub(r'<p><img src="([^"]*)" alt="([^"]*)"></p>', image, page)
+    page = page.replace('<div class="salto"></div>', '<p style="page-break-after:always;font-size:1pt">&nbsp;</p>')
+    tmp = path + ".tmp"
+    w = QPdfWriter(tmp)
+    w.setTitle(title)
+    w.setCreator("Jayth")
+    w.setResolution(96)
+    w.setPageLayout(QPageLayout(QPageSize(QPageSize.A4), QPageLayout.Portrait, QMarginsF(18, 18, 18, 18), QPageLayout.Millimeter))
+    doc = QTextDocument()
+    doc.setBaseUrl(QUrl.fromLocalFile(base + "/"))
+    doc.documentLayout().setPaintDevice(w)
+    doc.setDocumentMargin(0)
+    foot = 28                                # sitio para «Página 1 de 3»
+    doc.setPageSize(QSizeF(w.width(), w.height() - foot))
+    doc.setHtml(page)
+    pages, high = doc.pageCount(), w.height() - foot
+    paint = QPainter(w)
+    if not paint.isActive():
+        return 0
+    for i in range(pages):
+        if i:
+            w.newPage()
+        paint.save()
+        paint.translate(0, -i * high)
+        doc.drawContents(paint, QRectF(0, i * high, w.width(), high))
+        paint.restore()
+        paint.setFont(QFont("Segoe UI" if os.name == "nt" else "", 8))
+        paint.setPen(QColor("#8c948f"))
+        paint.drawText(QRectF(0, high, w.width(), foot), Qt.AlignHCenter | Qt.AlignBottom, "Página %d de %d" % (i + 1, pages))
+    paint.end()
+    del w
+    if not os.path.isfile(tmp) or os.path.getsize(tmp) < 200:
+        return 0
+    os.replace(tmp, path)
+    return pages
 
 
 def _w(s, font, size):
@@ -942,6 +1058,11 @@ class _PDF:
 
 def write_pdf(path, md, title=""):
     blocks = parse(md)
+    lost = _lost(_BAD.sub("", (md or "") + (title or "")))
+    if lost:
+        n = _pdf_with_qt(path, md, title or next((plain(b[2]) for b in blocks if b[0] == "h"), ""))
+        if n:
+            return {"paginas": n}
     base = os.path.dirname(os.path.abspath(path))
     pdf = _PDF()
     acc = (0.18, 0.56, 0.38)
@@ -1064,7 +1185,7 @@ def write_pdf(path, md, title=""):
         s = "Página %d de %d" % (i, total)
         ops.append("BT 0.55 0.58 0.56 rg /F1 8.5 Tf %.2f 30 Td %s Tj ET" % ((pdf.W - _w(s, "R", 8.5)) / 2, _pdf_str(s)))
     _pdf_write(path, pdf, title or next((plain(b[2]) for b in blocks if b[0] == "h"), ""))
-    return {"paginas": total}
+    return {"paginas": total, "sin_letra": lost}
 
 
 def _png_decode(path):

@@ -3790,8 +3790,13 @@ def create_document(a, ctx):
         detail = "; %d diapositivas" % info["diapositivas"]
     elif info.get("paginas"):
         detail = "; %d páginas" % info["paginas"]
-    return "%s documento %s %s (%s%s). Puedes comprobarlo con read_document. En el chat el usuario ya tiene un botón para abrirlo: no lo abras tú con open_target salvo que te lo pida." % (
-        "Reemplazado" if existed else "Creado", kind, p, _human(os.path.getsize(p)), detail)
+    note = ""
+    if info.get("fuera"):
+        note += " En Excel solo van las tablas: quedaron fuera %d párrafos o listas." % info["fuera"]
+    if info.get("sin_letra"):
+        note += " Estos caracteres salen como «?» en el PDF: %s. Quítalos o crea un .docx." % " ".join(info["sin_letra"][:40])
+    return ("%s documento %s %s (%s%s).%s Puedes comprobarlo con read_document. En el chat el usuario ya tiene un botón para abrirlo: no lo abras tú "
+            "con open_target salvo que te lo pida." % ("Reemplazado" if existed else "Creado", kind, p, _human(os.path.getsize(p)), detail, note))
 
 
 @tool("view_image", "read", "Mira una imagen del disco (png, jpg, webp, bmp, svg…). Si el modelo no ve imágenes, devuelve el texto que haya en ella.",

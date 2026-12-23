@@ -469,6 +469,39 @@ class DocumentosEnteros(Base):
         self.assertIn("Texto del informe", t)
 
 
+class CrearDocumentos(Base):
+    """Lo que se crea se puede abrir y lleva todo lo que se pidió, o el resultado dice qué falta."""
+
+    def test_caracteres_que_estropeaban_el_archivo(self):
+        import zipfile
+        from xml.etree import ElementTree
+        texto = "# T\x07 \x1b[31mrojo\x1b[0m \ud800\n\n| a\\|b | t |\n|---|--:|\n| x\x00y | 1 |\n"
+        for ext in ("docx", "xlsx", "pptx", "pdf"):
+            self.usa("create_document", path="r." + ext, content=texto, title="T\x01")
+            if ext != "pdf":
+                with zipfile.ZipFile(os.path.join(self.d, "r." + ext)) as z:
+                    for n in z.namelist():
+                        if n.endswith((".xml", ".rels")):
+                            ElementTree.fromstring(z.read(n))
+                self.assertIn("a|b", self.usa("read_document", path="r." + ext).replace("\\|", "|"))
+
+    def test_powerpoint_con_todas_las_filas_y_tablas(self):
+        filas = "".join("| fila%d | %d |\n" % (i, i) for i in range(40))
+        r = self.usa("create_document", path="p.pptx",
+                     content="# Uno\n\nHola\n\n| a | b |\n|---|---|\n" + filas + "\ntexto\n\n| otra | tabla |\n|---|---|\n| ultima | 1 |\n\n![x](no.png)\n")
+        self.assertIn("5 diapositivas", r)
+        leido = self.usa("read_document", path="p.pptx")
+        for algo in ["fila%d" % i for i in range(40)] + ["ultima", "imagen no encontrada: no.png"]:
+            self.assertIn(algo, leido)
+
+    def test_dice_lo_que_no_pudo_poner(self):
+        from jayth import office
+        self.assertIn("quedaron fuera 2 párrafos", self.usa("create_document", path="e.xlsx", content="Hola\n\n| a |\n|---|\n| 1 |\n\nAdiós"))
+        self.cambia(office, "_pdf_with_qt", lambda *a: 0)
+        self.assertIn("«?» en el PDF: ✅", self.usa("create_document", path="e.pdf", content="Listo ✅ → ñ €"))
+        self.assertNotIn("«?»", self.usa("create_document", path="e.pdf", content="Listo → ñ € «»"))
+
+
 class WebYDescargas(Base):
     """Contra un servidor de este equipo: solo http(s), sin cortes mudos y sin archivos a medias."""
 
