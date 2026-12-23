@@ -2034,7 +2034,7 @@ class ListenMark(QWidget):
     def copy(self):
         QGuiApplication.clipboard().setText(self.text())
         self.b_copy.setIcon(icon("ui_check", C["ok"], self.SPEAK_ICON))
-        QTimer.singleShot(1200, lambda: self.b_copy.setIcon(icon("acc_copiar", C["mut"], self.SPEAK_ICON)))
+        QTimer.singleShot(1200, self.b_copy, lambda: self.b_copy.setIcon(icon("acc_copiar", C["mut"], self.SPEAK_ICON)))
 
 
 class AltBar(QWidget):
@@ -2383,7 +2383,7 @@ class AssistantBlock(QWidget):
     def copy(self):
         QGuiApplication.clipboard().setText(self.text)
         self.b_copy.setIcon(icon("ui_check", C["ok"], 15))
-        QTimer.singleShot(1200, lambda: self.b_copy.setIcon(icon("acc_copiar", C["mut"], 15)))
+        QTimer.singleShot(1200, self.b_copy, lambda: self.b_copy.setIcon(icon("acc_copiar", C["mut"], 15)))
 
     SPEAK_ICON = 15
 
@@ -2441,7 +2441,7 @@ class UserMessage(QWidget):
     def copy(self):
         QGuiApplication.clipboard().setText(self.ev.get("text") or "")
         self.b_copy.setIcon(icon("ui_check", C["ok"], 14))
-        QTimer.singleShot(1200, lambda: self.b_copy.setIcon(icon("acc_copiar", C["mut"], 14)))
+        QTimer.singleShot(1200, self.b_copy, lambda: self.b_copy.setIcon(icon("acc_copiar", C["mut"], 14)))
 
     def more(self):
         m = QMenu(self)

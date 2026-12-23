@@ -468,7 +468,7 @@ class Collapsible(QWidget):
 
     def eventFilter(self, obj, e):
         if obj is self.child and e.type() in (e.Type.Resize, e.Type.LayoutRequest) and not self._busy:
-            QTimer.singleShot(0, self._relayout)
+            QTimer.singleShot(0, self, self._relayout)            # (con su dueño: si se borra antes, no llega a correr)
         return False
 
     def resizeEvent(self, e):

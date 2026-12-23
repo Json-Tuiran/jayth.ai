@@ -1,8 +1,10 @@
 # La interfaz: que no se pierda lo que escribes, que los textos digan la verdad y que las ventanas se usen con comodidad.
 # Sin ventanas a la vista, sin internet y sin modelos: la ventana principal se crea fuera de la pantalla y se maneja por código.
-import os, sys, time, shutil, tempfile, unittest
+import os, sys, time, atexit, shutil, tempfile, unittest
 from unittest import mock
-os.environ.setdefault("JAYTH_HOME", tempfile.mkdtemp(prefix="jayth_interfaz_"))
+if not os.environ.get("JAYTH_HOME"):
+    os.environ["JAYTH_HOME"] = tempfile.mkdtemp(prefix="jayth_interfaz_")
+    atexit.register(shutil.rmtree, os.environ["JAYTH_HOME"], True)       # (solo el perfil que se crea aquí, nunca uno que ya venía)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("JAYTH_LANG", "es")
 os.environ["JAYTH_NO_HOTKEY"] = "1"
@@ -1114,6 +1116,23 @@ class Apertura(unittest.TestCase):
             caja.height.return_value = 100
             p._settle(p._load, 14, hi)                        # pero sin quedarse esperando para siempre
             self.assertTrue(ensena.called)
+
+
+class Temporizadores(unittest.TestCase):
+    def test_un_plegable_borrado_no_se_recoloca(self):
+        """Al cerrar una conversación con mensajes largos quedaba una recolocación pendiente de algo ya borrado."""
+        import contextlib, io
+        from PySide6.QtWidgets import QLabel
+        from jayth import widgets as W
+        salida = io.StringIO()
+        with contextlib.redirect_stderr(salida):
+            p = W.Collapsible(QLabel("uno"))
+            p.child.setText("dos\n" * 40)
+            APP.sendEvent(p.child, QEvent(QEvent.Type.LayoutRequest))
+            import shiboken6
+            shiboken6.delete(p)
+            vueltas(10)
+        self.assertEqual(salida.getvalue(), "")
 
 
 class Paginas(unittest.TestCase):
