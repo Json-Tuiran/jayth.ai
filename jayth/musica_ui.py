@@ -1,12 +1,12 @@
 """Ajustes › Música: el modelo de música (elegir, descargar, quitar), su licencia y lo que hace falta en el equipo. La
 música la crea el agente cuando se la pides (generate_music); la lógica está en musica.py."""
-import os, threading
+import threading
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QHBoxLayout, QMessageBox
+from PySide6.QtWidgets import QVBoxLayout, QMessageBox
 from . import core, i18n, musica as M
 from .i18n import tr
-from .wizard import btn, lbl
-from .widgets import ElideCombo
+from .wizard import btn, lbl, run_bg
+from .widgets import ElideCombo, buttons
 from .voces_ui import _row
 
 JOB = {"running": False, "text": "", "error": ""}
@@ -15,38 +15,39 @@ JOB = {"running": False, "text": "", "error": ""}
 class MusicPanel:
     def __init__(self, dlg, v):
         self.dlg = dlg
-        intro = lbl(tr("Pídele al agente una canción o una música de fondo («crea una música tranquila de 30 segundos para "
+        dlg._section(v, tr("Modelo de música"),
+                    tr("Pídele al agente una canción o una música de fondo («crea una música tranquila de 30 segundos para "
                        "mi vídeo», «haz una canción pop sobre mi tienda con esta letra») y la crea en tu equipo, sin "
                        "internet, con voz y acompañamiento. Con tarjeta gráfica tarda unos minutos; sin ella, unos 6 "
                        "minutos por cada 20 segundos de música (en modo rápido, algo menos de calidad). No imita a "
-                       "artistas reales ni copia canciones."), "muted")
-        intro.setWordWrap(True)
-        v.addWidget(intro)
+                       "artistas reales ni copia canciones."))
         self.combo = ElideCombo()
         for mid, m in M.MUSIC_MODELS.items():
             self.combo.addItem("%s · %s" % (m["name"], i18n.size(M.model_size(mid))), mid)
         self.combo.setFixedWidth(300)
         self.combo.setCurrentIndex(max(0, self.combo.findData(M.choice())))
         self.combo.currentIndexChanged.connect(lambda _: (self.dlg._save("music_model", self.combo.currentData()), self.refresh()))
-        self.r_model = _row(v, tr("Modelo de música"), "", self.combo)
-        box = QHBoxLayout()
+        self.r_model = _row(v, tr("Modelo elegido"), "", self.combo)
         self.b_get = btn(tr("Descargar el modelo de música"), "primary", self._download, "acc_descargar")
         self.b_engine = btn(tr("Instalar el motor"), cb=self._install_engine, ico="acc_descargar")
         self.b_del = btn(tr("Quitar el modelo de música"), "danger", self._remove, "acc_eliminar")
-        for b in (self.b_get, self.b_engine, self.b_del):
-            box.addWidget(b)
-        box.addStretch(1)
-        v.addLayout(box)
         self.state = lbl("", "faint")
-        self.state.setWordWrap(True)
-        v.addWidget(self.state)
+        box = QVBoxLayout()
+        box.setSpacing(8)
+        box.addLayout(buttons(self.b_get, self.b_engine, self.b_del))
+        box.addWidget(self.state)
+        v.addLayout(box)
         self.timer = QTimer(dlg, interval=500, timeout=self._tick)
-        try:                                         # la memoria del equipo (se mira una vez: detectar tarda)
-            from . import hardware as HW
-            self.ram = int(round((HW.detect().get("ram") or 0) / HW.GB))
-        except Exception:
-            self.ram = 0
+        self.ram = 0
         self.refresh()
+        from . import hardware as HW
+        run_bg(HW.detect, self._got_hw)              # la memoria del equipo: detectar tarda y congelaba la ventana
+
+    def _got_hw(self, hw):
+        from . import hardware as HW
+        if isinstance(hw, dict):
+            self.ram = int(round((hw.get("ram") or 0) / HW.GB))
+            self.refresh()
 
     def refresh(self):
         from . import voces

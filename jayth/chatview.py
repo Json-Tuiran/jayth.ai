@@ -15,8 +15,8 @@ from PySide6.QtCore import Qt, QTimer, QSize, QRectF, QUrl, QMimeData, Signal
 from PySide6.QtGui import (QPainter, QColor, QLinearGradient, QPen, QBrush, QTextCursor, QTextCharFormat, QTextImageFormat,
                            QTextDocument, QGuiApplication, QCursor)
 from PySide6.QtWidgets import QWidget, QLabel, QFrame, QHBoxLayout, QVBoxLayout, QToolButton, QMenu, QToolTip, QSizePolicy
-from . import core, osys
-from .theme import C, pix, icon
+from . import core, osys, rutas
+from .theme import C, pix, icon, css as _scaled
 from .widgets import TextView, Collapsible
 from .i18n import tr
 
@@ -371,9 +371,10 @@ def path_menu(parent, path):
     """Menú de una ruta de la respuesta: abrir (en el editor si es código y estamos en un proyecto), mostrar o copiar."""
     host = host_of(parent)
     m = QMenu(parent)
-    if os.path.isdir(path):
+    kind = rutas.kind(path)
+    if kind == "dir":
         m.addAction(icon("act_carpeta_abierta"), tr("Abrir la carpeta"), lambda: osys.open_path(path))
-    elif os.path.isfile(path):
+    elif kind == "file":
         if host is not None and getattr(host, "can_edit", None) and host.can_edit(path):
             m.addAction(icon("pan_editor_codigo"), tr("Abrir en el editor"), lambda: host.open_in_editor(path))
         m.addAction(icon("acc_abrir_externo"), tr("Abrir"), lambda: osys.open_path(path))
@@ -395,7 +396,7 @@ _CODE = {".py", ".pyw", ".js", ".ts", ".tsx", ".jsx", ".json", ".html", ".htm", 
 
 
 def _ico_name(path):
-    if os.path.isdir(path):
+    if rutas.kind(path) == "dir":
         return "act_carpeta"
     ext = os.path.splitext(path)[1].lower()
     return "uij_imagen" if ext in _IMG else "pan_editor_codigo" if ext in _CODE else "acc_nuevo"
@@ -406,7 +407,7 @@ class RichText(TextView):
     botón de copiar; un clic en la ruta abre un menú (abrir, mostrar en la carpeta, copiar)."""
 
     def __init__(self, size="10.5pt"):
-        self._links, self._seen = [], {}
+        self._links, self._seen, self._asked = [], {}, None
         super().__init__("", "md", size=size)
         self.highlighted.connect(self._hover)
 
@@ -430,11 +431,21 @@ class RichText(TextView):
 
     def _exists(self, p):
         if p not in self._seen:
-            try:
-                self._seen[p] = os.path.exists(p)
-            except (OSError, ValueError):
-                self._seen[p] = False
+            k = rutas.kind(p)
+            if k is None:                          # en la red: de momento no; al saberlo se vuelve a mirar
+                if self._asked is None:
+                    self._asked = set()
+                    rutas.DISK.known.connect(self._known)
+                self._asked.add(p)
+                return False
+            self._seen[p] = bool(k)
         return self._seen[p]
+
+    def _known(self, p):
+        if p in (self._asked or ()):
+            self._asked.discard(p)
+            if rutas.kind(p):
+                self.setText(self._src)
 
     def _code_path(self, s, base):
         """¿Es una ruta lo que hay entre `comillas de código`? Devuelve la ruta completa o None."""
@@ -702,8 +713,8 @@ class CodeBlock(QFrame):
         v.addWidget(head)
         self.view = TextView("", "plain")
         self.view.document().setDocumentMargin(12)          # aire alrededor del código (también abajo)
-        self.view.setStyleSheet("QTextBrowser#textView { background: transparent; border: none; padding: 0; margin: 0; "
-                                "font-family: '%s'; font-size: 9.5pt; }" % osys.mono_font())
+        self.view.setStyleSheet(_scaled("QTextBrowser#textView { background: transparent; border: none; padding: 0; margin: 0; "
+                                        "font-family: '%s'; font-size: 9.5pt; }" % osys.mono_font()))
         self.fold = Collapsible(self.view, limit=420, fade=C["code"], slack=90)
         v.addWidget(self.fold)
 
@@ -752,8 +763,8 @@ class CommandRow(QFrame):
         g.setPixmap(pix("cod_terminal", C["acc"], 14))
         h.addWidget(g, 0, Qt.AlignVCenter)
         self.view = TextView("", "plain")
-        self.view.setStyleSheet("QTextBrowser#textView { background: transparent; border: none; padding: 0; margin: 0; "
-                                "font-family: '%s'; font-size: 9.5pt; color: %s; }" % (osys.mono_font(), C["tx"]))
+        self.view.setStyleSheet(_scaled("QTextBrowser#textView { background: transparent; border: none; padding: 0; margin: 0; "
+                                        "font-family: '%s'; font-size: 9.5pt; color: %s; }" % (osys.mono_font(), C["tx"])))
         h.addWidget(self.view, 1, Qt.AlignVCenter)
         self.b_copy = _small_btn("acc_copiar", "", tr("Copiar el comando"), self._copy)
         self.b_run = _small_btn("hub_lanzar", tr("Ejecutar"), tr("Ejecutar en una terminal"), self._run)

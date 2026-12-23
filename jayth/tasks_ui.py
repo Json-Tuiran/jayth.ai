@@ -6,7 +6,8 @@ from PySide6.QtCore import Qt, QTime, QDate
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QListWidget, QListWidgetItem, QWidget,
                                QComboBox, QTimeEdit, QDateEdit, QCheckBox, QSpinBox, QMessageBox)
 from . import APP_NAME, core, schedule as SC
-from .wizard import btn, lbl
+from .wizard import btn, lbl, Form
+from .widgets import named, title_help
 from .i18n import tr
 
 MODES = [("auto", tr("Automático: actúa sin preguntar (lo delicado siempre pide permiso)")),
@@ -31,9 +32,11 @@ class TasksDialog(QDialog):
         lv.setContentsMargins(10, 14, 10, 10)
         t = QLabel(tr("Tus tareas"))
         t.setObjectName("h1")
-        lv.addWidget(t)
+        lv.addLayout(title_help(t, tr("%s hace el encargo solo a su hora y te avisa al terminar. Las tareas se ejecutan mientras %s esté abierto "
+                                      "(también minimizado en la bandeja); si a esa hora estaba cerrado, se hacen al abrirlo.") % (APP_NAME, APP_NAME)))
         self.lst = QListWidget()
         self.lst.setObjectName("history")
+        self.lst.setAccessibleName(tr("Tus tareas"))
         self.lst.setWordWrap(True)
         self.lst.currentRowChanged.connect(self._pick)
         lv.addWidget(self.lst, 1)
@@ -43,19 +46,17 @@ class TasksDialog(QDialog):
         v = QVBoxLayout(right)
         v.setContentsMargins(22, 16, 22, 14)
         v.setSpacing(7)
-        v.addWidget(lbl(tr("%s hace el encargo solo a su hora y te avisa al terminar. Las tareas se ejecutan mientras %s esté abierto "
-                        "(también minimizado en la bandeja); si a esa hora estaba cerrado, se hacen al abrirlo.") % (APP_NAME, APP_NAME), "faint"))
-        v.addWidget(QLabel(tr("Nombre")))
         self.e_name = QLineEdit()
+        v.addWidget(named(self.e_name, tr("Nombre")))
         self.e_name.setPlaceholderText(tr("Ej.: Resumen de noticias"))
         v.addWidget(self.e_name)
-        v.addWidget(QLabel(tr("Qué debe hacer")))
         self.e_prompt = QPlainTextEdit()
+        v.addWidget(named(self.e_prompt, tr("Qué debe hacer")))
         self.e_prompt.setPlaceholderText(tr("Ej.: Busca las noticias de hoy sobre inteligencia artificial y hazme un resumen de 5 puntos con sus enlaces."))
         v.addWidget(self.e_prompt, 1)
         row = QHBoxLayout()
-        row.addWidget(QLabel(tr("Cuándo")))
         self.kind = QComboBox()
+        row.addWidget(named(self.kind, tr("Cuándo")))
         for k, l in SC.KINDS:
             self.kind.addItem(l, k)
         self.kind.currentIndexChanged.connect(self._sync_kind)
@@ -64,10 +65,12 @@ class TasksDialog(QDialog):
         row.addWidget(self.l_at)
         self.time = QTimeEdit(QTime(9, 0))
         self.time.setDisplayFormat("HH:mm")
+        self.time.setAccessibleName(tr("Hora"))
         row.addWidget(self.time)
         self.date = QDateEdit(QDate.currentDate())
         self.date.setDisplayFormat("dd/MM/yyyy")
         self.date.setCalendarPopup(True)
+        self.date.setAccessibleName(tr("Fecha"))
         row.addWidget(self.date)
         self.every = QSpinBox()
         self.every.setRange(5, 10080)
@@ -82,12 +85,13 @@ class TasksDialog(QDialog):
         for i, d in enumerate(SC.DAYS):
             cb = QCheckBox(d[:3])
             cb.setToolTip(d)
+            cb.setAccessibleName(d)
             dl.addWidget(cb)
             self.days.append(cb)
         dl.addStretch(1)
         v.addWidget(self.days_w)
-        v.addWidget(QLabel(tr("Cómo actúa")))
         self.mode = QComboBox()
+        v.addWidget(named(self.mode, tr("Cómo actúa")))
         for k, l in MODES:
             self.mode.addItem(l, k)
         v.addWidget(self.mode)
@@ -110,6 +114,7 @@ class TasksDialog(QDialog):
         foot.addWidget(btn(tr("Cerrar"), None, self.accept))
         v.addLayout(foot)
         root.addWidget(right, 1)
+        self.form = Form(self, self._values, self._save, lambda: self.e_name.text().strip())
         self._reload()
         if self.lst.count():
             self.lst.setCurrentRow(0)
@@ -121,7 +126,7 @@ class TasksDialog(QDialog):
         self.lst.clear()
         for t in SC.all_tasks():
             state = (tr("Próxima: %s") % SC.when_text(t.get("next"))) if t.get("enabled", True) and t.get("next") else \
-                (tr("Hecha") if t.get("kind") == "once" and t.get("last_run") else tr("En pausa"))
+                (tr("Hecha") if t.get("kind") == "once" and t.get("last_run") and not t.get("last_error") else tr("En pausa"))
             it = QListWidgetItem("%s\n%s · %s" % (t["name"], SC.describe(t), state))
             it.setData(Qt.UserRole, t["id"])
             self.lst.addItem(it)
@@ -133,7 +138,11 @@ class TasksDialog(QDialog):
         return next((t for t in SC.all_tasks() if t["id"] == self.cur), None)
 
     def _pick(self, row):
-        self.cur = self.lst.item(row).data(Qt.UserRole) if row >= 0 else None
+        want = self.lst.item(row).data(Qt.UserRole) if row >= 0 else None
+        if want != self.cur and not self.form.leave():
+            return self._select(self.cur)
+        self.cur = want
+        self._select(want)                          # (guardar rehace la lista y deja marcado lo guardado)
         t = self._task()
         if not t:
             return
@@ -153,18 +162,30 @@ class TasksDialog(QDialog):
         self.mode.setCurrentIndex(max(0, self.mode.findData(t.get("mode") or "auto")))
         self.on.setChecked(t.get("enabled", True))
         last = (tr("Última vez: %s. ") % SC.when_text(t["last_run"])) if t.get("last_run") else tr("Aún no se ha ejecutado. ")
-        self.info.setText(last + (tr("Próxima: %s.") % SC.when_text(t["next"]) if t.get("enabled", True) and t.get("next") else ""))
+        self.info.setText(last + (tr("Próxima: %s.") % SC.when_text(t["next"]) if t.get("enabled", True) and t.get("next") else "") +
+                          ("\n⚠ " + tr("Falló: %s") % " ".join(str(t["last_error"]).split())[:200] if t.get("last_error") else ""))
         for b in (self.b_del, self.b_run):
             b.show()
         self.b_open.setVisible(bool(t.get("last_session")) and t["last_session"] in core.SESSIONS)
         self.msg.setText("")
         self._sync_kind()
+        self.form.mark()
+
+    def _select(self, tid):
+        """Marca en la lista la tarea que se está editando (ninguna, si es nueva)."""
+        self.lst.blockSignals(True)
+        self.lst.setCurrentRow(next((i for i in range(self.lst.count()) if self.lst.item(i).data(Qt.UserRole) == tid), -1))
+        self.lst.blockSignals(False)
+
+    def done(self, r):
+        if self.form.leave():                       # Cerrar, Esc y la × pasan todos por aquí
+            super().done(r)
 
     def _new(self):
+        if not self.form.leave():
+            return
         self.cur = None
-        self.lst.blockSignals(True)
-        self.lst.setCurrentRow(-1)
-        self.lst.blockSignals(False)
+        self._select(None)
         self.e_name.clear()
         self.e_prompt.clear()
         self.kind.setCurrentIndex(self.kind.findData("daily"))
@@ -177,6 +198,7 @@ class TasksDialog(QDialog):
         for b in (self.b_del, self.b_run, self.b_open):
             b.hide()
         self._sync_kind()
+        self.form.mark()
         self.e_name.setFocus()
 
     def _sync_kind(self, *_):
@@ -210,14 +232,17 @@ class TasksDialog(QDialog):
                 return self.msg.setText(tr("Esa fecha y hora ya han pasado."))
             SC.add(t)
             self.cur = t["id"]
+        self.form.mark()
         self._reload(self.cur)
         self._pick(self.lst.currentRow())
         self.msg.setText(tr("✓ Tarea guardada."))
+        return True
 
     def _delete(self):
         t = self._task()
         if t and QMessageBox.question(self, tr("Quitar tarea"), tr("¿Quitar la tarea «%s»?") % t["name"]) == QMessageBox.StandardButton.Yes:
             SC.remove(t["id"])
+            self.form.mark()
             self._reload()
             if self.lst.count():
                 self.lst.setCurrentRow(0)
@@ -228,12 +253,16 @@ class TasksDialog(QDialog):
         t = self._task()
         if not t or self.main is None:
             return
+        if self.form.state() != self.form.clean:         # se prueba lo que está escrito, no la versión de antes
+            if not self._save():
+                return
+            t = self._task()
         err = self.main.run_task(t, manual=True)
         self.msg.setText(("✗ %s" % err) if err else tr("✓ En marcha. Te aviso cuando termine; el resultado queda en el historial."))
         self._reload(self.cur)
 
     def _open_last(self):
         t = self._task()
-        if t and self.main is not None and t.get("last_session") in core.SESSIONS:
+        if t and self.main is not None and t.get("last_session") in core.SESSIONS and self.form.leave():
             self.accept()
             self.main.open_task_result(t["last_session"])

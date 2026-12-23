@@ -16,7 +16,7 @@ import math, time, ctypes
 from PySide6.QtCore import Qt, QObject, Signal, QTimer, QPointF, QRectF, QRect
 from PySide6.QtGui import QPainter, QColor, QPen, QBrush, QLinearGradient, QRadialGradient, QGuiApplication, QPainterPath
 from PySide6.QtWidgets import QWidget
-from . import core, osys
+from . import core, osys, theme
 from .theme import C
 from .i18n import tr
 
@@ -95,7 +95,7 @@ class _Edge(QWidget):
             L = 220.0
             horiz = side in ("top", "bottom")
             sg = QLinearGradient(c - L, 0, c + L, 0) if horiz else QLinearGradient(0, c - L, 0, c + L)
-            hi = QColor(C["acc_hi"])
+            hi = QColor(C["glow"])
             for pos, al in ((0.0, 0.0), (0.5, 0.9 * a), (1.0, 0.0)):
                 k = QColor(hi)
                 k.setAlphaF(al)
@@ -173,7 +173,7 @@ class _Pointer(QWidget):
             p.drawEllipse(c, 6 + 20 * t, 6 + 20 * t)
         # etiqueta «Jayth» abajo a la derecha del puntero
         f = p.font()
-        f.setPointSizeF(8.5)
+        f.setPointSizeF(theme.fs(8.5))
         f.setBold(True)
         p.setFont(f)
         fm = p.fontMetrics()
@@ -479,7 +479,7 @@ class _GlowFrame(QWidget):
         s = (t * 700) % P
         x, y = (s, 0) if s < W else (W, s - W) if s < W + H else (W - (s - W - H), H) if s < 2 * W + H else (0, H - (s - 2 * W - H))
         rg = QRadialGradient(QPointF(x, y), 90)
-        hi = QColor(C["acc_hi"])
+        hi = QColor(C["glow"])
         hi.setAlphaF(0.7 * k)
         rg.setColorAt(0, hi)
         rg.setColorAt(1, _acc(0))

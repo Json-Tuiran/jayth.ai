@@ -219,7 +219,11 @@ class FileTree(QTreeView):
         self._hover = None
         self.root = ""
         self.changed = {}
+        self.retheme()
+
+    def retheme(self):
         self._chev = {o: pix("ui_chevron_abajo" if o else "ui_chevron_derecha", C["faint"], 9) for o in (True, False)}
+        self.viewport().update()
 
     # ---- raíz y marcas
     def set_root(self, path):
@@ -463,8 +467,9 @@ class FileFinder(QLineEdit):
 
 
 class ExplorerPanel(QWidget):
-    """Barra lateral del proyecto: nombre y botones, «Ir a un archivo…» y el árbol."""
+    """Barra lateral del proyecto: nombre y botones, «Ir a un archivo…», el árbol y, si el proyecto usa Git, los cambios."""
     open_file = Signal(str)
+    show_changes = Signal(object)       # lo que cambió desde la última versión (ver cambios.status)
 
     def __init__(self, tbtn):
         super().__init__()
@@ -483,6 +488,7 @@ class ExplorerPanel(QWidget):
         self.name.setStyleSheet("font-weight:600; padding-left:4px")
         head.addWidget(self.name, 1)
         self.tree = FileTree()
+        self.tree.setAccessibleName(tr("Archivos del proyecto"))
         # los botones aparecen al pasar el ratón por el explorador: así el nombre del proyecto no se corta
         self._hover_btns = [tbtn("acc_nuevo", tr("Nuevo archivo"), lambda: self.tree.new_file(), size=14),
                             tbtn("act_carpeta", tr("Nueva carpeta"), lambda: self.tree.new_folder(), size=14),
@@ -505,6 +511,18 @@ class ExplorerPanel(QWidget):
         wrap.addWidget(self.finder)
         v.addLayout(wrap)
         v.addWidget(self.tree, 1)
+        self.git = None
+        self.b_git = QToolButton()                     # «3 cambios»: solo si el proyecto usa Git y hay algo sin guardar
+        self.b_git.setObjectName("nav")
+        self.b_git.setIcon(icon("ui_check", C["acc"], 14))
+        self.b_git.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.b_git.setCursor(Qt.PointingHandCursor)
+        self.b_git.setToolTip(tr("Ver qué archivos cambiaron y guardar una versión con Git (en tu equipo: no se sube nada)"))
+        self.b_git.clicked.connect(lambda: self.git and self.show_changes.emit(self.git))
+        self.b_git.hide()
+        v.addWidget(self.b_git)
+        self._git_t = QTimer(self, singleShot=True, interval=900, timeout=self._look_git)      # agrupa las rachas de cambios
+        self._git_busy = self._git_again = False
         self.tree.open_file.connect(self.open_file.emit)
         self.finder.picked.connect(self._picked)
         self._show_btns(False)
@@ -539,6 +557,36 @@ class ExplorerPanel(QWidget):
         self.name.setToolTip(path)
         self.tree.set_root(path)
         self.finder.set_root(path)
+        self._got_git(None)
+        self.look_git()
+
+    # ---- cambios de Git (se miran en segundo plano al abrir, al escribir el agente, al guardar y al volver a la ventana)
+    def look_git(self):
+        if self.tree.root:
+            self._git_t.start()
+
+    def _look_git(self):
+        if self._git_busy:
+            self._git_again = True                     # aún se está mirando: otra vez al acabar
+            return
+        from .cambios import status
+        from .wizard import run_bg
+        folder, self._git_busy = self.tree.root, True
+
+        def done(st):
+            self._git_busy = False
+            if folder == self.tree.root:
+                self._got_git(st if isinstance(st, dict) else None)
+            if self._git_again or folder != self.tree.root:
+                self._git_again = False
+                self.look_git()
+        run_bg(lambda: status(folder), done)
+
+    def _got_git(self, st):
+        self.git = st
+        n = len(st["files"]) + st["more"] if st else 0
+        self.b_git.setText(tr("%d cambios sin guardar en Git") % n if n != 1 else tr("1 cambio sin guardar en Git"))
+        self.b_git.setVisible(n > 0)
 
     def _picked(self, p):
         self.open_file.emit(p)

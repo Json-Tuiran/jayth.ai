@@ -4,7 +4,7 @@
 con la opción de adjuntar una captura de lo que había en pantalla en ese momento."""
 import sys, threading, ctypes
 from PySide6.QtCore import Qt, QObject, Signal, QSize, QTimer, QEvent
-from PySide6.QtGui import QPixmap, QGuiApplication, QKeySequence
+from PySide6.QtGui import QPixmap, QGuiApplication
 from PySide6.QtWidgets import QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QToolButton
 from . import APP_NAME, theme
 from .theme import C, icon
@@ -53,7 +53,7 @@ class GlobalHotkey(QObject):
     def __init__(self):
         super().__init__()
         self.combo, self.error = "", ""
-        self._tid, self._listener = None, None
+        self._tid, self._listener, self._thread = None, None, None
 
     def start(self, combo):
         """Registra el atajo. Devuelve True si quedó activo (self.error explica por qué no)."""
@@ -81,7 +81,8 @@ class GlobalHotkey(QObject):
                     if msg.message == 0x0312:                 # WM_HOTKEY
                         self.pressed.emit()
                 u.UnregisterHotKey(None, 1)
-            threading.Thread(target=loop, daemon=True).start()
+            self._thread = threading.Thread(target=loop, daemon=True)
+            self._thread.start()
             ready.wait(3)
             if not res.get("ok"):
                 self._tid = None
@@ -104,6 +105,7 @@ class GlobalHotkey(QObject):
         if self._tid:
             ctypes.windll.user32.PostThreadMessageW(self._tid, 0x0012, 0, 0)      # WM_QUIT
             self._tid = None
+            self._thread.join(1)               # Windows tarda un instante en soltarlo: sin esperar, volver a pedirlo fallaba
         if self._listener is not None:
             try:
                 self._listener.stop()
@@ -162,12 +164,13 @@ class QuickWindow(QWidget):
         self.setFixedWidth(680)
 
     def popup(self, shot=None):
-        """Abre la ventana centrada en la pantalla del ratón. shot: captura PNG tomada justo antes."""
+        """Abre la ventana centrada en la pantalla del ratón. shot: captura PNG tomada justo antes. Lo que dejaste a medio
+        escribir sigue ahí, seleccionado: si escribes, lo sustituye."""
         self.shot = shot
         self._was_active = False
         self.b_shot.setEnabled(bool(shot))
         self.b_shot.setChecked(False)
-        self.edit.clear()
+        self.edit.selectAll()
         self._sync()
         from PySide6.QtGui import QCursor
         scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
@@ -218,6 +221,7 @@ class QuickWindow(QWidget):
         if not text and not shot:
             return
         self.hide()
+        self.edit.clear()
         self.submit.emit(text or tr("¿Qué ves en esta captura de mi pantalla?"), shot)
 
     def eventFilter(self, obj, ev):

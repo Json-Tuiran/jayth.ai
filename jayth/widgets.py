@@ -7,15 +7,17 @@
 - FlowLayout: coloca botones en fila y baja a la siguiente linea los que no caben.
 - OptionRow: opcion clicable de ancho completo con texto que se ajusta (preguntas del agente, sugerencias).
 """
-import math
+import math, re
+from html import escape as _escape
 from PySide6.QtCore import Qt, QSize, QRect, QPoint, Signal, QTimer
 from PySide6.QtGui import (QTextOption, QTextCursor, QColor, QTextFormat, QDesktopServices, QPainter, QLinearGradient, QTextCharFormat,
                            QTextFrameFormat)
 from PySide6.QtWidgets import (QTextBrowser, QFrame, QLayout, QSizePolicy, QHBoxLayout, QLabel, QWidget, QAbstractScrollArea, QApplication,
-                               QToolButton, QPushButton, QStyledItemDelegate, QScrollArea, QDialog)
+                               QToolButton, QPushButton, QStyledItemDelegate, QScrollArea, QDialog, QBoxLayout)
 from PySide6.QtCore import QObject, QEvent, QRectF, QVariantAnimation
-from PySide6.QtWidgets import QCheckBox, QComboBox
-from .theme import C, pix
+from PySide6.QtWidgets import QCheckBox, QComboBox, QStackedWidget
+from PySide6.QtGui import QKeySequence, QShortcut
+from .theme import C, pix, icon, css as _scaled
 from .i18n import tr
 
 
@@ -44,6 +46,39 @@ def scrollable(widget):
     widget.setAutoFillBackground(False)
     sa.setWidget(widget)
     return sa
+
+
+def run_dialog(d):
+    """Abre un diálogo y lo destruye al cerrarlo: con su ventana madre viva, cada vez que se abría quedaba otro en memoria (y sus
+    temporizadores, en marcha). Devuelve lo mismo que exec()."""
+    r = d.exec()
+    d.deleteLater()
+    return r
+
+
+class TightStack(QStackedWidget):
+    """Páginas de las que se ve una: mide lo que la que está a la vista, no lo que la más grande. (Las cortas enseñaban una barra
+    de desplazamiento sin nada que desplazar.)"""
+
+    def __init__(self):
+        super().__init__()
+        self.currentChanged.connect(lambda _i: self.updateGeometry())
+
+    def sizeHint(self):
+        p = self.currentWidget()
+        return p.sizeHint() if p else super().sizeHint()
+
+    def minimumSizeHint(self):
+        p = self.currentWidget()
+        return p.minimumSizeHint() if p else super().minimumSizeHint()
+
+    def hasHeightForWidth(self):
+        p = self.currentWidget()
+        return bool(p and p.hasHeightForWidth())
+
+    def heightForWidth(self, w):
+        p = self.currentWidget()
+        return p.heightForWidth(w) if p else -1
 
 
 class ScreenFit(QObject):
@@ -102,6 +137,41 @@ def elide_list(lst):
 _CODE_FENCE = int(getattr(getattr(QTextFormat, "Property", QTextFormat), "BlockCodeFence", 0x1060))   # bloque ``` del Markdown
 
 
+BREAK = "\u2063"              # marca invisible de «aquí hay un salto de línea» mientras se importa el Markdown
+QUOTE_STEP = 14
+_QUOTE = re.compile(r"^\s{0,3}(?:>\s?)+")
+_STARTS = re.compile(r"\s*(?:[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|#{1,6}(?:\s|$)|>|`{3}|~{3}|</?[a-zA-Z!]|(?:[-*_]\s*){3,}$|=+\s*$|-+\s*$)")
+_ALONE = re.compile(r"\s*(?:#{1,6}(?:\s|$)|`{3}|~{3}|</?[a-zA-Z!]|(?:[-*_]\s*){3,}$)")
+_TABLE = re.compile(r"\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$|\s*\|\s*:?-+:?\s*\|\s*$")
+
+
+def line_breaks(md):
+    """Los saltos de línea sueltos de una respuesta, marcados para que se vean. Markdown los convierte en un espacio y juntaba
+    los versos de un poema o las opciones «A) … B) …» en un solo renglón; en un chat, lo que el modelo escribe en otra línea
+    va en otra línea. No se tocan títulos, tablas ni código, ni un texto cortado a lo ancho («…una frase larga que / sigue»)."""
+    lines, out, table = (md or "").split("\n"), [], False
+    for i, l in enumerate(lines):
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+        q, qn = _QUOTE.match(l), _QUOTE.match(nxt)
+        a, b = l[q.end():] if q else l, nxt[qn.end():] if qn else nxt
+        if not a.strip():
+            table = False
+        elif "|" in a and _TABLE.match(b):
+            table = True
+        ahead = i + 2 < len(lines) and "|" in b and _TABLE.match(_QUOTE.sub("", lines[i + 2]))
+        if a.strip() and ahead and not table and "|" not in a:       # una tabla pegada al texto de arriba: Qt no la reconocería
+            out += [l, q.group().rstrip() if q else ""]
+            continue
+        hard = a.endswith("  ") or a.endswith("\\") and not a.endswith("\\\\")
+        if not a.strip() or not b.strip() or table or ahead or _ALONE.match(a) or _STARTS.match(b) \
+                or (qn and (not q or q.group().count(">") != qn.group().count(">"))) \
+                or (not hard and len(a) >= 68 and b.lstrip()[:1].islower()):
+            out.append(l)
+            continue
+        out.append((l.rstrip()[:-1] if hard and a.endswith("\\") else l.rstrip()) + " " + BREAK + "  ")
+    return "\n".join(out)
+
+
 class TextView(QTextBrowser):
     """Texto de solo lectura que nunca ensancha a su contenedor: se ajusta al ancho disponible y crece en alto."""
 
@@ -135,16 +205,19 @@ class TextView(QTextBrowser):
         else:
             self.document().setDocumentMargin(0)
             css = "QTextBrowser#textView { background: transparent; border: none; padding: 0; margin: 0;%s }" % extra
-        self.setStyleSheet(css)
+        self.setStyleSheet(_scaled(css))
         self._natural = None
         self.setText(text)
 
     def setText(self, text):
         text = text or ""
+        self._quotes = []
         if self.fmt == "md":
-            self.setMarkdown(text)
+            self.setMarkdown(line_breaks(text))
+            self._join_breaks()
             self._wrap_code_blocks()
             self._style_tables()
+            self._style_quotes()
         elif self.fmt == "html":
             self.setHtml(text)
         else:
@@ -214,6 +287,68 @@ class TextView(QTextBrowser):
                     cf.setBackground(head)
                     cell.setFormat(cf)
             b = b.next()
+
+    def _join_breaks(self):
+        """Los saltos marcados por line_breaks: Qt los importa como otro párrafo (y, en una lista, como otro punto); aquí
+        vuelven a ser un salto de línea dentro del mismo."""
+        doc = self.document()
+        at = []
+        b = doc.begin()
+        while b.isValid():
+            t = b.text()
+            if t.endswith(" " + BREAK) and b.next().isValid():
+                at.append(b.position() + b.length() - 3)
+            b = b.next()
+        for pos in reversed(at):                     # de atrás hacia delante: las posiciones anteriores no se mueven
+            c = QTextCursor(doc)
+            c.setPosition(pos)
+            c.setPosition(pos + 3, QTextCursor.KeepAnchor)
+            c.insertText("\u2028")
+        c = doc.find(BREAK)
+        while not c.isNull():                        # alguna que cayó donde no era un salto
+            c.removeSelectedText()
+            c = doc.find(BREAK, c)
+
+    def _style_quotes(self):
+        """Citas (>): con sangría corta, algo más tenues y una línea a la izquierda (la pinta paintEvent)."""
+        doc = self.document()
+        dim = QTextCharFormat()
+        dim.setForeground(QColor(C["mut"]))
+        b = doc.begin()
+        while b.isValid():
+            level = b.blockFormat().intProperty(QTextFormat.BlockQuoteLevel)
+            if level > 0:
+                f = b.blockFormat()
+                f.setLeftMargin(QUOTE_STEP * level)
+                f.setRightMargin(0)
+                c = QTextCursor(b)
+                c.setBlockFormat(f)
+                it = b.begin()
+                while not it.atEnd():
+                    frag = it.fragment()
+                    if frag.isValid() and not frag.charFormat().isAnchor():
+                        c.setPosition(frag.position())
+                        c.setPosition(frag.position() + frag.length(), QTextCursor.KeepAnchor)
+                        c.mergeCharFormat(dim)
+                    it += 1
+                self._quotes.append((b.blockNumber(), level))
+            b = b.next()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if not self._quotes:
+            return
+        doc, p = self.document(), QPainter(self.viewport())
+        lay, prev = doc.documentLayout(), (-2, 0, 0)          # (bloque, fin, nivel) de la línea de cita anterior
+        for n, level in self._quotes:
+            b = doc.findBlockByNumber(n)
+            r = lay.blockBoundingRect(b)
+            left = r.left() + b.layout().lineAt(0).x() - QUOTE_STEP * level
+            for i in range(level):                            # párrafos seguidos de la misma cita: una sola línea, sin cortes
+                top = prev[1] if prev[0] == n - 1 and i < prev[2] else r.top()
+                p.fillRect(QRectF(left + QUOTE_STEP * i, top, 3, r.bottom() - top), QColor(C["acc"]))
+            prev = (n, r.bottom(), level)
+        p.end()
 
     def _open_link(self, url):
         """Enlaces de una respuesta: web y correo en el navegador; rutas de archivo existentes con su programa."""
@@ -512,6 +647,70 @@ class FlowLayout(QLayout):
         return y + line_h - rect.y() + m.bottom()
 
 
+def buttons(*widgets, spacing=8):
+    """Una fila de botones que baja a la siguiente lo que no cabe (con letra grande o en idiomas largos se cortaban)."""
+    f = FlowLayout(spacing=spacing)
+    for w in widgets:
+        f.addWidget(w)
+    return f
+
+
+class SettingRow(QWidget):
+    """Fila de una opción: nombre y explicación a la izquierda y el control a la derecha; si no caben los dos (letra grande,
+    ventana estrecha), el control pasa debajo. Un clic en la fila de un interruptor lo cambia (no hace falta acertar en él)."""
+    switch = None
+    GAP = 18
+
+    def __init__(self):
+        super().__init__()
+        self.setProperty("setRow", True)
+        self.top = self.texts = self.side = None
+
+    def put(self, texts, side=None, align=Qt.AlignVCenter):
+        """texts: layout con el nombre y lo que lo explica; side: el control. Devuelve la fila para añadirla al layout."""
+        self.top, self.texts, self.side, self.align = QBoxLayout(QBoxLayout.LeftToRight), texts, side, align
+        self.top.setSpacing(self.GAP)
+        self.top.addLayout(texts, 1)
+        if side is not None:
+            self.top.addWidget(side, 0, align | Qt.AlignRight)
+        return self.top
+
+    def _side_width(self):
+        return max(self.side.minimumWidth(), min(self.side.sizeHint().width(), self.side.maximumWidth()))
+
+    def _fit(self):
+        if self.side is None:
+            return
+        below = self.texts.minimumSize().width() + self.GAP + self._side_width() > self.width()
+        if below != (self.top.direction() == QBoxLayout.TopToBottom):
+            self.top.setDirection(QBoxLayout.TopToBottom if below else QBoxLayout.LeftToRight)
+            self.top.setSpacing(8 if below else self.GAP)
+            self.top.setAlignment(self.side, Qt.AlignLeft if below else self.align | Qt.AlignRight)
+            self.layout().invalidate()                    # si no, sigue diciendo el ancho de antes y la fila va y viene
+            self.updateGeometry()
+
+    def resizeEvent(self, e):
+        self._fit()
+        super().resizeEvent(e)
+
+    def event(self, e):
+        if e.type() == QEvent.LayoutRequest:              # cambió el texto o el ancho del control
+            self._fit()
+        return super().event(e)
+
+    def minimumSizeHint(self):
+        s = super().minimumSizeHint()
+        if self.side is None:
+            return s
+        # siempre el ancho que hace falta con el control debajo, esté donde esté: así el sitio no depende de cómo esté puesta
+        return QSize(max(self.texts.minimumSize().width(), self._side_width()), s.height())
+
+    def mouseReleaseEvent(self, e):
+        if self.switch is not None and e.button() == Qt.LeftButton and self.switch.isEnabled():
+            self.switch.toggle()
+        super().mouseReleaseEvent(e)
+
+
 class OptionRow(QPushButton):
     """Opcion a todo el ancho (boton de verdad: teclado, foco y lector de pantalla), con icono opcional y texto que
     se ajusta en varias lineas."""
@@ -630,53 +829,87 @@ class Switch(QCheckBox):
         p.end()
 
 
+def _tip(text):
+    return "<p style='max-width:340px'>%s</p>" % _escape(text).replace("\n", "<br>")
+
+
+class HelpButton(QToolButton):
+    """El «?» junto al nombre de un ajuste. (Clase aparte: crear una por botón se llevaba parte de lo que tarda Ajustes.)"""
+
+    def __init__(self, text, target=None):
+        super().__init__()
+        self.text_value, self.target = text, target
+        self.setObjectName("helpBtn")
+        self.setIcon(icon("ui_ayuda", C["faint"], 14))
+        self.setIconSize(QSize(14, 14))
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip(_tip(text))
+        self.setAccessibleName(tr("Más información"))
+        self.setFocusPolicy(Qt.TabFocus)
+        if target is not None:
+            self.setCheckable(True)
+            target.setVisible(False)
+            self.toggled.connect(self._show)
+
+    def _show(self, on):
+        self.target.setVisible(on)
+        self.setIcon(icon("ui_ayuda", C["acc"] if on else C["faint"], 14))
+
+    def event(self, e):                               # el texto se lee al mostrarse: puede haber cambiado
+        if e.type() == QEvent.ToolTip:
+            self.setToolTip(_tip(self.target.text() if self.target is not None else self.text_value))
+        return super().event(e)
+
+
 def help_button(text, target=None):
     """El «?» junto al nombre de un ajuste: al pasar el ratón muestra la explicación y al pulsarlo la despliega (o la
     recoge) debajo, en `target`. Así la página enseña solo los nombres y quien quiera saber más lo tiene a un clic."""
-    from html import escape
-    from PySide6.QtWidgets import QToolButton
-    from PySide6.QtCore import Qt, QSize
-    from .theme import icon, C
-    from .i18n import tr
-    from PySide6.QtCore import QEvent
+    return HelpButton(text, target)
 
-    class _Help(QToolButton):
-        def event(self, e):                           # el texto se lee al mostrarse: puede haber cambiado
-            if e.type() == QEvent.ToolTip:
-                t = target.text() if target is not None else text
-                self.setToolTip("<p style='max-width:340px'>%s</p>" % escape(t).replace("\n", "<br>"))
-            return super().event(e)
-    b = _Help()
-    b.setObjectName("helpBtn")
-    b.setIcon(icon("ui_ayuda", C["faint"], 14))
-    b.setIconSize(QSize(14, 14))
-    b.setCursor(Qt.PointingHandCursor)
-    b.setToolTip("<p style='max-width:340px'>%s</p>" % escape(text).replace("\n", "<br>"))
-    b.setAccessibleName(tr("Más información"))
-    b.setFocusPolicy(Qt.TabFocus)
-    if target is not None:
-        b.setCheckable(True)
-        target.setVisible(False)
-        b.toggled.connect(target.setVisible)
-        b.toggled.connect(lambda on: b.setIcon(icon("ui_ayuda", C["acc"] if on else C["faint"], 14)))
-    return b
+
+def title_help(title, text):
+    """Un título con su «?» al lado: la explicación larga, para quien la quiera."""
+    row = QHBoxLayout()
+    row.setSpacing(4)
+    row.addWidget(title)
+    b = help_button(text)
+    b.setAccessibleName(tr("Más información: %s") % title.text())
+    row.addWidget(b)
+    row.addStretch(1)
+    return row
+
+
+def named(w, text):
+    """La etiqueta de un campo: el lector de pantalla dice su nombre al llegar a él, y pulsarla lleva al campo."""
+    l = QLabel(text)
+    l.setBuddy(w)
+    w.setAccessibleName(text)
+    return l
+
+
+def by_keyboard(lst, on_item):
+    """En una lista en la que se elige con un clic, Entrar hace lo mismo sobre el elemento señalado con las flechas."""
+    for k in ("Return", "Enter"):
+        QShortcut(QKeySequence(k), lst, lambda: lst.currentItem() and on_item(lst.currentItem()), context=Qt.WidgetShortcut)
 
 
 def name_with_help(name, help_label):
     """Fila con el nombre del ajuste y su «?» pegado (la explicación, en help_label, queda recogida)."""
-    from PySide6.QtWidgets import QHBoxLayout
-    from PySide6.QtCore import Qt
     row = QHBoxLayout()
     row.setSpacing(4)
     row.setContentsMargins(0, 0, 0, 0)
     if name.fontMetrics().horizontalAdvance(name.text()) * 1.1 <= 430:   # corto: en una línea, con el «?» pegado
         name.setWordWrap(False)
         row.addWidget(name, 0, Qt.AlignVCenter)
+        fits = True
     else:                                                            # largo: ocupa la columna y se parte
         row.addWidget(name, 1, Qt.AlignVCenter)
+        fits = False
     b = help_button(help_label.text(), help_label)
+    b.setAccessibleName(tr("Más información: %s") % name.text())
     row.addWidget(b, 0, Qt.AlignVCenter)
-    row.addStretch(1)
+    if fits:
+        row.addStretch(1)
     help_label.helpBtn = b
     return row
 
@@ -704,11 +937,22 @@ class ElideCombo(QComboBox):
         super().showPopup()
 
 
+def narrow(combo, least=12):
+    """Una lista desplegable que puede estrecharse (y acaba en «…»): con el ancho de su opción más larga, sacaba la página de
+    la ventana con letra grande."""
+    combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(least)
+    combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+    return combo
+
+
 class Columns(QWidget):
     """Bloques en dos columnas que pasan a una sola cuando no caben (idiomas con textos largos o letra grande)."""
 
-    def __init__(self, blocks, cols=2, hspace=24, vspace=14):
+    def __init__(self, blocks, cols=2, hspace=24, vspace=14, least=0):
+        """least: ancho con el que cada bloque ya se lee bien, si lleva texto que se parte (si no, el de su contenido)."""
         super().__init__()
+        self.least = least
         from PySide6.QtWidgets import QGridLayout
         self.blocks, self.cols, self.n = list(blocks), cols, 0
         self.g = QGridLayout(self)
@@ -718,7 +962,7 @@ class Columns(QWidget):
         self._place(cols)
 
     def _need(self):
-        return max((b.sizeHint().width() for b in self.blocks), default=0)
+        return max((max(self.least, b.minimumSizeHint().width()) if self.least else b.sizeHint().width() for b in self.blocks), default=0)
 
     def _place(self, n):
         if n == self.n:
@@ -732,7 +976,7 @@ class Columns(QWidget):
         self.n = n
 
     def minimumSizeHint(self):
-        return QSize(self._need(), super().minimumSizeHint().height())
+        return QSize(min(self._need(), 280), super().minimumSizeHint().height())
 
     def resizeEvent(self, e):
         need = self._need()

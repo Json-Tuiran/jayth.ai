@@ -3,13 +3,14 @@
 """Asistente de configuracion, gestor de modelos y ajustes (ventanas de dialogo)."""
 import os, re, time, shutil, threading, urllib.request
 from PySide6.QtCore import Qt, QTimer, Signal, QObject
-from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QLabel, QPushButton, QRadioButton,
-                               QButtonGroup, QStackedWidget, QComboBox, QLineEdit, QTableWidget, QTableWidgetItem, QAbstractItemView,
-                               QHeaderView, QCheckBox, QSpinBox, QDoubleSpinBox, QFileDialog, QProgressBar, QMessageBox, QPlainTextEdit,
-                               QTabWidget, QScrollArea, QFrame)
-from . import core, paths, osys, hardware as HW, provision as P, agent as A, convert as CV
-from .theme import C, restyle, icon
-from .widgets import fit_to_screen, scrollable
+from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QLabel, QPushButton,
+                               QRadioButton, QButtonGroup, QStackedWidget, QComboBox, QLineEdit, QTableWidget,
+                               QTableWidgetItem, QAbstractItemView, QHeaderView, QCheckBox, QSpinBox, QFileDialog,
+                               QProgressBar, QMessageBox, QFrame)
+from . import APP_NAME, core, paths, osys, hardware as HW, provision as P, convert as CV
+from . import theme
+from .theme import C, icon
+from .widgets import fit_to_screen, scrollable, name_with_help, TightStack, narrow, ElideCombo
 from . import i18n
 from .i18n import tr
 from PySide6.QtCore import QSize
@@ -21,6 +22,72 @@ _bridges = []
 
 class _Bridge(QObject):
     done = Signal(object)
+
+
+def ok_to_cut(parent, title):
+    """Apagar o cambiar el modelo deja a medias lo que el agente esté haciendo: si está trabajando, se pregunta antes."""
+    runs = [s for s in list(core.SESSIONS.values()) if s.run is not None]
+    if not runs:
+        return True
+    txt = (tr("El agente está trabajando en «%s» y se quedaría a medias. ¿Seguir de todas formas?") % (runs[0].title or tr("Nuevo chat")) if len(runs) == 1
+           else tr("El agente está trabajando en %d conversaciones y se quedarían a medias. ¿Seguir de todas formas?") % len(runs))
+    return QMessageBox.question(parent, title, txt, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+
+
+def where_url(url, model=""):
+    """Dónde está un servicio según su dirección: "aqui" (este equipo), "red" (otro de tu red) o "internet"."""
+    from urllib.parse import urlsplit
+    import ipaddress
+    try:
+        host = (urlsplit(url if "//" in str(url) else "//%s" % url).hostname or "").lower()
+    except ValueError:
+        host = ""
+    if re.search(r"[:-]cloud$", (model or "").lower()):       # Ollama ofrece por su puerto local modelos que corren en su nube
+        return "internet", "Ollama Cloud"
+    try:
+        ip = ipaddress.ip_address(host)
+        return ("aqui" if ip.is_loopback or ip.is_unspecified else "red" if ip.is_private else "internet"), host
+    except ValueError:
+        pass
+    if host == "localhost" or host.endswith(".localhost"):
+        return "aqui", host
+    return ("red" if host and ("." not in host or host.endswith((".local", ".lan", ".home", ".internal"))) else "internet"), host
+
+
+def where_runs(cfg):
+    """(dónde, quién) piensa el modelo que se usa ahora: es lo que decide si lo que escribes sale de este equipo."""
+    if cfg.get("llm_mode") != "external":
+        away = cfg.get("rpc_servers") or []
+        return ("red", ", ".join(str(x).rsplit(":", 1)[0] for x in away)) if away else ("aqui", "")
+    where, host = where_url(cfg.get("external_url") or "", cfg.get("external_model"))
+    name = next((p.get("name") for p in cfg.get("providers") or [] if p.get("id") == cfg.get("external_provider") and p.get("url") == cfg.get("external_url")), "")
+    return where, ("" if where == "aqui" else host if host == "Ollama Cloud" else name or host)
+
+
+class Form:
+    """Un formulario junto a una lista (tareas, asistentes, habilidades). Si escribiste algo y vas a otro elemento, a uno nuevo
+    o cierras, pregunta antes: se perdía sin avisar. state() resume lo escrito; save() guarda y devuelve True si pudo."""
+
+    def __init__(self, dlg, state, save, name):
+        self.dlg, self.state, self.save, self.name = dlg, state, save, name
+        self.clean = state()
+
+    def mark(self):
+        """Lo que hay ahora en el formulario es lo guardado."""
+        self.clean = self.state()
+
+    def leave(self):
+        """True si se puede dejar el formulario: no había cambios, se guardaron o se descartan."""
+        if self.state() == self.clean:
+            return True
+        B = QMessageBox.StandardButton
+        r = QMessageBox.question(self.dlg, tr("Cambios sin guardar"), tr("¿Guardar los cambios de «%s»?") % (self.name() or tr("sin nombre")),
+                                 B.Save | B.Discard | B.Cancel, B.Save)
+        if r == B.Discard:
+            self.mark()
+            return True
+        return r == B.Save and bool(self.save())
 
 
 def run_bg(fn, cb):
@@ -93,7 +160,7 @@ def browse_row(edit, folder=False, filt=tr("Modelos GGUF (*.gguf);;Todos (*.*)")
 
 
 FIT_TXT = {"ok": tr("✓ cabe"), "tight": tr("⚠ muy justo"), "no": tr("✗ no cabe")}
-FIT_COL = {"ok": C["ok"], "tight": C["warn"], "no": C["bad"]}
+FIT_COL = {"ok": "ok", "tight": "warn", "no": "bad"}         # papel del color en el tema (C[...] al pintar: el tema puede cambiar)
 _BACKEND_NAMES = {"cpu": tr("Solo CPU (funciona en cualquier equipo)"), "cuda": tr("GPU NVIDIA (CUDA)"),
                   "vulkan": tr("GPU AMD / Intel Arc (Vulkan)"), "metal": tr("GPU de Apple (Metal)")}
 BACKENDS = [(k, _BACKEND_NAMES[k]) for k in ("metal", "cuda", "vulkan", "cpu") if k in P.LLAMA_PATTERNS]
@@ -141,6 +208,26 @@ def pick_cloud_model(kind, names):
 
 
 # ---------------------------------------------------------------- asistente
+class _Background(QObject):
+    """Lo que la ventana principal necesita saber de una descarga que sigue con el asistente cerrado."""
+    changed = Signal()                          # otro tanto por ciento, o empezó o dejó de haberla
+    finished = Signal(object)                   # terminó, bien o mal: el asistente
+
+
+BG = _Background()
+BACKGROUND = []                                 # el asistente cuya descarga sigue sin ventana (como mucho, uno)
+
+
+def open_wizard(parent, **kw):
+    """Abre el asistente o, si hay una descarga suya en segundo plano, vuelve a ella. Devuelve (asistente, terminó)."""
+    if BACKGROUND:
+        w = BACKGROUND.pop()
+        BG.changed.emit()
+    else:
+        w = SetupWizard(parent, **kw)
+    return w, bool(w.exec())
+
+
 class SetupWizard(QDialog):
     """Primera configuracion o 'Añadir modelo'. Deja todo listo: motor, modelo y ajustes."""
 
@@ -155,13 +242,15 @@ class SetupWizard(QDialog):
         self.info = None
         self.job = None
         self.start_llm = False
+        self.pct = 0
+        self.activated = True
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 18, 22, 16)
-        self.stack = QStackedWidget()
+        self.stack = TightStack()
         # las páginas se desplazan si no caben (pantallas de poca altura); los botones de abajo siempre quedan a la vista
         lay.addWidget(scrollable(self.stack), 1)
         nav = QHBoxLayout()
-        self.b_cancel = btn(tr("Cancelar"), cb=self.reject)
+        self.b_cancel = btn(tr("Cancelar"), cb=self.cancel)
         self.b_back = btn(tr("Atrás"), cb=self.back)
         self.b_next = btn(tr("Siguiente"), "primary", self.next)
         nav.addWidget(self.b_cancel)
@@ -189,45 +278,90 @@ class SetupWizard(QDialog):
             v.addWidget(lbl(sub, "muted"))
         return w, v
 
+    @staticmethod
+    def _choices(rows):
+        """Opciones de una en una: el nombre y, al lado, una frase corta que dice qué supone."""
+        g = QGridLayout()
+        g.setHorizontalSpacing(14)
+        g.setVerticalSpacing(8)
+        for i, (r, note) in enumerate(rows):
+            g.addWidget(r, i, 0)
+            t = lbl(note, "muted")
+            t.setTextInteractionFlags(Qt.NoTextInteraction)
+            t.mousePressEvent = lambda e, r=r: r.setChecked(True)       # pulsar la frase también elige
+            r.setAccessibleDescription(note)
+            g.addWidget(t, i, 1)
+        g.setColumnStretch(1, 1)
+        return g
+
+    def _section(self, v, title, help_text):
+        """Título de un bloque con su «?»: la explicación larga se abre solo si se pide."""
+        h = lbl(help_text, "faint")
+        t = lbl(title, "section")
+        t.setStyleSheet("padding: 10px 0 2px 0")             # a la misma altura que las opciones de debajo
+        row = name_with_help(t, h)
+        row.setAlignment(h.helpBtn, Qt.AlignBottom)
+        v.addLayout(row)
+        v.addWidget(h)
+        return h
+
     def _welcome(self):
-        w, v = self._page(tr("Configuremos tu agente"),
-                          tr("Jayth trabaja en tu equipo y te pide permiso para cada acción. La IA que piensa las respuestas puede ser "
-                             "gratis en la nube, rápida en cualquier equipo, o un modelo en tu propio equipo, que funciona sin "
-                             "internet y sin que nada salga de él. En el paso siguiente eliges; puedes cambiar cuando quieras."))
+        w, v = self._page(tr("Configuremos tu agente"))
         v.addSpacing(8)
-        v.addWidget(lbl(tr("TU EQUIPO"), "section"))
+        self._section(v, tr("¿CUÁNTO PERMISO LE DAS?"),
+                      tr("%s trabaja con tus archivos, tus programas y la web. Lo peligroso (borrar, instalar, apagar…) lo pregunta "
+                         "siempre, también en Automático. Lo cambias cuando quieras con el botón que hay bajo el cuadro del mensaje.") % APP_NAME)
+        self.mode_radios = {}
+        now = self.cfg.get("mode") or "auto"
+        rows = [("ask", tr("Preguntar"), tr("Te pide permiso antes de cada cambio.")),
+                ("edits", tr("Editar archivos"), tr("Cambia archivos solo; para lo demás te pregunta.")),
+                ("auto", tr("Automático"), tr("Trabaja sin preguntar, salvo lo peligroso.")),
+                ("readonly", tr("Solo lectura"), tr("Mira y responde, pero no cambia nada."))]
+        if now == "plan":
+            rows.append(("plan", tr("Planificar"), tr("Propone un plan y espera a que lo apruebes.")))
+        grp = QButtonGroup(w)
+        for k, name, _ in rows:
+            self.mode_radios[k] = r = QRadioButton(name)
+            r.setChecked(k == now)
+            grp.addButton(r)
+        v.addLayout(self._choices([(self.mode_radios[k], note) for k, _, note in rows]))
+        v.addSpacing(14)
+        self._section(v, tr("TU EQUIPO"),
+                      tr("La rapidez de un modelo en tu equipo depende de él: con una tarjeta gráfica o un Mac con chip Apple responde "
+                         "varias veces más rápido. Sin gráfica también funciona, con modelos pequeños y más despacio. En el paso "
+                         "siguiente verás cuáles caben y su velocidad aproximada.") + "\n\n" +
+                      tr("Ajustes y conversaciones: %s\nCarpeta de trabajo del agente: %s") % (paths.HOME, self.cfg["workspace"]))
         self.hw_lbl = lbl(tr("Detectando hardware…"))
         v.addWidget(self.hw_lbl)
-        self.modest_lbl = lbl(tr("Este equipo no tiene una gráfica que acelere los modelos, así que uno en el equipo iría lento. "
-                                 "Te recomendamos empezar con la IA gratis en la nube: en un minuto está lista y podrás descargar "
-                                 "un modelo local cuando quieras."), "badgeWarn")
+        self.modest_lbl = lbl(tr("Sin tarjeta gráfica, un modelo en este equipo iría lento: te recomiendo empezar con la IA gratis en la nube."), "badgeWarn")
         self.modest_lbl.hide()
         v.addWidget(self.modest_lbl)
-        v.addWidget(lbl(tr("La rapidez del agente depende de este equipo: con una tarjeta gráfica o un Mac con chip Apple responde "
-                           "varias veces más rápido. Sin gráfica también funciona, con modelos pequeños y más despacio (la primera "
-                           "respuesta de cada conversación puede tardar unos minutos). En el paso siguiente verás qué modelos caben "
-                           "y su velocidad aproximada."), "faint"))
-        v.addSpacing(8)
-        v.addWidget(lbl(tr("DÓNDE SE GUARDA"), "section"))
-        v.addWidget(lbl(tr("Ajustes y conversaciones: %s\nCarpeta de trabajo del agente: %s") % (paths.HOME, self.cfg["workspace"]), "muted"))
         v.addStretch(1)
         return w
 
+    def _save_mode(self):
+        k = next((k for k, r in self.mode_radios.items() if r.isChecked()), None)
+        if k and k != core.SET.snapshot().get("mode"):
+            core.SET.update({"mode": k})
+
     def _model(self):
-        w, v = self._page(tr("Elige el modelo"), tr("Puedes usar cualquier modelo en formato GGUF. Luego podrás añadir más desde «Modelos»."))
-        self.r_cloud = QRadioButton(tr("Usar una IA gratis en la nube (rápida en cualquier equipo; necesita internet)"))
-        self.r_hf = QRadioButton(tr("Descargar un modelo de Hugging Face"))
-        self.r_file = QRadioButton(tr("Usar un modelo que ya tengo (GGUF, original de Hugging Face, Ollama, LM Studio o Magnitude)"))
-        self.r_ext = QRadioButton(tr("Conectar a un servidor externo compatible con OpenAI (Ollama, LM Studio, Magnitude, otro PC…)"))
+        w, v = self._page(tr("Elige el modelo"))
+        self.r_cloud = QRadioButton(tr("IA gratis en la nube"))
+        self.r_hf = QRadioButton(tr("Descargar un modelo a este equipo"))
+        self.r_file = QRadioButton(tr("Un modelo que ya tengo"))
+        self.r_ext = QRadioButton(tr("Otro servidor"))
         grp = QButtonGroup(w)
         for r, ico in ((self.r_cloud, "herr_espacio_mundo"), (self.r_hf, "acc_descargar"), (self.r_file, "act_carpeta_abierta"),
                        (self.r_ext, "hub_conectar")):
             grp.addButton(r)
             r.setIcon(icon(ico, C["acc"], 18))
             r.setIconSize(QSize(18, 18))
-            v.addWidget(r)
+        v.addLayout(self._choices([(self.r_cloud, tr("rápida en cualquier equipo; necesita internet")),
+                                   (self.r_hf, tr("privado y sin internet; más rápido con tarjeta gráfica")),
+                                   (self.r_file, tr("un archivo GGUF, o de Ollama, LM Studio o Magnitude")),
+                                   (self.r_ext, tr("Ollama, LM Studio, otro equipo de tu red…"))]))
         self.r_hf.setChecked(True)
-        self.sub = QStackedWidget()
+        self.sub = TightStack()
         v.addWidget(self.sub, 1)
         # -- Hugging Face
         hf = QWidget()
@@ -240,9 +374,9 @@ class SetupWizard(QDialog):
         self.cat_search.setPlaceholderText(tr("Buscar modelo o laboratorio (Gemma, DeepSeek, Mistral, Llama…)"))
         self.cat_search.setClearButtonEnabled(True)
         self.cat_search.textChanged.connect(self._fill_catalog)
-        frow.addWidget(self.cat_search, 1)
+        hv.addWidget(self.cat_search)                    # los filtros, en su propia fila: juntos no cabían con letra grande
         # tipo de modelo (qué sabe hacer) y si va bien en este equipo: dos filtros independientes
-        self.cat_kind = QComboBox()
+        self.cat_kind = narrow(ElideCombo())
         for t, k, tip in ((tr("Todos los tipos"), "all", ""),
                           (tr("Agéntico (usa herramientas)"), "agent", tr("Sabe llamar a herramientas: lo que necesita el agente de Jayth para trabajar con archivos, comandos y la web.")),
                           (tr("Multimodal (ve imágenes)"), "multi", tr("Entiende imágenes (y algunos también audio): capturas, fotos, documentos escaneados…")),
@@ -255,16 +389,18 @@ class SetupWizard(QDialog):
         self.cat_kind.setToolTip(tr("Qué sabe hacer el modelo"))
         self.cat_kind.currentIndexChanged.connect(self._fill_catalog)
         frow.addWidget(self.cat_kind)
-        self.cat_filter = QComboBox()
+        self.cat_filter = narrow(ElideCombo())
         for t, k in ((tr("Todos (caben o no)"), "all"), (tr("Caben en tu equipo"), "fit"), (tr("Rápidos en tu equipo"), "fast")):
             self.cat_filter.addItem(t, k)
         self.cat_filter.setToolTip(tr("Según la memoria y la velocidad de tu equipo"))
         self.cat_filter.currentIndexChanged.connect(self._fill_catalog)
         frow.addWidget(self.cat_filter)
-        self.cat_lab = QComboBox()
+        self.cat_lab = narrow(ElideCombo())
         self.cat_lab.addItem(tr("Todos los laboratorios"), "")
         self.cat_lab.currentIndexChanged.connect(self._fill_catalog)
         frow.addWidget(self.cat_lab)
+        for i in range(3):
+            frow.setStretch(i, 1)
         hv.addLayout(frow)
         self.cat_table = QTableWidget(0, 6)
         self.cat_table.setHorizontalHeaderLabels([tr("Modelo"), tr("Tipo"), tr("Laboratorio"), tr("Descarga"), tr("Velocidad aprox."), tr("En tu equipo")])
@@ -279,9 +415,10 @@ class SetupWizard(QDialog):
         self.cat_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.cat_table.setMinimumHeight(190)
         self.cat_table.itemSelectionChanged.connect(self._cat_selected)
+        self._fit_catalog_columns()                      # (sin internet se queda vacía: que se lean los títulos)
         hv.addWidget(self.cat_table, 2)
         orow = QHBoxLayout()
-        orow.addWidget(lbl(tr("¿Otro? Repositorio de Hugging Face:"), "muted"))
+        orow.addWidget(lbl(tr("¿Otro? Repositorio de Hugging Face:"), "muted", wrap=False))
         self.repo_edit = QLineEdit()
         self.repo_edit.setPlaceholderText(tr("usuario/Modelo-GGUF"))
         self.repo_edit.returnPressed.connect(lambda: self.load_repo(self.repo_edit.text().strip()))
@@ -300,18 +437,21 @@ class SetupWizard(QDialog):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.itemSelectionChanged.connect(self._update_disk)
         self.table.setMinimumHeight(120)
-        hv.addWidget(lbl(tr("Variante (versión más ligera o más fiel del modelo):"), "muted"))
+        var_help = lbl(tr("El mismo modelo se publica en varios tamaños: cuanto más grande, más fiel al original, pero necesita más memoria y "
+                          "va más despacio. La marcada con ★ es la que mejor le va a tu equipo."), "faint")
+        hv.addLayout(name_with_help(lbl(tr("Tamaño del modelo"), "muted"), var_help))
+        hv.addWidget(var_help)
         hv.addWidget(self.table, 1)
         self.chk_orig = QCheckBox()
         self.chk_orig.hide()
         self.chk_orig.toggled.connect(self._toggle_original)
         self.base_repo = None
         hv.addWidget(self.chk_orig)
-        self.chk_del_orig = QCheckBox(tr("Borrar el original descargado al terminar la conversión (libera espacio)"))
+        self.chk_del_orig = QCheckBox(tr("Borrar el original al terminar (libera espacio)"))
         self.chk_del_orig.setChecked(True)
         self.chk_del_orig.hide()
         hv.addWidget(self.chk_del_orig)
-        self.chk_mm = QCheckBox(tr("Incluir visión (permite que el modelo vea imágenes y capturas de pantalla)"))
+        self.chk_mm = QCheckBox(tr("Que pueda ver imágenes"))
         hv.addWidget(self.chk_mm)
         self.dest = QLineEdit(core.models_dir(self.cfg))
         self.dest.textChanged.connect(self._update_disk)
@@ -333,14 +473,14 @@ class SetupWizard(QDialog):
         mrow.addWidget(self.f_model, 1)
         mrow.addWidget(btn(tr("Archivo…"), cb=self._pick_file))
         mrow.addWidget(btn(tr("Carpeta…"), cb=self._pick_folder))
-        self.found = QComboBox()
+        self.found = narrow(ElideCombo())
         self.found.addItem(tr("Buscando modelos de otros programas…"), None)
         self.found.activated.connect(self._use_found)
         fv.addRow(tr("Encontrados:"), self.found)
         fv.addRow(tr("Modelo:"), mrow)
         self.f_info = lbl("", "muted")
         fv.addRow("", self.f_info)
-        self.f_quant = QComboBox()
+        self.f_quant = narrow(ElideCombo())
         self.f_quant.currentIndexChanged.connect(self._local_space)
         self.f_quant_row = QWidget()
         qr = QHBoxLayout(self.f_quant_row)
@@ -353,8 +493,7 @@ class SetupWizard(QDialog):
         mmr.setContentsMargins(0, 0, 0, 0)
         self.f_mm_row.setLayout(mmr)
         fv.addRow(tr("Proyector de visión (mmproj):"), self.f_mm_row)
-        fv.addRow(lbl(tr("Un modelo original se convierte a GGUF en tu equipo con las herramientas oficiales de llama.cpp "
-                         "(se preparan una sola vez). Tu carpeta original no se modifica."), "muted"))
+        fv.addRow(lbl(tr("Tu archivo o carpeta original no se modifica."), "muted"))
         self.local = {}
         self.sub.addWidget(lf)
         run_bg(CV.other_apps_models, self._got_found)
@@ -387,7 +526,8 @@ class SetupWizard(QDialog):
         cv.setSpacing(8)
         srow = QHBoxLayout()
         srow.addWidget(lbl(tr("Servicio:"), wrap=False))
-        self.c_svc = QComboBox()
+        self.c_svc = ElideCombo()
+        narrow(self.c_svc)
         for k, name, url, page, note in CLOUD_FREE:
             self.c_svc.addItem("%s · %s" % (name, note), k)
         self.c_svc.currentIndexChanged.connect(self._cloud_changed)
@@ -415,15 +555,15 @@ class SetupWizard(QDialog):
         mrow = QHBoxLayout(self.c_model_row)
         mrow.setContentsMargins(0, 0, 0, 0)
         mrow.addWidget(lbl(tr("Modelo:"), wrap=False))
-        self.c_model = QComboBox()
+        self.c_model = narrow(ElideCombo())
         mrow.addWidget(self.c_model, 1)
         self.c_model_row.hide()
         cv.addWidget(self.c_model_row)
-        cv.addWidget(lbl(tr("Jayth sigue trabajando en tu equipo y pidiéndote permiso para cada acción; solo cambia quién piensa "
-                            "las respuestas. Tus mensajes y lo que el agente lea se envían a ese servicio, y en los planes gratuitos "
-                            "puede usarlos para mejorar sus productos: para datos privados, mejor un modelo en tu equipo."), "faint"))
-        cv.addWidget(lbl(tr("¿Otro servicio (OpenAI, Claude, OpenRouter…)? Lo añades después en «Modelos por API…», en el menú del "
-                            "modelo."), "faint"))
+        more = lbl(tr("El agente sigue trabajando en tu equipo; solo cambia quién piensa las respuestas. En los planes gratuitos, el servicio "
+                      "puede usar lo que le llega para mejorar sus productos.") + "\n\n" +
+                   tr("¿Otro servicio (OpenAI, Claude, OpenRouter…)? Lo añades después en «Modelos por API…», en el menú del modelo."), "faint")
+        cv.addLayout(name_with_help(lbl(tr("Tus mensajes y lo que el agente lea van a ese servicio."), "muted"), more))
+        cv.addWidget(more)
         cv.addStretch(1)
         self.c_ok = False
         return cl
@@ -483,7 +623,7 @@ class SetupWizard(QDialog):
         run_bg(probe, done)
 
     def _engine(self):
-        w, v = self._page(tr("Motor de inferencia"), tr("llama.cpp ejecuta el modelo. Se descarga la compilación oficial adecuada a tu equipo."))
+        w, v = self._page(tr("Motor del modelo"), tr("Es el programa que hace funcionar el modelo. Ya viene elegido el que mejor le va a tu equipo."))
         f = QFormLayout()
         self.backend = QComboBox()
         for k, t in BACKENDS:
@@ -515,8 +655,10 @@ class SetupWizard(QDialog):
         self.ctx.setCurrentIndex(max(0, self.ctx.findData(self.cfg["n_ctx"])))
         f.addRow(tr("Contexto:"), self.ctx)
         v.addLayout(f)
-        v.addWidget(lbl(tr("Automático usa todo el contexto que admite el modelo de fábrica, reducido si no cabe en la memoria de tu "
-                           "equipo. Más contexto permite tareas más largas, pero usa más memoria."), "muted"))
+        more = lbl(tr("El contexto es cuánto puede tener presente el modelo a la vez: más permite tareas más largas, pero ocupa más memoria. "
+                      "Automático usa todo el que admite el modelo, o el que quepa en tu equipo."), "faint")
+        v.addLayout(name_with_help(lbl(tr("¿Qué es el contexto?"), "muted"), more))
+        v.addWidget(more)
         v.addStretch(1)
         self.backend.currentIndexChanged.connect(self._eng_state)
         self.chk_own.toggled.connect(self._eng_state)
@@ -524,7 +666,7 @@ class SetupWizard(QDialog):
         return w
 
     def _progress(self):
-        w, v = self._page(tr("Descargando e instalando"), tr("Puedes cancelar: lo descargado se conserva y se reanuda después."))
+        w, v = self._page(tr("Descargando e instalando"), tr("Puedes seguir usando %s mientras tanto. Si cancelas, lo descargado se conserva.") % APP_NAME)
         self.prog_box = QVBoxLayout()
         v.addLayout(self.prog_box)
         self.prog_err = lbl("", "err")
@@ -545,12 +687,12 @@ class SetupWizard(QDialog):
 
     # --- navegacion
     def go(self, page, push=True):
-        if push:
+        if push and self.stack.currentWidget() is not page:
             self.history.append(self.stack.currentWidget())
         self.stack.setCurrentWidget(page)
         self.b_back.setVisible(bool(self.history) and page not in (self.p_progress, self.p_done))
-        self.b_next.setText({self.p_done: tr("Empezar")}.get(page, tr("Instalar") if page is self.p_engine else tr("Siguiente")))
-        self.b_next.setEnabled(page is not self.p_progress)
+        self.b_next.setText({self.p_done: tr("Empezar"), self.p_progress: tr("Seguir en segundo plano")}.get(
+            page, tr("Instalar") if page is self.p_engine else tr("Siguiente")))
         self.b_cancel.setText(tr("Cancelar descarga") if page is self.p_progress else tr("Cancelar"))
         self.b_cancel.setVisible(page is not self.p_done)
         if page is self.p_model and self.catalog is None:
@@ -562,20 +704,42 @@ class SetupWizard(QDialog):
         if self.history:
             self.go(self.history.pop(), push=False)
 
-    def reject(self):
+    def cancel(self):
+        """«Cancelar»: durante la descarga la para (lo bajado se conserva); en los demás pasos cierra el asistente."""
         if self.job and not self.job.finished:
-            self.job.cancel()
-            return
+            return self.job.cancel()
         super().reject()
+
+    def reject(self):
+        """La × y Esc no tiran una descarga de varios GB: sigue en segundo plano."""
+        if self.job and not self.job.finished:
+            return self.background()
+        super().reject()
+
+    def background(self):
+        """Cierra la ventana y deja la descarga en marcha; la ventana principal enseña cómo va y avisa al terminar."""
+        BACKGROUND[:] = [self]
+        self.done(QDialog.Rejected)
+        self.setParent(None)                    # quien lo abrió (Ajustes, Modelos…) puede cerrarse sin llevárselo por delante
+        BG.changed.emit()
+
+    def progress_text(self):
+        name = (getattr(self, "pending_model", None) or {}).get("name") or tr("el modelo")
+        if self.job is None:
+            return tr("La descarga de «%s» se ha parado.") % name
+        return tr("Descargando «%s»: %d %%") % (name, self.pct)
 
     def next(self):
         page = self.stack.currentWidget()
         if page is self.p_welcome:
+            self._save_mode()
             self.go(self.p_model)
         elif page is self.p_model:
             self._after_model()
-        elif page is self.p_engine:
+        elif page is self.p_engine or page is self.p_progress and self.job is None:       # instalar, o reintentar tras un fallo
             self._install()
+        elif page is self.p_progress:
+            self.background()
         elif page is self.p_done:
             self.start_llm = self.chk_start.isChecked() and self.chk_start.isVisible()
             self.accept()
@@ -587,11 +751,10 @@ class SetupWizard(QDialog):
             return
         self.hw = hw
         b = HW.recommend_backend(hw)
-        self.hw_lbl.setText(tr("%s\n\nMemoria disponible para el modelo: ~%s · Motor recomendado: %s") % (
-            HW.summary(hw), HW.human(HW.memory_budget(hw)), dict(BACKENDS)[b]))
+        self.hw_lbl.setText(tr("%s\nPara el modelo: ~%s de memoria") % (HW.summary(hw), HW.human(HW.memory_budget(hw))))
         if HW.modest(hw):
             self.modest_lbl.show()
-            self.r_cloud.setText(tr("Usar una IA gratis en la nube (recomendado para este equipo; necesita internet)"))
+            self.r_cloud.setText(tr("IA gratis en la nube") + "   ★ " + tr("recomendado"))
             # primera configuración sin modelo elegido de antemano: la nube ya marcada (se puede cambiar)
             if not self.cfg["setup_done"] and self.start != "model" and not self.preset_repo and self.r_hf.isChecked():
                 self.r_cloud.setChecked(True)
@@ -703,7 +866,7 @@ class SetupWizard(QDialog):
             self.cat_table.setItem(i, 4, st)
             if self.hw:
                 fi = QTableWidgetItem(FIT_TXT[e["fit"]])
-                fi.setForeground(QColor(FIT_COL[e["fit"]]))
+                fi.setForeground(QColor(C[FIT_COL[e["fit"]]]))
                 self.cat_table.setItem(i, 5, fi)
         self._fit_catalog_columns()
         self.cat_table.setUpdatesEnabled(True)
@@ -736,9 +899,6 @@ class SetupWizard(QDialog):
                 self.load_repo(repo)
 
     # --- Hugging Face
-    def _repo_text(self):
-        return self.cur_repo
-
     def load_repo(self, repo=None, keep_choice=False):
         repo = (repo or self.cur_repo or "").strip()
         if not repo:
@@ -780,7 +940,7 @@ class SetupWizard(QDialog):
                                        (" · " + tr("con visión")) if ci["vision"] else ""))
             self.chk_mm.setEnabled(ci["vision"])
             self.chk_mm.setChecked(ci["vision"])
-            self.chk_mm.setText(tr("Incluir visión (se convierte también el proyector de imágenes)") if ci["vision"] else tr("Este modelo no tiene visión (solo texto)"))
+            self.chk_mm.setText(tr("Que pueda ver imágenes") if ci["vision"] else tr("Este modelo no ve imágenes (solo texto)"))
             self.chk_del_orig.show()
             self._fill_table()
             return
@@ -803,9 +963,9 @@ class SetupWizard(QDialog):
         self.chk_mm.setEnabled(bool(r["mmproj"]))
         self.chk_mm.setChecked(bool(r["mmproj"]))
         if not r["mmproj"]:
-            self.chk_mm.setText(tr("Este modelo no trae proyector de visión (solo texto)"))
+            self.chk_mm.setText(tr("Este modelo no ve imágenes (solo texto)"))
         else:
-            self.chk_mm.setText(tr("Incluir visión (+%s): permite que vea imágenes y capturas") % HW.human(r["mmproj"][0]["size"]))
+            self.chk_mm.setText(tr("Que pueda ver imágenes (+%s)") % HW.human(r["mmproj"][0]["size"]))
         self._fill_table()
 
     def _fill_table(self):
@@ -828,7 +988,7 @@ class SetupWizard(QDialog):
             if self.hw:
                 fit = HW.classify(q["size"], self.hw, self.chk_mm.isChecked())
                 fi = QTableWidgetItem(FIT_TXT[fit])
-                fi.setForeground(QColor(FIT_COL[fit]))
+                fi.setForeground(QColor(C[FIT_COL[fit]]))
                 self.table.setItem(i, 2, fi)
             if rec is q:
                 sel = i
@@ -1011,7 +1171,8 @@ class SetupWizard(QDialog):
         self.chk_orig.blockSignals(True)
         self.chk_orig.setChecked(False)
         self.chk_orig.blockSignals(False)
-        self.chk_orig.setText(tr("Prefiero el formato original (%s) y convertirlo en mi equipo (descarga más grande)") % base)
+        self.chk_orig.setText(tr("Prefiero el original y convertirlo aquí (descarga más grande)"))
+        self.chk_orig.setToolTip(base)
         self.chk_orig.show()
 
     # --- externo
@@ -1237,7 +1398,7 @@ class SetupWizard(QDialog):
         hv = QVBoxLayout(head)
         hv.setContentsMargins(14, 10, 14, 10)
         self.ov_pct = QLabel("0 %")
-        self.ov_pct.setStyleSheet("font-size:20pt; font-weight:700")
+        self.ov_pct.setStyleSheet(theme.css("font-size:20pt; font-weight:700"))
         self.ov_bar = QProgressBar()
         self.ov_bar.setRange(0, 1000)
         self.ov_bar.setTextVisible(False)
@@ -1283,6 +1444,10 @@ class SetupWizard(QDialog):
         frac = o["got"] / o["total"] if o["total"] else (o["done_steps"] / max(1, o["steps"]))
         if j.finished and not j.error:
             frac = 1.0
+        if int(100 * frac) != self.pct:
+            self.pct = int(100 * frac)
+            if self in BACKGROUND:
+                BG.changed.emit()
         self.ov_bar.setValue(int(1000 * frac))
         self.ov_pct.setText("%d %%" % int(100 * frac))
         self.ov_det.setText(P.describe_overall(o))
@@ -1293,18 +1458,16 @@ class SetupWizard(QDialog):
                 self.prog_err.setText(j.error)
                 self.prog_err.show()
                 self.b_next.setText(tr("Reintentar"))
-                self.b_next.setEnabled(True)
-                self.b_next.clicked.disconnect()
-                self.b_next.clicked.connect(self._retry)
+                self.b_back.setVisible(bool(self.history))       # para elegir otro modelo u otra carpeta sin empezar de cero
                 self.b_cancel.setText(tr("Cerrar"))
                 self.job = None
             else:
                 self._finish(j.result)
-
-    def _retry(self):
-        self.b_next.clicked.disconnect()
-        self.b_next.clicked.connect(self.next)
-        self._install()
+            if self in BACKGROUND:
+                if self.job is not None:                         # terminó bien: ya no hay nada a lo que volver
+                    BACKGROUND.remove(self)
+                BG.changed.emit()
+                BG.finished.emit(self)
 
     def _finish(self, res):
         if res.get("model_path"):                 # modelo convertido desde el formato original
@@ -1314,10 +1477,13 @@ class SetupWizard(QDialog):
         extra = {"backend_auto": rec is None or rec == self.pending_cfg["backend"]}     # elegido a mano otro motor: no se le propone
         if "cuda_major" in res:
             extra["cuda_major"] = res["cuda_major"]
-        core.SET.update(dict(self.pending_cfg, llama_exe=res["llama_exe"], llama_tag=res.get("llama_tag", ""), llm_mode="local",
-                             setup_done=True, **extra))
+        # en segundo plano puede que ya estés trabajando con otro modelo: el nuevo se añade, pero no se cambia sin decirlo
+        self.activated = not (self in BACKGROUND and core.SET.ready())
+        if self.activated:
+            extra["llm_mode"] = "local"
+        core.SET.update(dict(self.pending_cfg, llama_exe=res["llama_exe"], llama_tag=res.get("llama_tag", ""), setup_done=True, **extra))
         core.LLM_MGR.cpu_only = False
-        core.SET.add_model(self.pending_model, activate=True)
+        core.SET.add_model(self.pending_model, activate=self.activated)
         self.done_lbl.setText(tr("Modelo «%s» instalado y activo.\n\nArchivo: %s%s\nMotor: %s (%s)") % (
             self.pending_model["name"], self.pending_model["path"],
             ("\n" + tr("Visión: %s") % self.pending_model["mmproj"]) if self.pending_model["mmproj"] else "",
@@ -1343,6 +1509,7 @@ class ModelsDialog(QDialog):
         self.t.setHorizontalHeaderLabels(["", tr("Modelo"), tr("Tipo"), tr("Variante"), tr("Tamaño"), tr("Archivo")])
         self.t.horizontalHeader().setSectionResizeMode(5, QHeaderView.Stretch)
         self.t.verticalHeader().setVisible(False)
+        self.t.setAccessibleName(tr("Modelos instalados"))
         self.t.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.t.setSelectionMode(QAbstractItemView.SingleSelection)
         self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -1510,7 +1677,7 @@ class ModelsDialog(QDialog):
 
     def activate(self):
         m = self._sel()
-        if m:
+        if m and ok_to_cut(self, tr("Cambiar de modelo")):
             core.LLM_MGR.stop()
             core.SET.update({"active_model": m["id"], "llm_mode": "local"})
             self.changed = True
@@ -1522,10 +1689,10 @@ class ModelsDialog(QDialog):
                                            "archivos, comandos ni la web. Para eso elige un modelo agéntico.") % core.model_title(m))
 
     def add(self):
-        w = SetupWizard(self, start="model")
-        if w.exec():
+        w, ok = open_wizard(self, start="model")
+        if ok:
             self.changed = True
-            if w.start_llm:
+            if w.start_llm and ok_to_cut(self, tr("Cambiar de modelo")):
                 core.LLM_MGR.stop()
                 core.LLM_MGR.start()
         self.refresh()
@@ -1553,6 +1720,8 @@ class ModelsDialog(QDialog):
             if QMessageBox.question(self, tr("Borrar archivos del modelo"), txt) != QMessageBox.StandardButton.Yes:
                 return
             if m["id"] == core.SET.snapshot()["active_model"]:
+                if not ok_to_cut(self, tr("Borrar archivos del modelo")):
+                    return
                 core.LLM_MGR.stop()
             for f in files:
                 try:

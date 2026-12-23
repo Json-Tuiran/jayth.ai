@@ -1,16 +1,15 @@
 # Jayth · Copyright (C) 2026 Ing. Jeison Tuiran · Licencia GPL-3.0 (ver LICENSE y MARCA.md)
 # SPDX-License-Identifier: GPL-3.0-only
 """Piezas del modo Jayth Code: editor con resaltado, pestañas, arbol de archivos, terminal y dialogo de proyecto."""
-import os, re, json, time, uuid
-from PySide6.QtCore import Qt, QEvent, QRect, QSize, Signal, QFileSystemWatcher, QProcess, QDir, QModelIndex, QTimer, QUrl
-from PySide6.QtGui import (QColor, QFont, QPainter, QTextFormat, QSyntaxHighlighter, QTextCharFormat, QKeySequence, QShortcut,
-                           QPixmap, QGuiApplication, QTextCursor, QDesktopServices, QTextOption)
-from PySide6.QtWidgets import (QWidget, QPlainTextEdit, QTextEdit, QTabWidget, QTreeView, QFileSystemModel, QVBoxLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QMenu, QMessageBox, QInputDialog, QDialog, QFormLayout, QFileDialog, QHeaderView,
-                               QAbstractItemView, QScrollArea, QToolButton, QPushButton, QDialogButtonBox, QRadioButton, QButtonGroup,
-                               QStackedWidget, QFrame, QApplication)
+import os, re, time
+from PySide6.QtCore import Qt, QEvent, QRect, QSize, Signal, QFileSystemWatcher, QProcess, QTimer, QUrl
+from PySide6.QtGui import (QColor, QFont, QPainter, QTextFormat, QSyntaxHighlighter, QTextCharFormat, QKeySequence,
+                           QShortcut, QPixmap, QTextOption)
+from PySide6.QtWidgets import (QWidget, QPlainTextEdit, QTextEdit, QTabWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QMessageBox, QDialog, QFormLayout, QFileDialog, QToolButton, QPushButton, QDialogButtonBox,
+                               QRadioButton, QButtonGroup, QStackedWidget, QFrame, QApplication)
 from . import core, paths, osys
-from .theme import C, icon, pix
+from .theme import C, icon, css as _scaled
 from .wizard import btn, lbl, browse_row
 from .i18n import tr
 
@@ -50,8 +49,8 @@ class Highlighter(QSyntaxHighlighter):
     def __init__(self, doc, ext):
         super().__init__(doc)
         dark = C["bg"] < "#8"
-        col = ({"kw": "#c792ea", "str": "#c3e88d", "num": "#f78c6c", "com": "#6c7385", "fn": "#82aaff", "tag": "#f07178", "attr": "#ffcb6b"} if dark else
-               {"kw": "#7c3aed", "str": "#15803d", "num": "#c2410c", "com": "#8b92a2", "fn": "#2563eb", "tag": "#be123c", "attr": "#a16207"})
+        col = ({"kw": "#c792ea", "str": "#c3e88d", "num": "#f78c6c", "com": "#8a92a5", "fn": "#82aaff", "tag": "#f07178", "attr": "#ffcb6b"} if dark else
+               {"kw": "#7c3aed", "str": "#15803d", "num": "#c2410c", "com": "#6a7182", "fn": "#2563eb", "tag": "#be123c", "attr": "#a16207"})
         lang = LANG.get(ext, "")
         self.rules = []
         self.ml = None   # comentario multilinea (inicio, fin)
@@ -128,6 +127,7 @@ class CodeEditor(QPlainTextEdit):
     """Editor de código. Las líneas largas se leen con la barra de abajo o Mayús + rueda, o se ajustan al ancho con
     «Ajustar líneas» (Alt+Z)."""
     BOTTOM = 14
+    marks = ()                                       # lo que resalta la búsqueda (Ctrl+F)
 
     def __init__(self):
         super().__init__()
@@ -136,14 +136,28 @@ class CodeEditor(QPlainTextEdit):
         self.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 4)
-        self.setStyleSheet("QPlainTextEdit { background: %s; border: none; border-radius: 0; padding: 0; font-family: %s; font-size: 10pt; }" % (C["bg"], MONO_CSS))
+        self.setStyleSheet(_scaled("QPlainTextEdit { background: %s; border: none; border-radius: 0; padding: 0; font-family: %s; font-size: 10pt; }"
+                                   % (C["bg"], MONO_CSS)))
         self.gutter = _Gutter(self)
-        self.gutter.setFont(MONO)
+        self._sizes()
         # un poco de aire bajo la última línea: el código no queda pegado al borde de abajo
         self.blockCountChanged.connect(lambda _: self.setViewportMargins(self.gutter_width(), 0, 0, self.BOTTOM))
         self.updateRequest.connect(self._upd)
         self.cursorPositionChanged.connect(self._hl_line)
+        self.setViewportMargins(self.gutter_width(), 0, 0, self.BOTTOM)
+        self._hl_line()
+
+    def _sizes(self):
+        """Lo que depende del tamaño de letra elegido: los números de línea y el ancho del tabulador."""
+        from .theme import fs
+        f = QFont(MONO)
+        f.setPointSizeF(fs(10))
+        self.gutter.setFont(f)
+        self.ensurePolished()
+        self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 4)
+
+    def retheme(self):
+        self._sizes()
         self.setViewportMargins(self.gutter_width(), 0, 0, self.BOTTOM)
         self._hl_line()
 
@@ -199,8 +213,12 @@ class CodeEditor(QPlainTextEdit):
         sel.format.setProperty(QTextFormat.FullWidthSelection, True)
         sel.cursor = self.textCursor()
         sel.cursor.clearSelection()
-        self.setExtraSelections([sel])
+        self.setExtraSelections([sel, *self.marks])
         self.gutter.update()
+
+    def set_marks(self, sels):
+        self.marks = sels
+        self._hl_line()
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Tab and not self.textCursor().hasSelection():
@@ -211,8 +229,8 @@ class CodeEditor(QPlainTextEdit):
             ind = re.match(r"\s*", line).group(0)
             if line.rstrip().endswith((":", "{", "(", "[")):
                 ind += "    "
-            super().keyPressEvent(e)
-            self.insertPlainText(ind)
+            self.insertPlainText("\n" + ind)               # (también con Mayús: Qt metía un signo raro de «salto de línea»)
+            self.ensureCursorVisible()
             return
         super().keyPressEvent(e)
 
@@ -222,6 +240,7 @@ class FileTab(QWidget):
     editarlo); HTML, SVG y CSV con vista previa; Word, Excel, PowerPoint y PDF en modo lectura; imágenes con zoom; audio y
     vídeo con su reproductor."""
     changed = Signal()
+    saved = Signal(str)            # se escribió en el disco
     open_file = Signal(str)        # un enlace de la vista previa lleva a otro archivo del proyecto
 
     def __init__(self, path, parent=None):
@@ -232,7 +251,7 @@ class FileTab(QWidget):
         self.dirty = False
         self.save_error = ""
         self._loading = False
-        self.editor = self.preview = self.stack = None
+        self.editor = self.preview = self.stack = self.finder = None
         self.mode, self._stale = "code", True
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -263,6 +282,8 @@ class FileTab(QWidget):
             self.preview = DV.web_preview() if ext == ".pdf" else None
             if self.preview is not None:                 # si el visor de PDF no puede con él, se muestra su texto
                 self.preview.loadFinished.connect(lambda ok_: ok_ or self._pdf_as_text())
+            elif ext in (".xlsx", ".xlsm"):
+                self.preview = DV.SheetView()
             else:
                 self.preview = DV.Reader(os.path.dirname(path))
                 self.preview.open_file.connect(self.open_file.emit)
@@ -271,7 +292,7 @@ class FileTab(QWidget):
             return
         with open(path, "rb") as f:
             head = f.read(4096)
-        if b"\0" in head or size > 3_000_000:
+        if (b"\0" in head and not head.startswith((b"\xff\xfe", b"\xfe\xff"))) or size > 3_000_000:      # (UTF-16 es texto)
             self.kind = "none"
             v.addWidget(self._note(tr("No se muestra: %s (%s).") % (tr("archivo binario") if b"\0" in head else tr("archivo demasiado grande"), _human(size))), 1)
             return
@@ -306,6 +327,36 @@ class FileTab(QWidget):
         self._autosave_t = QTimer(self, singleShot=True, interval=AUTOSAVE_MS, timeout=lambda: self.autosave("delay"))
         if self.stack is not None:
             self.set_mode(self.mode, save=False)
+
+    def retheme(self):
+        """Cambió el tema o la letra: colores del código y vista previa, sin tocar el texto ni lo que esté sin guardar."""
+        if self.editor is not None and self.hl is not None:
+            self.hl.setDocument(None)
+            self.hl.deleteLater()
+            loading, self._loading = self._loading, True
+            self.hl = Highlighter(self.editor.document(), self.ext if self.ext in LANG else os.path.basename(self.path).lower())
+            self.hl.rehighlight()
+            self._loading = loading
+        if self.finder is not None:
+            self.finder.retheme()
+
+    def can_find(self):
+        return self.editor is not None
+
+    def find(self):
+        """Ctrl+F: buscar en el texto del archivo (si se ve la vista previa, pasa al código)."""
+        if self.stack is not None and self.mode != "code":
+            self.set_mode("code", save=False)
+        if self.finder is None:
+            from .buscar import FindBar
+            self.finder = FindBar(tr("Buscar en el archivo"), lambda: [self.editor], self._show_match,
+                                  lambda ed, sels: ed.set_marks(sels), self.editor.setFocus)
+            self.v.insertWidget(self.v.indexOf(self.stack or self.editor), self.finder)
+        self.finder.open_()
+
+    def _show_match(self, ed, cursor):
+        ed.setTextCursor(cursor)
+        ed.centerCursor()
 
     def _pdf_as_text(self):
         if isinstance(self.preview, self.DV.Reader):
@@ -419,7 +470,9 @@ class FileTab(QWidget):
             elif self.kind == "media":
                 p.reload()
             elif self.kind == "doc":
-                if isinstance(p, DV.Reader):
+                if isinstance(p, DV.SheetView):
+                    p.load(self.path)
+                elif isinstance(p, DV.Reader):
                     p.show_html(DV.document_html(self.path))
                 elif p.url().isEmpty() or p.url().toLocalFile() != self.path:
                     p.load(QUrl.fromLocalFile(self.path))
@@ -443,6 +496,8 @@ class FileTab(QWidget):
             msg = tr("No pude mostrar la vista previa: %s") % e
             if isinstance(p, DV.Reader):
                 p.show_html("<p><i>%s</i></p>" % DV.esc(msg))
+            elif isinstance(p, DV.SheetView):
+                p._loaded(e)
             elif hasattr(p, "info"):
                 p.info.setText(msg)
 
@@ -454,9 +509,8 @@ class FileTab(QWidget):
                 self.render_preview()
             return
         try:
-            with open(self.path, "r", encoding="utf-8", errors="replace", newline="") as f:
-                text = f.read()
-        except OSError:
+            text, self.disk_info = read_keep(self.path)
+        except (OSError, ValueError):    # (ValueError: ahora es un archivo binario)
             return
         if getattr(self, "disk_text", None) == text and self.editor.document().characterCount() > 1:
             return                       # no cambió: no se toca el editor (cada carga cuesta y mueve el cursor)
@@ -468,8 +522,11 @@ class FileTab(QWidget):
         _note_load(self.path, text)
         if self.hl is not None:          # sin resaltado enganchado durante la carga: se aplica después, fuera de esta pila
             self.hl.setDocument(None)
+        # bytes sueltos que no son de su codificación (un registro cortado a media letra): Qt los tiraba. Se enseñan como un
+        # signo raro y, al guardar, vuelven a ser el mismo byte
+        self._loose = any("\udc80" <= c <= "\udcff" for c in text) if not text.isascii() else False
         try:
-            self.editor.setPlainText(text)
+            self.editor.setPlainText(text.translate(_LOOSE) if self._loose else text)
         finally:
             if self.hl is not None:
                 self.hl.setDocument(self.editor.document())
@@ -503,24 +560,34 @@ class FileTab(QWidget):
         mode = autosave_mode()
         if not self.dirty or mode == "off" or (mode == "focus" and when == "delay"):
             return
+        self.save()
+
+    def text(self):
+        """El texto del editor tal cual. (toPlainText cambia los espacios duros por normales: al guardar se perdían.)"""
+        text = self.editor.document().toRawText().replace("\u2029", "\n")
+        return text.translate(_LOOSE_BACK) if getattr(self, "_loose", False) else text
+
+    def save(self):
+        """Guarda el archivo como estaba: con su codificación (un archivo ANSI sigue siéndolo) y sus saltos de línea.
+        Devuelve False si no se pudo (de solo lectura, disco lleno…): el motivo queda en save_error y nada se pierde."""
+        if not self.editor:
+            return True
+        text = self.text()
         try:
-            self.save()
-            self.save_error = ""
+            self.save_note = write_keep(self.path, text, getattr(self, "disk_info", None)) or ""
         except OSError as e:
             self.save_error = tr("No se pudo guardar «%s»: %s") % (os.path.basename(self.path), e.strerror or e)
             self.changed.emit()
-
-    def save(self):
-        if not self.editor:
-            return True
-        text = self.editor.toPlainText()
-        with open(self.path, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
-        self.disk_text = text            # el aviso de «cambió fuera» que provoca este guardado se ignora (no recarga)
+            return False
+        try:                             # (si se escribió un signo que su codificación no tiene, el archivo pasa a UTF-8)
+            self.disk_text, self.disk_info = read_keep(self.path)
+        except (OSError, ValueError):
+            self.disk_text = text        # el aviso de «cambió fuera» que provoca este guardado se ignora (no recarga)
         self.dirty = False
         self.editor.document().setModified(False)
         self.save_error = ""
         self.changed.emit()
+        self.saved.emit(self.path)
         return True
 
     def changed_on_disk(self):
@@ -528,10 +595,55 @@ class FileTab(QWidget):
         if self.editor is None:
             return True
         try:
-            with open(self.path, "r", encoding="utf-8", errors="replace", newline="") as f:
-                return f.read() != getattr(self, "disk_text", None)
-        except OSError:
+            return tuple(read_keep(self.path)) != (getattr(self, "disk_text", None), getattr(self, "disk_info", None))
+        except (OSError, ValueError):
             return False
+
+
+# ---- leer y guardar sin estropear: cada archivo conserva su codificación, su marca inicial y sus saltos de línea
+_BOMS = ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"))
+_LOOSE = {0xDC80 + i: 0xEF80 + i for i in range(128)}
+_LOOSE_BACK = {v: k for k, v in _LOOSE.items()}
+
+
+def read_keep(path):
+    """(texto con saltos «\\n», cómo estaba escrito). Lo segundo se le da a write_keep para devolverlo igual."""
+    from . import tools as T
+    fn = getattr(T, "read_text_keep", None)
+    if fn is not None and hasattr(T, "write_text_keep"):         # el agente y el editor leen y escriben con lo mismo
+        text, info = fn(path)
+        return text.replace("\r\n", "\n"), info
+    with open(path, "rb") as f:
+        raw = f.read()
+    bom, enc = next(((b, e) for b, e in _BOMS if raw.startswith(b)), (b"", ""))
+    body = raw[len(bom):]
+    import locale
+    for enc in ((enc,) if enc else ("utf-8", locale.getpreferredencoding(False), "cp1252")) + ("latin-1",):
+        try:
+            text = body.decode(enc)
+            break
+        except (UnicodeDecodeError, LookupError):
+            continue                                             # latin-1 lo admite todo y lo devuelve igual
+    crlf, cr = text.count("\r\n"), text.count("\r")
+    lf = text.count("\n") - crlf
+    eol = "\r\n" if crlf and crlf >= lf else "\r" if cr > crlf and not lf else "\n"
+    return text.replace("\r\n", "\n").replace("\r", "\n"), {"enc": enc, "bom": bom, "eol": eol}
+
+
+def write_keep(path, text, info=None):
+    from . import tools as T
+    fn = getattr(T, "write_text_keep", None)
+    if fn is not None and hasattr(T, "read_text_keep"):
+        return fn(path, text, info)
+    info = info or {"enc": "utf-8", "bom": b"", "eol": "\n"}
+    out = text if info["eol"] == "\n" else text.replace("\n", info["eol"])
+    try:
+        raw, note = info["bom"] + out.encode(info["enc"]), ""
+    except UnicodeEncodeError:                                   # un «→» en un archivo ANSI: mejor UTF-8 que perderlo
+        raw, note = out.encode("utf-8", "replace"), tr("Tenía un signo que su codificación no admite: ahora está en UTF-8.")
+    with open(path, "wb") as f:                                  # (ya convertido: un fallo no deja el archivo a medias)
+        f.write(raw)
+    return note
 
 
 AUTOSAVE_MS = 1000
@@ -577,6 +689,8 @@ def _human(n):
 
 
 class EditorTabs(QTabWidget):
+    file_saved = Signal(str)
+
     def __init__(self):
         super().__init__()
         self.setMovable(True)
@@ -675,6 +789,7 @@ class EditorTabs(QTabWidget):
         x.clicked.connect(lambda _=False, t=t: self.close_tab(self.indexOf(t)))
         self.tabBar().setTabButton(i, self.tabBar().ButtonPosition.RightSide, x)
         t.changed.connect(lambda t=t: self._title(t))
+        t.saved.connect(self.file_saved.emit)
         self.watch.addPath(path)
         if focus:
             self.setCurrentIndex(i)
@@ -684,8 +799,9 @@ class EditorTabs(QTabWidget):
         i = self.indexOf(t)
         if i >= 0:
             err = getattr(t, "save_error", "")
+            say = err or getattr(t, "save_note", "")
             self.setTabText(i, ("⚠ " if err else "● " if t.dirty else "") + os.path.basename(t.path))
-            self.setTabToolTip(i, t.path + ("\n" + err if err else ""))
+            self.setTabToolTip(i, t.path + ("\n" + say if say else ""))
 
     def _tab_of(self, path):
         n = os.path.normcase(os.path.normpath(path))
@@ -746,8 +862,33 @@ class EditorTabs(QTabWidget):
 
     def save_current(self):
         w = self.currentWidget()
-        if isinstance(w, FileTab):
-            w.save()
+        if isinstance(w, FileTab) and not w.save():
+            self._save_failed(w)
+
+    def _save_failed(self, t):
+        """No se pudo escribir el archivo: se dice por qué y se ofrece guardar lo que tienes en otro sitio."""
+        box = QMessageBox(QMessageBox.Warning, tr("No se pudo guardar"),
+                          t.save_error + "\n\n" + tr("Tus cambios siguen en el editor."), parent=self)
+        copy = box.addButton(tr("Guardar una copia…"), QMessageBox.AcceptRole)
+        box.addButton(tr("Entendido"), QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is not copy:
+            return False
+        from PySide6.QtWidgets import QFileDialog
+        root, ext = os.path.splitext(t.path)
+        dst, _ = QFileDialog.getSaveFileName(self, tr("Guardar una copia"), tr("%s (copia)") % root + ext)
+        if not dst:
+            return False
+        try:
+            write_keep(dst, t.text(), getattr(t, "disk_info", None))
+        except OSError as e:
+            QMessageBox.warning(self, tr("No se pudo guardar"), str(e))
+            return False
+        t.dirty, t.save_error = False, ""
+        t.editor.document().setModified(False)
+        t.changed.emit()
+        self.open(dst)
+        return True
 
     def close_tab(self, i):
         w = self.widget(i)
@@ -758,8 +899,9 @@ class EditorTabs(QTabWidget):
                                      QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel)
             if r == QMessageBox.StandardButton.Cancel:
                 return
-            if r == QMessageBox.StandardButton.Save:
-                w.save()
+            if r == QMessageBox.StandardButton.Save and not w.save() and not self._save_failed(w):
+                return                           # sin guardar no se cierra: se perdería lo escrito
+            i = self.indexOf(w)
         self.watch.removePath(w.path)
         self.removeTab(i)
         w.deleteLater()
@@ -767,18 +909,15 @@ class EditorTabs(QTabWidget):
             self.addTab(self.welcome, tr("Inicio"))
 
     def close_all(self):
+        """Guarda y cierra todas (al cambiar de proyecto). La que no se pueda guardar se queda abierta, con su aviso."""
         for t in self.tabs():
-            if t.dirty:
-                t.save()
-        while self.tabs():
-            self.close_tab(self.indexOf(self.tabs()[0]))
+            if t.dirty and not t.save():
+                continue
+            self.close_tab(self.indexOf(t))
+        return not self.tabs()
 
     def has_dirty(self):
         return any(t.dirty for t in self.tabs())
-
-
-# ---------------------------------------------------------------- arbol de archivos
-from .explorer import FileTree   # el explorador vive en explorer.py (iconos, guías, «Ir a un archivo»)
 
 
 # ---------------------------------------------------------------- terminal
@@ -809,20 +948,22 @@ class Terminal(QWidget):
         v.addLayout(bar)
         self.out = QPlainTextEdit()
         self.out.setReadOnly(True)
+        self.out.setAccessibleName(tr("Terminal"))
         self.out.setFont(MONO)
         self.out.setMaximumBlockCount(5000)
-        self.out.setStyleSheet("QPlainTextEdit { background: %s; border: none; border-radius: 0; padding: 6px 10px; font-family: %s; font-size: 9.5pt; }" % (C["code"], MONO_CSS))
+        self.out.setStyleSheet(_scaled("QPlainTextEdit { background: %s; border: none; border-radius: 0; padding: 6px 10px; font-family: %s; "
+                                       "font-size: 9.5pt; }" % (C["code"], MONO_CSS)))
         v.addWidget(self.out, 1)
         row = QHBoxLayout()
         row.setContentsMargins(10, 4, 10, 6)
         self.prompt = QLabel(">")
         self.prompt.setFont(MONO)
-        self.prompt.setStyleSheet("color:%s; font-family: %s; font-size: 9.5pt;" % (C["acc"], MONO_CSS))
+        self.prompt.setStyleSheet(_scaled("color:%s; font-family: %s; font-size: 9.5pt;" % (C["acc"], MONO_CSS)))
         row.addWidget(self.prompt)
         self.inp = QLineEdit()
         self.inp.setFont(MONO)
         self.inp.setPlaceholderText(tr("Escribe un comando y pulsa Enter (↑ ↓ historial)"))
-        self.inp.setStyleSheet("QLineEdit { background: transparent; border: none; font-family: %s; font-size: 9.5pt; }" % MONO_CSS)
+        self.inp.setStyleSheet(_scaled("QLineEdit { background: transparent; border: none; font-family: %s; font-size: 9.5pt; }" % MONO_CSS))
         self.inp.returnPressed.connect(self.run_input)
         self.inp.installEventFilter(self)
         row.addWidget(self.inp, 1)
