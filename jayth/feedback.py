@@ -7,10 +7,9 @@
 - Con cuenta de GitHub: se abre una incidencia pública prellenada.
 En los dos casos la persona ve exactamente qué se envía antes de hacerlo; nada sale del equipo sin su clic.
 Los errores inesperados de Jayth se guardan en el equipo y se ofrece enviarlos (nunca se mandan solos)."""
-import os, sys, json, time, platform, traceback, webbrowser, urllib.parse, urllib.request
-from PySide6.QtCore import Qt
+import os, re, sys, json, time, platform, traceback, webbrowser, urllib.parse, urllib.request
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QCheckBox, QButtonGroup,
+from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QCheckBox, QButtonGroup,
                                QPushButton, QMessageBox)
 from . import APP_NAME, __version__, core, paths, osys
 from .theme import C, icon
@@ -40,9 +39,26 @@ def tech_info():
 
 
 def anonymize(text):
-    """Sin la carpeta personal del usuario (suele llevar su nombre)."""
-    home = os.path.expanduser("~")
-    return text.replace(home, "%USERPROFILE%" if osys.WIN else "~") if text else ""
+    """Sin la carpeta personal del usuario ni su nombre. La ruta puede venir con barras dobles (así salen en los errores de
+    Python y en JSON), con «/», en minúsculas o con el nombre corto de Windows (JSONTU~1), y dentro de una dirección file:///."""
+    if not text:
+        return ""
+    homes = {os.path.expanduser("~"), os.path.realpath(os.path.expanduser("~"))} | {os.environ.get(k) or "" for k in ("USERPROFILE", "HOME")}
+    mark = "%USERPROFILE%" if osys.WIN else "~"
+    names = {os.environ.get(k) or "" for k in ("USERNAME", "USER", "LOGNAME")}
+    for home in sorted((h.rstrip("\\/") for h in homes), key=len, reverse=True):
+        parts = [p for p in re.split(r"[\\/]+", home) if p]
+        if len(parts) < 2 or parts[-1].lower() in ("root", "home", "users"):
+            continue                                    # «/root» no dice quién es
+        names.add(parts[-1])
+        lead = r"" if osys.WIN else r"/+"
+        text = re.sub(lead + r"[\\/]+".join(re.escape(p) for p in parts) + r"(?![\w.-])", lambda m: mark, text, flags=re.I)
+    if osys.WIN:                                        # C:\\Users\\JSONTU~1\\…
+        text = re.sub(r"[a-z]:[\\/]+users[\\/]+[^\\/\s\"']*~\d+", lambda m: mark, text, flags=re.I)
+    for n in names:                                     # suelto solo donde acompaña a una ruta: «jose» en un texto normal se queda
+        if len(n) > 2:
+            text = re.sub(r"(?<=[\\/])%s(?=[\\/\"'\s]|$)" % re.escape(n), "usuario", text, flags=re.I)
+    return text
 
 
 def bridge():
@@ -167,22 +183,12 @@ def install_crash_capture(app, on_crash):
     sys.excepthook = hook
 
 
-def dismiss_crash():
-    try:
-        os.remove(CRASH)
-    except OSError:
-        pass
-
-
 def crash_text(d):
     return tr("Jayth tuvo un error inesperado el %s.\n\nQué estaba haciendo: ") % d["date"] + "\n\n```\n" + d["trace"].strip() + "\n```"
 
 
 def log_tail(n=25):
-    t = core.LLM_MGR.tail(n)
-    # sin rutas personales: se sustituye la carpeta del usuario
-    home = os.path.expanduser("~")
-    return t.replace(home, "%USERPROFILE%" if osys.WIN else "~") if t else ""
+    return anonymize(core.LLM_MGR.tail(n))
 
 
 class FeedbackDialog(QDialog):

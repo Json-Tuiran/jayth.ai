@@ -1,0 +1,9 @@
+# Versiones exactas con las que se compila y se prueba Jayth (las usa GitHub Actions: pip install -r requirements.txt -c este archivo).
+# Sin fijarlas, una versión nueva de cualquiera de ellas podía colarse en un paquete publicado sin que nadie la hubiera probado.
+# Para subir una: se cambia aquí, y las pruebas de ese mismo cambio dicen si todo sigue bien.
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+certifi==2026.11.20
+pypdf==7.4.0
+mss==10.2.0
+pynput==1.8.2

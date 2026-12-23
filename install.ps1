@@ -48,10 +48,27 @@ if ($local) {
     Expand-Archive $zip -DestinationPath $tmp -Force
     $inner = Get-ChildItem $tmp -Directory | Select-Object -First 1
     New-Item -ItemType Directory -Force $InstallDir | Out-Null
-    # actualiza el codigo conservando el entorno (.venv) y los datos portatiles
-    Get-ChildItem $InstallDir -Force | Where-Object { $_.Name -notin ".venv", "userdata", "portable.txt" } | Remove-Item -Recurse -Force
-    Copy-Item (Join-Path $inner.FullName "*") $InstallDir -Recurse -Force
-    Remove-Item $tmp -Recurse -Force
+    if (-not $inner -or -not (Test-Path (Join-Path $inner.FullName "app.py"))) { Fail "La descarga de $AppName llegó incompleta. Vuelve a intentarlo." }
+    # actualiza el codigo conservando el entorno (.venv) y los datos portatiles. Lo anterior se aparta y solo se borra al terminar:
+    # si algo falla (un archivo en uso, el disco lleno), vuelve a su sitio
+    $old = Join-Path $InstallDir ".anterior"
+    if (Test-Path $old) { Remove-Item $old -Recurse -Force }
+    New-Item -ItemType Directory -Force $old | Out-Null
+    try {
+        Get-ChildItem $InstallDir -Force | Where-Object { $_.Name -notin ".venv", "userdata", "portable.txt", ".anterior" } |
+            ForEach-Object { [IO.Directory]::Move($_.FullName, (Join-Path $old $_.Name)) }     # de una pieza (Move-Item copia y borra a medias)
+        Copy-Item (Join-Path $inner.FullName "*") $InstallDir -Recurse -Force
+    } catch {
+        $why = $_.Exception.Message
+        foreach ($i in Get-ChildItem $old -Force) {
+            $back = Join-Path $InstallDir $i.Name
+            if (Test-Path -LiteralPath $back) { Remove-Item -LiteralPath $back -Recurse -Force }
+            [IO.Directory]::Move($i.FullName, $back)
+        }
+        Fail "No se pudo cambiar la versión instalada, que sigue como estaba: $why"
+    }
+    Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
     $AppDir = $InstallDir
     # version instalada (la usa Jayth para saber si hay actualizaciones)
     try {
@@ -92,6 +109,11 @@ if (-not $py) {
     if (-not $py) {
         $exe = Join-Path $env:TEMP "python-$PyVersion-amd64.exe"
         Invoke-WebRequest "https://www.python.org/ftp/python/$PyVersion/python-$PyVersion-amd64.exe" -OutFile $exe -UseBasicParsing
+        $sig = Get-AuthenticodeSignature $exe
+        if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "Python Software Foundation") {
+            Remove-Item $exe -Force
+            Fail "El instalador de Python descargado no lleva la firma de Python Software Foundation. Instálalo desde https://www.python.org y vuelve a intentarlo."
+        }
         Start-Process $exe -ArgumentList "/quiet InstallAllUsers=0 PrependPath=1 Include_launcher=1 Include_test=0" -Wait
         Remove-Item $exe -Force -ErrorAction SilentlyContinue
         $py = Find-Py

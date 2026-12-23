@@ -18,10 +18,14 @@ hidden = ["PySide6.QtSvg", "PySide6.QtSvgWidgets", "certifi", "pypdf",
           # voz: leer en voz alta (voces del sistema) y grabar del micrófono para el dictado; reproductor de audio y vídeo
           # del visor de archivos y del lienzo
           "PySide6.QtTextToSpeech", "PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets",
+          # ver las páginas de un PDF como imágenes (escaneados y figuras: lectura.py)
+          "PySide6.QtPdf",
           # imágenes (se importan al usarse y en el autodiagnóstico por su nombre)
           "jayth.imagegen", "jayth.imagen_ui",
           # servicios con la cuenta del usuario (conectores con inicio de sesión)
           "jayth.conectores", "jayth.conectores_ui", "jayth.oauth", "jayth.boveda",
+          # se importan al usarse
+          "jayth.lectura", "jayth.permisos",
           # ajuste medido del motor y conocimiento local
           "jayth.ajuste", "jayth.conocimiento", "sqlite3",
           # audio, música y vídeo que crea el agente (se importan al usarse)
@@ -63,13 +67,14 @@ a = Analysis(
     hiddenimports=hidden,
     # dependencias opcionales que pypdf/mss/Qt arrastran si estan instaladas y Jayth no usa
     excludes=["tkinter", "unittest", "test", "pydoc_data", "lib2to3", "numpy", "PIL", "cryptography", "scipy", "matplotlib",
-              "pandas", "IPython", "PySide6.QtPdf", "PySide6.QtWebEngineQuick", "PySide6.Qt3DCore", "PySide6.QtCharts",
+              "pandas", "IPython", "PySide6.QtPdfWidgets", "PySide6.QtWebEngineQuick", "PySide6.Qt3DCore", "PySide6.QtCharts",
               "PySide6.QtDataVisualization", "PySide6.QtBluetooth", "PySide6.QtSensors"],
     noarchive=False,
 )
-# Partes de Qt que Jayth no necesita: PDF y teclado virtual. (Qt Quick/QML se quedan: el navegador integrado los usa.)
+# Partes de Qt que Jayth no necesita: el visor de PDF de Qt (se queda lo que dibuja sus páginas) y el teclado virtual.
+# (Qt Quick/QML se quedan: el navegador integrado los usa.)
 # FFmpeg (~20 MB en Windows) se queda: el reproductor de audio y vídeo lo usa para MP4, MKV, WebM, MP3, FLAC, OGG…
-_DROP = ("qt6pdf", "qt6virtualkeyboard", "virtualkeyboard", "qpdf", "qt6quick3d", "qt6charts", "qt6multimediaquick", "qt6datavis",
+_DROP = ("qt6pdfwidgets", "qt6pdfquick", "qt6virtualkeyboard", "virtualkeyboard", "qpdf", "qt6quick3d", "qt6charts", "qt6multimediaquick", "qt6datavis",
          "opengl32sw", "qt6quickcontrols2", "qt6quickdialogs2", "qt6quicktemplates2", "qt6quicklayouts", "qt6quickeffects",
          "qt6quickparticles", "qt6quickshapes", "qt6quicktest", "qt6quicktimeline", "qt6webenginequick", "qt6labs")
 a.binaries = [b for b in a.binaries if not any(d in os.path.basename(b[0]).lower() for d in _DROP)]

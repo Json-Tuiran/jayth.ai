@@ -29,7 +29,7 @@ Compress-Archive -Path $stage -DestinationPath "dist\Jayth-$version-windows-x64-
 $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
 if (-not $iscc) { $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe" }
 if (-not (Test-Path $iscc)) {
-    choco install innosetup -y --no-progress | Out-Null
+    choco install innosetup --version=6.7.1 -y --no-progress | Out-Null
     $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
 }
 & $iscc "/DMyAppVersion=$version" "packaging\windows\jayth.iss"

@@ -15,7 +15,7 @@ import os, re, json, math, time, threading, urllib.parse
 from PySide6.QtCore import Qt, QObject, Signal, QTimer, QUrl, QPointF, QRectF, QEvent, QStandardPaths, QBuffer, QByteArray, QIODevice
 from PySide6.QtGui import QPainter, QColor, QPen, QBrush, QRadialGradient, QPainterPath, QMouseEvent, QKeyEvent
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QLabel, QApplication, QFrame
-from . import paths, osys
+from . import paths
 from .theme import C, icon
 from .canvas import web_view_class, _tb
 from .i18n import tr
@@ -26,125 +26,183 @@ START = """<!doctype html><html><head><meta charset="utf-8"><title>%(title)s</ti
 %(title)s</div>%(hint)s</div></body></html>"""
 
 # ---------------------------------------------------------------- lo que se ejecuta dentro de la página
+# En su propio «mundo» (la página no lo ve ni lo puede tocar): los elementos numerados y un contador de cambios.
+_J = """const J = window.__jayth || (window.__jayth = {n: 0, els: [], box: []});
+  if (!J.obs && document.documentElement) {
+    J.obs = new MutationObserver(m => { J.n += m.length; });
+    J.obs.observe(document.documentElement, {subtree: true, childList: true, characterData: true, attributes: true,
+      attributeFilter: ['class', 'style', 'hidden', 'open', 'disabled', 'aria-hidden', 'aria-expanded', 'aria-selected', 'aria-busy']});
+  }
+  // dónde está un elemento en la ventana, también dentro de un marco del mismo sitio
+  const rect = el => { const r = el.getBoundingClientRect(); let x = 0, y = 0, w = el.ownerDocument.defaultView;
+    while (w && w !== window && w.frameElement) { const f = w.frameElement, b = f.getBoundingClientRect();
+      x += b.left + f.clientLeft; y += b.top + f.clientTop; w = w.parent; }
+    return {left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y, width: r.width, height: r.height}; };
+  const txt = s => (s || '').replace(/\\s+/g, ' ').trim();
+"""
 _COLLECT = r"""
 (function () {
+  """ + _J + r"""
+  // el documento, sus componentes (shadow DOM) y los marcos del mismo sitio
+  const roots = [document], foreign = [];
+  for (let k = 0; k < roots.length && roots.length < 400; k++)
+    for (const el of roots[k].querySelectorAll('*')) {
+      if (el.shadowRoot) roots.push(el.shadowRoot);
+      else if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let d = null; try { d = el.contentDocument; } catch (e) {}
+        const r = el.getBoundingClientRect();
+        if (d && d.body) roots.push(d); else if (r.width > 60 && r.height > 40 && el.src) foreign.push(el.src.slice(0, 150));
+      }
+    }
+  const all = q => { const o = []; for (const r of roots) o.push(...r.querySelectorAll(q)); return o; };
   const sel = 'a[href], button, input:not([type=hidden]), textarea, select, summary, [role=button], [role=link], [role=tab], ' +
               '[role=checkbox], [role=switch], [role=radio], [role=menuitem], [role=option], [role=combobox], [onclick], [contenteditable=""], [contenteditable=true], ' +
               '[tabindex]:not([tabindex="-1"])';
   const vis = el => { const r = el.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return false;
                       const s = getComputedStyle(el); return s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0'; };
-  const txt = s => (s || '').replace(/\s+/g, ' ').trim();
-  document.querySelectorAll('[data-jayth]').forEach(e => e.removeAttribute('data-jayth'));
-  const out = []; let i = 0;
+  const MAX = 1500, out = [], taken = new Set(); let i = 0, cut = false;
+  J.els = []; J.box = [];
   const base = sel.slice(0, sel.lastIndexOf(', [tabindex]'));
-  for (const el of document.querySelectorAll(sel)) {
-    if (out.length >= 250) break;
+  const where = r => r.bottom > 0 && r.top < innerHeight ? 0 : (r.top >= innerHeight ? 1 : -1);
+  for (const el of all(sel)) {
+    if (out.length >= MAX) { cut = true; break; }
     // un contenedor que solo es «navegable con el teclado» (un diálogo, una zona con desplazamiento) no es un control
     if (!el.matches(base) && (el.querySelector(base + ', li, [tabindex]') || (el.innerText || '').length > 200)) continue;
     const tag = el.tagName.toLowerCase(), type = (el.getAttribute('type') || '').toLowerCase();
     let box = el;
     if (!vis(el)) {                     // casilla nativa escondida bajo un interruptor dibujado: se pulsa su etiqueta
-      const lab = (tag === 'input' && (type === 'checkbox' || type === 'radio')) ? (el.closest('label') || (el.labels && el.labels[0])) : null;
+      const lab = (tag === 'input' && ['checkbox', 'radio', 'file'].includes(type)) ? (el.closest('label') || (el.labels && el.labels[0])) : null;
       if (!lab || !vis(lab)) continue;
       box = lab;
     }
     const field = tag === 'input' || tag === 'textarea' || tag === 'select';
     let label = el.getAttribute('aria-label') || '';
+    if (!label && el.getAttribute('aria-labelledby'))
+      label = el.getAttribute('aria-labelledby').split(/\s+/).map(q => (el.getRootNode().getElementById(q) || {}).innerText || '').join(' ');
     if (!label && field) label = (el.labels && el.labels[0] ? el.labels[0].innerText : '') || el.placeholder || el.title || el.name || '';
     if (!label && tag === 'input' && (type === 'submit' || type === 'button')) label = el.value;
-    if (!label) label = el.innerText || el.title || el.getAttribute('alt') || (el.querySelector('img[alt]') || {}).alt || '';
-    const r = box.getBoundingClientRect();
-    i++; el.setAttribute('data-jayth', String(i));
-    if (box !== el) box.setAttribute('data-jayth-box', String(i));
+    if (!label) label = el.innerText || el.title || el.getAttribute('alt') || (el.querySelector('img[alt]') || {}).alt ||
+                        ((el.querySelector('svg title') || {}).textContent) || '';
+    i++; J.els[i] = el; J.box[i] = box; taken.add(el); taken.add(box);
     let value = '';
     if (tag === 'select') value = (el.options[el.selectedIndex] || {}).text || '';
+    else if (type === 'file') value = Array.from(el.files || []).map(x => x.name).join(', ');
     else if (field && type !== 'password' && type !== 'checkbox' && type !== 'radio') value = el.value || '';
     out.push({i: i, tag: tag, type: type, role: el.getAttribute('role') || '', label: txt(label).slice(0, 90), value: txt(value).slice(0, 80),
               href: tag === 'a' ? el.getAttribute('href') || '' : '', checked: !!el.checked || el.getAttribute('aria-checked') === 'true',
               disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true', editable: el.isContentEditable && !field,
-              options: tag === 'select' ? Array.from(el.options).slice(0, 12).map(o => txt(o.text)).join(' | ') : '',
-              range: type === 'range' ? [el.min || '0', el.max || '100', el.step || '1'] : null,
-              view: r.bottom > 0 && r.top < innerHeight ? 0 : (r.top >= innerHeight ? 1 : -1)});
+              options: tag === 'select' ? Array.from(el.options).slice(0, 40).map(o => txt(o.text)) : [], total: tag === 'select' ? el.options.length : 0,
+              range: type === 'range' ? [el.min || '0', el.max || '100', el.step || '1'] : null, view: where(rect(box))});
   }
   // lo que se puede pulsar aunque el HTML no lo diga (opciones de un menú hechas con <li> o <div> y un clic de
   // JavaScript): el cursor de mano. Solo el elemento de más arriba con ese cursor (los hijos lo heredan).
   let looked = 0;
-  for (const el of document.querySelectorAll('li, div, span, td, th, img, svg, label, p, i, h1, h2, h3, h4, dt, dd')) {
-    if (out.length >= 250 || looked > 4000) break;
+  const inside = el => { for (let p = el; p; p = p.parentElement) if (taken.has(p)) return true; return false; };
+  const holds = new Set();
+  for (const el of taken) for (let p = el.parentElement; p && !holds.has(p); p = p.parentElement) holds.add(p);
+  for (const el of all('li, div, span, td, th, img, svg, label, p, i, h1, h2, h3, h4, dt, dd')) {
+    if (out.length >= MAX || looked > 8000) { cut = cut || out.length >= MAX; break; }
     looked++;
-    if (el.closest('[data-jayth]') || el.querySelector('[data-jayth]')) continue;
-    const st = getComputedStyle(el);
-    if (st.cursor !== 'pointer') continue;
+    if (holds.has(el) || getComputedStyle(el).cursor !== 'pointer' || inside(el)) continue;
     const par = el.parentElement;
     if (par && getComputedStyle(par).cursor === 'pointer') continue;
     if (!vis(el)) continue;
     const label = el.getAttribute('aria-label') || el.innerText || el.title || el.getAttribute('alt') || '';
     if (!txt(label)) continue;
-    const r = el.getBoundingClientRect();
-    i++; el.setAttribute('data-jayth', String(i));
+    i++; J.els[i] = J.box[i] = el; taken.add(el);
     out.push({i: i, tag: el.tagName.toLowerCase(), type: '', role: el.getAttribute('role') || '', label: txt(label).slice(0, 90), value: '',
               href: '', checked: el.classList.contains('active') || el.classList.contains('selected') || el.getAttribute('aria-selected') === 'true',
-              disabled: el.getAttribute('aria-disabled') === 'true', editable: false, options: '', range: null, generic: true,
-              view: r.bottom > 0 && r.top < innerHeight ? 0 : (r.top >= innerHeight ? 1 : -1)});
+              disabled: el.getAttribute('aria-disabled') === 'true', editable: false, options: [], total: 0, range: null, generic: true, view: where(rect(el))});
   }
-  const text = (document.body ? document.body.innerText : '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim();
+  let main = document.body ? document.body.innerText : '';       // las opciones de una lista larga ya van con ella: aquí, solo la elegida
+  for (const s of document.querySelectorAll('select')) if (s.options.length > 4)
+    main = main.replace(Array.from(s.options).map(o => o.text).join('\n'), () => (s.options[s.selectedIndex] || {}).text || '');
+  const parts = [main];                                          // innerText no entra en los componentes ni en los marcos
+  for (const r of roots.slice(1)) {
+    if (r.body) parts.push(r.body.innerText);
+    else for (const c of r.children) if (!['STYLE', 'SCRIPT', 'LINK'].includes(c.tagName) && c.innerText) parts.push(c.innerText);
+  }
+  const text = parts.join('\n\n').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim();
   const seen = []; let total = 0, nodes = 0;                 // el texto que se ve ahora mismo en pantalla
-  if (document.body) {
-    const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (const root of roots) {
+    const top = root.body || (root !== document ? root : null);
+    if (!top || total >= 2500) continue;
+    const tw = top.ownerDocument.createTreeWalker(top, NodeFilter.SHOW_TEXT);
     let n;
-    while ((n = tw.nextNode()) && total < 2500 && nodes < 4000) {
+    while ((n = tw.nextNode()) && total < 2500 && nodes < 6000) {
       nodes++;
       const t = txt(n.textContent), p = n.parentElement;
       if (!t || !p || p.closest('script,style,noscript')) continue;
-      const r = p.getBoundingClientRect();
+      const r = rect(p);
       if (r.width === 0 || r.bottom <= 0 || r.top >= innerHeight) continue;
       seen.push(t); total += t.length + 1;
     }
   }
-  const alerts = Array.from(document.querySelectorAll('[role=alert], [role=status], [aria-live=assertive], [aria-live=polite], dialog[open]'))
+  const alerts = all('[role=alert], [role=status], [aria-live=assertive], [aria-live=polite], dialog[open]')
                       .filter(vis).map(e => txt(e.innerText).slice(0, 300)).filter(Boolean).slice(0, 5);
-  return JSON.stringify({title: document.title, url: location.href, text: text.slice(0, 200000), elements: out, seen: seen.join('\n'), alerts: alerts,
-                         scroll: Math.round(scrollY), height: document.documentElement.scrollHeight, view: innerHeight});
+  return JSON.stringify({title: document.title, url: location.href, text: text.slice(0, 1000000), elements: out, cut: cut, seen: seen.join('\n'), alerts: alerts,
+                         frames: foreign.slice(0, 5), scroll: Math.round(scrollY), height: document.documentElement.scrollHeight, view: innerHeight});
 })()
+"""
+# ¿ha cambiado algo? (cambios contados, dirección, recursos pedidos) y ¿se ve ya este texto?
+_STATE = r"""
+(function (want) {
+  """ + _J + r"""
+  const has = want && document.body && document.body.innerText.toLowerCase().includes(want);
+  return JSON.stringify({n: J.n, u: location.href, r: performance.getEntriesByType('resource').length, ready: document.readyState !== 'loading',
+                         busy: !!document.querySelector('[aria-busy=true]'), has: !!has});
+})(%s)
 """
 _LOCATE = r"""
 (function (i) {
-  const el = document.querySelector('[data-jayth="' + i + '"]');
-  if (!el) return null;
-  const box = document.querySelector('[data-jayth-box="' + i + '"]') || el;
-  box.scrollIntoView({block: 'center', inline: 'nearest'});
-  const r = box.getBoundingClientRect();
+  """ + _J + r"""
+  const el = J.els[i], box = J.box[i];
+  if (!el || !el.isConnected || !box.isConnected) return null;
+  box.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+  const r = rect(box), own = box.getBoundingClientRect();
+  // ¿qué recibiría el clic en su centro? (un aviso de cookies o un diálogo encima se lo quedarían)
+  let over = '';
+  const hit = box.getRootNode().elementFromPoint ? box.getRootNode().elementFromPoint(own.left + own.width / 2, own.top + own.height / 2) : null;
+  if (hit && hit !== box && !box.contains(hit) && !hit.contains(box) && !(hit.closest && hit.closest('label') && hit.closest('label').control === el))
+    over = txt(hit.getAttribute('aria-label') || hit.innerText || hit.id || hit.getAttribute('class') || hit.tagName).slice(0, 80) || hit.tagName;
   return JSON.stringify({x: r.left, y: r.top, w: r.width, h: r.height, tag: el.tagName.toLowerCase(), type: (el.getAttribute('type') || '').toLowerCase(),
-                         disabled: !!el.disabled});
+                         disabled: !!el.disabled, over: over});
 })(%d)
 """
 _TYPE = r"""
 (function (i, text, clear) {
-  const el = document.querySelector('[data-jayth="' + i + '"]');
-  if (!el) return JSON.stringify({err: 'gone'});
-  const tag = el.tagName.toLowerCase();
+  """ + _J + r"""
+  const el = J.els[i];
+  if (!el || !el.isConnected) return JSON.stringify({err: 'gone'});
+  const tag = el.tagName.toLowerCase(), doc = el.ownerDocument, win = doc.defaultView;
+  const tell = () => { for (const t of ['input', 'change']) el.dispatchEvent(new win.Event(t, {bubbles: true, composed: true})); };
   if (tag === 'select') {
     const want = text.trim().toLowerCase();
     let k = Array.from(el.options).findIndex(o => o.text.trim().toLowerCase() === want || o.value.toLowerCase() === want);
     if (k < 0) k = Array.from(el.options).findIndex(o => o.text.toLowerCase().includes(want));
-    if (k < 0) return JSON.stringify({err: 'option', options: Array.from(el.options).map(o => o.text.trim()).slice(0, 30)});
-    el.selectedIndex = k;
-    el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true}));
+    if (k < 0) return JSON.stringify({err: 'option', options: Array.from(el.options).map(o => o.text.trim()).slice(0, 200)});
+    el.selectedIndex = k; tell();
     return JSON.stringify({value: el.options[k].text});
   }
   el.focus();
-  if (clear) { if (typeof el.select === 'function') el.select(); else document.execCommand('selectAll', false, null); }
-  let ok = text ? document.execCommand('insertText', false, text) : (clear ? document.execCommand('delete', false, null) : true);
-  const val = () => (el.value !== undefined ? el.value : el.innerText) || '';
-  if (!ok || (text && !val().includes(text))) {          // si el campo no acepta la escritura «real», se pone el valor directamente
-    const proto = tag === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(proto, 'value');
-    if (setter && el.value !== undefined) setter.set.call(el, (clear ? '' : el.value) + text); else el.innerText = text;
-    el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true}));
+  const val = () => (el.value !== undefined ? el.value : el.innerText) || '', before = val(), flat = s => s.replace(/\s+/g, '');
+  if (clear) { if (typeof el.select === 'function') el.select(); else doc.execCommand('selectAll', false, null); }
+  else if (el.value !== undefined) { try { el.setSelectionRange(before.length, before.length); } catch (e) {} }        // lo nuevo, al final
+  else win.getSelection().selectAllChildren(el), win.getSelection().collapseToEnd();
+  let ok = text ? doc.execCommand('insertText', false, text) : (clear ? doc.execCommand('delete', false, null) : true);
+  if (!ok || (text && !flat(val()).includes(flat(text)))) {      // si el campo no acepta la escritura «real», se pone el valor directamente
+    const proto = tag === 'textarea' ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value'), whole = (clear ? '' : before) + text;
+    if (setter && el.value !== undefined) setter.set.call(el, whole); else el.innerText = whole;
+    tell();
   }
   return JSON.stringify({value: val().slice(0, 200)});
 })(%d, %s, %s)
 """
+KEYS = {"escape": (Qt.Key_Escape, "\x1b"), "esc": (Qt.Key_Escape, "\x1b"), "enter": (Qt.Key_Return, "\r"), "intro": (Qt.Key_Return, "\r"), "tab": (Qt.Key_Tab, "\t"),
+        "space": (Qt.Key_Space, " "), "backspace": (Qt.Key_Backspace, "\b"), "delete": (Qt.Key_Delete, ""), "home": (Qt.Key_Home, ""), "end": (Qt.Key_End, ""),
+        "arrowdown": (Qt.Key_Down, ""), "arrowup": (Qt.Key_Up, ""), "arrowleft": (Qt.Key_Left, ""), "arrowright": (Qt.Key_Right, ""),
+        "pagedown": (Qt.Key_PageDown, ""), "pageup": (Qt.Key_PageUp, "")}
 
 
 def page_changes(old, new):
@@ -238,7 +296,14 @@ def _line(e):
     if e["value"] and e["value"] != e["label"]:
         s += " = «%s»" % e["value"]
     if e.get("options"):
-        s += " (opciones: %s)" % e["options"][:160]
+        few, n = [], 0
+        for o in e["options"]:
+            n += len(o) + 3
+            if few and n > 240:
+                break
+            few.append(o)
+        rest = e["total"] - len(few)
+        s += " (opciones: %s%s)" % (" | ".join(few), " … y %d más" % rest if rest > 0 else "")
     if e.get("range"):
         lo, hi, step = e["range"]
         s += " (de %s a %s, de %s en %s: pon el valor con browser_type)" % (lo, hi, step, step)
@@ -416,6 +481,23 @@ def _page_class():
                         tmp.deleteLater()
                 tmp.urlChanged.connect(go)
                 return tmp
+
+            # un aviso de JavaScript detiene la página hasta que alguien responde. Si el agente la está usando, los que solo
+            # informan se cierran y se le cuentan; los que preguntan los responde el usuario, y al agente se le dice.
+            said, asking, agent = "", "", staticmethod(lambda: False)
+
+            def javaScriptAlert(self, url, msg):
+                if self.agent():
+                    self.said = msg
+                else:
+                    super().javaScriptAlert(url, msg)
+
+            def javaScriptConfirm(self, url, msg):
+                self.asking = msg
+                try:
+                    return super().javaScriptConfirm(url, msg)
+                finally:
+                    self.asking = ""
         _PAGE[0] = Page
     return _PAGE[0]
 
@@ -435,6 +517,8 @@ class BrowserPanel(QWidget):
         self.setMinimumWidth(340)
         self.setProperty("foldable", True)
         self.view, self.page_info, self._loading, self._last_ok = None, None, False, True
+        self._began = False
+        self.room, self._mark, self._over = 10000, None, None         # letras que caben en la respuesta; cómo estaba la página antes de actuar
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
@@ -496,6 +580,7 @@ class BrowserPanel(QWidget):
         self.profile.downloadRequested.connect(self._download)
         self.view = cls()
         self.view.setPage(_page_class()(self.profile, self.view))
+        self.view.page().agent = self.holder_active
         self.view.urlChanged.connect(lambda u: self.addr.setText(u.toString() if u.scheme() not in ("data", "about") else ""))
         self.view.urlChanged.connect(lambda *_: self._sync_nav())
         self.view.loadStarted.connect(self._started)
@@ -518,14 +603,26 @@ class BrowserPanel(QWidget):
                           "página: la verás aquí mientras la usa, y puedes intervenir cuando quieras.")), QUrl("about:blank"))
         self.agent_t = QTimer(self, interval=300, timeout=self._agent_label)
 
+    def holder_active(self):
+        return getattr(self, "holder", None) is not None and self.holder.layer.active()
+
     # ---- estado
+    def _expect_load(self):
+        """Va a cargarse una página. Si en un segundo no ha empezado, es que no hacía falta (atrás dentro de una aplicación web)."""
+        self._loading, self._began = True, False
+
+        def check():
+            if not self._began:
+                self._loading = False
+        QTimer.singleShot(1000, check)
+
     def _started(self):
-        self._loading = True
+        self._loading = self._began = True
         self.progress.setValue(5)
         self._sync_nav()
 
     def _finished(self, ok):
-        self._loading = False
+        self._loading, self._began = False, True
         self._last_ok = ok
         self.progress.setValue(0)
         self._sync_nav()
@@ -744,6 +841,8 @@ class BrowserPanel(QWidget):
         if fn is None:
             return self._fail(job, "Acción desconocida del navegador: %s" % job["action"])
         self._poke()
+        self.room = job["args"].pop("room", 0) or 10000
+        self.view.page().said = ""
         try:
             fn(job, **job["args"])
         except TypeError as e:
@@ -765,15 +864,49 @@ class BrowserPanel(QWidget):
         from PySide6.QtWebEngineCore import QWebEngineScript
         self.view.page().runJavaScript(code, QWebEngineScript.ApplicationWorld, cb)
 
-    def _settle(self, then, first=0.6, limit=25.0):
-        """Espera a que termine lo que haya provocado la acción (una página nueva que carga) y sigue."""
-        t0 = time.time()
+    def _state(self, cb, want=""):
+        """Cómo está la página ahora ({} si no contesta: se está cargando otra o espera la respuesta a un aviso)."""
+        done = []
 
-        def check():
-            if self._loading and time.time() - t0 < limit:
-                return QTimer.singleShot(250, check)
-            QTimer.singleShot(350, then)                  # un momento para que la página pinte y ejecute sus scripts
-        QTimer.singleShot(int(first * 1000), check)
+        def got(r):
+            if not done:
+                done.append(1)
+                try:
+                    cb(json.loads(r) if r else {})
+                except (TypeError, ValueError):
+                    cb({})
+        QTimer.singleShot(1500, lambda: got(None))
+        self._js(_STATE % json.dumps(want.lower()), got)
+
+    def _settle(self, then, limit=25.0, act=True, want=""):
+        """Sigue en cuanto la página está lista, sin esperas fijas: ha terminado de cargar y lleva un momento sin cambiar. Si la
+        acción no provocó nada, se le da un segundo (puede estar esperando al servidor). Con `want`, espera a que se vea ese texto."""
+        t0, st = time.time(), {"last": None, "since": 0.0, "loaded": 0.0}
+        base = self._mark if act else None
+
+        def look(s):
+            now = time.time()
+            if self.view.page().asking or now - t0 > limit:
+                return then()
+            if self._loading or not s:
+                st.update(loaded=0.0, last=None)
+                return QTimer.singleShot(150, poll)
+            st["loaded"] = st["loaded"] or now
+            key = (s["n"], s["u"], s["r"])
+            if key != st["last"]:
+                st.update(last=key, since=now)
+            if want:
+                return then() if s["has"] else QTimer.singleShot(200, poll)
+            changed = base is None or key != base
+            quiet = now - st["since"]
+            # algo que no para de moverse (un carrusel, un vídeo) no bloquea: como mucho, dos segundos y medio
+            if (changed and quiet >= 0.35 and not s["busy"]) or (not changed and now - t0 >= 1.0) or (changed and now - max(t0, st["loaded"]) > 2.5):
+                return then()
+            QTimer.singleShot(120, poll)
+
+        def poll():
+            self._state(look, want)
+        QTimer.singleShot(100, poll)
 
     def _collect(self, cb):
         def got(r):
@@ -785,9 +918,15 @@ class BrowserPanel(QWidget):
         self._js(_COLLECT, got)
 
     def _summary(self, info, text_chars=1500, max_el=45, intro=""):
-        """Texto para el modelo: título, dirección, el principio del texto y lo que se puede usar a la vista."""
+        """Texto para el modelo: título, dirección, el principio del texto y lo que se puede usar a la vista. Los tamaños son para
+        una respuesta normal: si al modelo le cabe más, recibe más."""
+        if self.view.page().asking:
+            return intro + self._asking()
         if not info:
             return intro + "No pude leer la página (puede que siga cargando: prueba browser_read en un momento)."
+        k = min(6.0, max(1.0, self.room / 10000.0))
+        text_chars, max_el = int(text_chars * k), int(max_el * k)
+        intro += self._said()
         els = info["elements"]
         near = [e for e in els if e["view"] == 0][:max_el]
         txt = info["text"][:text_chars]
@@ -802,7 +941,17 @@ class BrowserPanel(QWidget):
             lines.append("… y %d más fuera de la vista o al final (browser_read con what=elements, o browser_nav down)." % rest)
         if not els:
             lines.append("(nada que pulsar)")
+        if info.get("frames"):
+            lines.append("Dentro de la página hay contenido de otro sitio que aquí no se ve (para leerlo, abre su dirección): " + " ".join(info["frames"]))
         return "\n".join(lines)
+
+    def _said(self):
+        msg = self.view.page().said
+        return "La página mostró este aviso: «%s»\n" % msg[:500] if msg else ""
+
+    def _asking(self):
+        return ("La página pregunta «%s» y espera la respuesta del usuario (Aceptar o Cancelar, en el navegador). Pídele que responda y "
+                "sigue después con browser_read." % self.view.page().asking[:500])
 
     def _point(self, rect_css):
         z = self.view.zoomFactor() or 1.0
@@ -831,11 +980,20 @@ class BrowserPanel(QWidget):
             QApplication.sendEvent(tgt, QKeyEvent(typ, key, Qt.NoModifier, text))
 
     def _locate(self, job, index, then):
+        try:
+            n = int(str(index).strip("[] "))
+        except ValueError:
+            return self._fail(job, "index es el número del elemento (el que va entre corchetes), no «%s»." % str(index)[:60])
+
         def got(r):
             if not r:
                 return self._fail(job, "El elemento %s ya no está en la página (cambió o se recargó). Vuelve a leerla con browser_read." % index)
             then(json.loads(r))
-        self._js(_LOCATE % int(index), got)
+
+        def ready(s):
+            self._mark = (s["n"], s["u"], s["r"]) if s else None
+            self._js(_LOCATE % n, got)
+        self._state(ready)
 
     def _find(self, job, text, then):
         """Número del elemento cuyo texto encaja con «text» (igual, empieza por, contiene)."""
@@ -846,7 +1004,12 @@ class BrowserPanel(QWidget):
                 for e in els:
                     if test(e["label"].lower()):
                         return then(e["i"])
-            self._fail(job, "No encuentro «%s» en la página. Mira la lista con browser_read (what=elements)." % text)
+            import difflib
+            names = list(dict.fromkeys(e["label"] for e in els if e["label"]))
+            near = difflib.get_close_matches(q, [l.lower() for l in names], 5, 0.5)
+            near = [l for l in names if l.lower() in near]
+            self._fail(job, "No encuentro «%s» en la página.%s Mira la lista con browser_read (what=elements)." % (
+                text, " Lo más parecido: %s." % ", ".join("«%s»" % l for l in near) if near else ""))
         self._collect(got)
 
     def _after(self, job, before_url, what):
@@ -854,39 +1017,53 @@ class BrowserPanel(QWidget):
         old = self.page_info or {}                   # cómo estaba la página la última vez que se leyó (antes de la acción)
 
         def fin(info):
+            if self.view.page().asking:
+                return self._done(job, what + "\n" + self._asking())
             same = lambda u: str(u or "").split("#")[0].rstrip("/")          # «…/» y «…» son la misma página
             if info and not before_url:              # recargar: la misma página, vuelta a leer
                 self._done(job, self._summary(info, 1200, 40, intro=what + "\n"))
             elif info and same(info["url"]) != same(before_url):
                 self._done(job, self._summary(info, 1200, 40, intro=what + "\nSe abrió otra página.\n"))
             elif info:
-                self._done(job, what + "\n" + page_changes(old, info))
+                self._done(job, what + "\n" + self._said() + page_changes(old, info))
             else:
                 self._done(job, what)
-        self._settle(lambda: self._collect(fin))
+        self._settle(lambda: self._read_now(fin))
+
+    def _read_now(self, cb):
+        """Lee la página; si está detenida por un aviso que espera respuesta, no hay nada que leer."""
+        cb(None) if self.view.page().asking else self._collect(cb)
 
     # ---- las acciones
     def _do_open(self, job, url=""):
         u = to_url(url)
         if not u.isValid() or u.isEmpty():
             return self._fail(job, "Dirección no válida: %s" % url)
-        self._loading = True
+        self._expect_load()
         self.view.load(u)
 
         def fin(info):
             warn = "" if self._last_ok else "(La página no terminó de cargar bien.)\n"
             self._done(job, self._summary(info, intro=warn))
-        self._settle(lambda: self._collect(fin), first=0.4, limit=30)
+        self._settle(lambda: self._read_now(fin), limit=30, act=False)
 
-    def _do_read(self, job, what="all", filter="", offset=0):
+    def _do_read(self, job, what="all", filter="", offset=0, wait_for=""):
         def fin(info):
+            if self.view.page().asking:
+                return self._done(job, self._asking())
             if not info:
                 return self._fail(job, "No pude leer la página.")
-            w = str(what or "all").lower()
+            w, o = str(what or "all").lower(), max(0, int(offset or 0))
+            if wait_for and str(wait_for).lower() not in info["text"].lower():
+                return self._fail(job, "«%s» no ha aparecido en 20 segundos. Ahora se ve:\n%s" % (wait_for, (info.get("seen") or "(sin texto)")[:1500]))
             if w == "text":
-                o = max(0, int(offset or 0))
-                t = info["text"][o:o + 4000]
-                tail = ("\n… (sigue: offset=%d de %d)" % (o + 4000, len(info["text"]))) if len(info["text"]) > o + 4000 else ""
+                size = max(1500, self.room - 400)
+                t = info["text"][o:o + size]
+                if len(info["text"]) > o + size:              # el corte, entre líneas
+                    cut = t.rfind("\n", size * 3 // 4)
+                    t = t[:cut + 1] if cut > 0 else t
+                end = o + len(t)
+                tail = ("\n… (sigue: offset=%d de %d)" % (end, len(info["text"]))) if len(info["text"]) > end else ""
                 return self._done(job, "Página «%s»  %s\nTexto desde %d:\n%s%s" % (info["title"], info["url"], o, t or "(nada)", tail))
             if w == "elements":
                 els = info["elements"]
@@ -894,12 +1071,21 @@ class BrowserPanel(QWidget):
                 if f:
                     by_href = "/" in f or "." in f                     # la dirección solo cuenta si se busca una dirección
                     els = [e for e in els if f in e["label"].lower() or f in e["value"].lower() or (by_href and f in e["href"].lower())]
-                lines = ["Página «%s»: %d elementos%s (número para browser_click / browser_type):" % (info["title"], len(els),
-                                                                                                      (" con «%s»" % filter) if f else "")]
-                lines += [_line(e) + ("" if e["view"] == 0 else " (más abajo)" if e["view"] > 0 else " (más arriba)") for e in els[:150]]
+                lines = ["Página «%s»: %d elementos%s (número para browser_click / browser_type):" % (
+                    info["title"], len(els), ((" con «%s»" % filter) if f else "") + (", y hay más: usa filter" if info.get("cut") and not f else ""))]
+                left = max(1500, self.room - 400)
+                for k, e in enumerate(els[o:], o):
+                    s = _line(e) + ("" if e["view"] == 0 else " (más abajo)" if e["view"] > 0 else " (más arriba)")
+                    left -= len(s) + 1
+                    if left < 0:
+                        lines.append("… (%d más: offset=%d, o filter para buscar uno)" % (len(els) - k, k))
+                        break
+                    lines.append(s)
                 return self._done(job, "\n".join(lines))
             self._done(job, self._summary(info, 2500, 60))
-        self._collect(fin)
+        if wait_for:
+            return self._settle(lambda: self._read_now(fin), limit=20, act=False, want=str(wait_for))
+        self._read_now(fin)
 
     def _do_click(self, job, index=None, text=None, expect=None):
         if index in (None, "") and not text:
@@ -924,10 +1110,23 @@ class BrowserPanel(QWidget):
                 return self._fail(job, "El elemento %s ahora es %s%s, no «%s»: la página cambió desde que la leíste. Vuelve a leerla con "
                                        "browser_read (what=elements) o pulsa por su texto." % (index, _role(info),
                                                                                              (" «%s»" % info["label"]) if info["label"] else "", expect))
-            r = self._point(loc)
             what = "Pulsé %s" % ((_role(info) + (" «%s»" % info["label"] if info["label"] else "")) if info else "el elemento %s" % index)
-            QTimer.singleShot(420, lambda: (self._real_click(r), self._after(job, before, what + ".")))
+            if loc.get("over") and self._over != (before, str(index)):
+                self._over = (before, str(index))
+                return self._fail(job, "No lo pulsé: lo tapa «%s» (un aviso o un diálogo encima). Ciérralo primero (su botón, o browser_nav con "
+                                       "action=key y key=Escape). Si aun así quieres pulsar ahí, repite la llamada." % loc["over"])
+            self._over = None
+            self._point(loc)
+
+            def press(now):                          # la página pudo moverse mientras llegaba el puntero: donde está ahora
+                self._real_click(self._point(now))
+                self._after(job, before, what + ".")
+            QTimer.singleShot(self._glide(), lambda: self._js(_LOCATE % int(str(index).strip("[] ")), lambda r2: press(json.loads(r2) if r2 else loc)))
         self._locate(job, index, go)
+
+    def _glide(self):
+        """Lo que tarda el puntero de Jayth en llegar al elemento (ms); si el navegador no está a la vista, nada."""
+        return 400 if self.holder.isVisible() else 20
 
     def _do_type(self, job, index=None, text="", submit=False, clear=True, field=None):
         if index in (None, "") and field:
@@ -942,7 +1141,10 @@ class BrowserPanel(QWidget):
                                        "de Jayth (lo tiene a la vista) y luego continúa.")
             if loc.get("disabled"):
                 return self._fail(job, "Ese campo está desactivado ahora mismo.")
-            r = self._point(loc)
+            if loc["type"] == "file":
+                return self._fail(job, "Es un selector de archivos: el archivo lo elige el usuario. Pídeselo (o pulsa el botón con browser_click para "
+                                       "abrirle la ventana de elegir) y sigue después con browser_read.")
+            self._point(loc)
 
             def typed(res):
                 d = json.loads(res) if res else {}
@@ -961,37 +1163,70 @@ class BrowserPanel(QWidget):
 
             def write():
                 self.holder.layer.click()
-                self._js(_TYPE % (int(index), json.dumps(str(text)), "true" if clear not in (False, "false", 0) else "false"), typed)
-            QTimer.singleShot(420, write)
+                self._js(_TYPE % (int(str(index).strip("[] ")), json.dumps(str(text)), "true" if clear not in (False, "false", 0) else "false"), typed)
+            QTimer.singleShot(self._glide(), write)
         self._locate(job, index, go)
 
-    def _do_nav(self, job, action="back"):
-        a = str(action or "").lower()
+    def _do_nav(self, job, action="back", key=""):
+        a = str(action or "").strip().lower()
         before = self.view.url().toString()
+        name = re.sub(r"[\s_-]", "", str(key or a)).lower()
+        if (a == "key" or key or name in KEYS) and a not in ("down", "up"):       # (también action=Escape, sin más)
+            name = "arrow" + name if name in ("down", "up", "left", "right") else name
+            if name not in KEYS:
+                return self._fail(job, "Tecla no admitida: «%s». Usa Escape, Enter, Tab, Space, ArrowDown, ArrowUp, ArrowLeft, ArrowRight, PageDown, PageUp, "
+                                       "Home, End, Backspace o Delete." % (key or a))
+
+            def press(s):
+                self._mark = (s["n"], s["u"], s["r"]) if s else None
+                self._key(*KEYS[name])
+                self._after(job, before, "Pulsé la tecla %s." % (key or action))
+            return self._state(press)
         if a in ("back", "forward", "reload"):
             if a == "back" and not self.view.history().canGoBack():
                 return self._fail(job, "No hay página anterior.")
+            self._mark = None
+            self._expect_load()
             {"back": self.view.back, "forward": self.view.forward, "reload": self.view.reload}[a]()
-            self._loading = True
             return self._after(job, before if a != "reload" else "", {"back": "Volví atrás.", "forward": "Fui adelante.", "reload": "Recargué la página."}[a])
-        js = {"down": "window.scrollBy(0, innerHeight * 0.8)", "up": "window.scrollBy(0, -innerHeight * 0.8)", "top": "window.scrollTo(0, 0)",
-              "bottom": "window.scrollTo(0, document.documentElement.scrollHeight)"}.get(a)
+        js = {"down": "scrollBy({top: innerHeight * 0.8, ", "up": "scrollBy({top: -innerHeight * 0.8, ", "top": "scrollTo({top: 0, ",
+              "bottom": "scrollTo({top: document.documentElement.scrollHeight, "}.get(a)
         if not js:
-            return self._fail(job, "action debe ser back, forward, reload, down, up, top o bottom.")
+            return self._fail(job, "action debe ser back, forward, reload, down, up, top, bottom o key (con key=Escape, Enter, Tab…).")
 
         def fin(info):
             if not info:
-                return self._fail(job, "No pude leer la página.")
+                return self._fail(job, "No pude leer la página." if not self.view.page().asking else self._asking())
             pos = "%d%%" % min(100, round(100 * (info["scroll"] + info["view"]) / max(1, info["height"])))
             near = [e for e in info["elements"] if e["view"] == 0][:40]
             self._done(job, "Página «%s», vista hasta el %s.\nSe ve:\n%s\n\nPara usar (a la vista):\n%s" % (
                 info["title"], pos, (info.get("seen") or "(sin texto)")[:1800], "\n".join(_line(e) for e in near) or "(nada que pulsar)"))
-        self._js(js + "; true", lambda _r: QTimer.singleShot(300, lambda: self._collect(fin)))
+        def scrolled(s):                             # al bajar, muchas páginas cargan más: se espera a que termine
+            self._mark = None
+            self._js("window." + js + "behavior: 'instant'}); true", lambda _r: self._settle(lambda: self._read_now(fin), limit=6))
+        self._state(scrolled)
 
-    def _do_shot(self, job, width=0, full_page=False, from_px=0):
+    def _painted(self, then, least=0.12, limit=2.5):
+        """Sigue cuando las imágenes a la vista han llegado y la página ya no se mueve."""
+        t0, last = time.time(), [None]
+
+        def got(r):
+            now = time.time()
+            if now - t0 > limit or (r == last[0] and str(r).startswith("0|") and now - t0 >= least):
+                return then()
+            last[0] = r
+            QTimer.singleShot(90, look)
+
+        def look():
+            self._js("(function () { let w = 0; for (const i of document.images) { const r = i.getBoundingClientRect(); if (!i.complete && r.width > 1 && "
+                     "r.bottom > 0 && r.top < innerHeight) w++; } return w + '|' + innerWidth + '|' + scrollY + '|' + document.documentElement.scrollHeight; })()", got)
+        QTimer.singleShot(60, look)
+
+    def _do_shot(self, job, width=0, full_page=False, from_px=0, parts=1):
         """Captura la página. width: ancho en píxeles con el que se maqueta (el panel suele ser estrecho y las páginas
         muestran su versión de móvil; con 1280 se ve la de escritorio, reducida). full_page: la página entera, no solo lo
-        que se ve (hasta 8 pantallas o 12 000 px; si no cabe, se dice hasta dónde llega y from_px sigue desde ahí)."""
+        que se ve (hasta 8 pantallas o 12 000 px; si no cabe, se dice hasta dónde llega y from_px sigue desde ahí), en hasta
+        `parts` imágenes: los modelos reducen las muy altas y su texto dejaría de leerse."""
         from PySide6.QtGui import QImage
         view = self.view
         z0 = view.zoomFactor()
@@ -1028,11 +1263,15 @@ class BrowserPanel(QWidget):
                            % (end, meta["total"], end))
             if img.width() > 1024:
                 img = img.scaledToWidth(1024, Qt.SmoothTransformation)
-            ba = QByteArray()
-            buf = QBuffer(ba)
-            buf.open(QIODevice.WriteOnly)
-            img.save(buf, "PNG")
-            buf.close()
+            n = max(1, min(int(parts or 1), -(-img.height() // 1500))) if len(shots) > 1 else 1
+            each, pics = -(-img.height() // n), []
+            for k in range(n):
+                ba = QByteArray()
+                buf = QBuffer(ba)
+                buf.open(QIODevice.WriteOnly)
+                img.copy(0, k * each, img.width(), min(each, img.height() - k * each)).save(buf, "PNG")
+                buf.close()
+                pics.append(bytes(ba.data()))
             css_w = round(vw / (zoom or 1.0))
             note = "maquetada a %d px de ancho" % css_w
             if want and abs(css_w - want) > 8:
@@ -1043,10 +1282,10 @@ class BrowserPanel(QWidget):
                 note += "; la imagen se entrega a %d px de ancho: la página se ve reducida" % img.width()
             what = ""
             if len(shots) > 1:
-                what = ", página entera" if not from_px else ", desde %d px" % from_px
+                what = (", página entera" if not from_px else ", desde %d px" % from_px) + (", en %d imágenes de arriba abajo" % n if n > 1 else "")
             self._done(job, {"text": "Captura del navegador (%dx%d, %s%s%s): «%s»  %s" % (
                 img.width(), img.height(), note, what, cut, view.title(), view.url().toString()),
-                "image": bytes(ba.data())})
+                "images": pics})
 
         def grab_one(top, use):
             im = view.grab().toImage()
@@ -1068,20 +1307,20 @@ class BrowserPanel(QWidget):
 
             def step(k):
                 if k >= len(tops):
-                    return self._js("window.scrollTo(0, %d); true" % y0, lambda _r: QTimer.singleShot(150, finish))
+                    return self._js("window.scrollTo({top: %d, behavior: 'instant'}); true" % y0, lambda _r: QTimer.singleShot(60, finish))
                 top = tops[k]
                 real = min(top, max(0, total - vh))         # la última pantalla no baja más allá del final
                 use = vh if top == real else min(vh, total - top)
                 # use: cuánto de esta pantalla es nuevo (de la última solo cuenta la franja de abajo); en píxeles de CSS × zoom
-                self._js("window.scrollTo(0, %d); true" % real,
-                         lambda _r: QTimer.singleShot(260, lambda: (grab_one(top, use * view.zoomFactor()), step(k + 1))))
+                self._js("window.scrollTo({top: %d, behavior: 'instant'}); true" % real,
+                         lambda _r: self._painted(lambda: (grab_one(top, use * view.zoomFactor()), step(k + 1))))
             step(0)
 
         def measure():
             self._js("JSON.stringify({vh: innerHeight, h: document.documentElement.scrollHeight, y: Math.round(scrollY)})", page)
         if want and abs(zoom - z0) > 0.001:
             view.setZoomFactor(zoom)
-            QTimer.singleShot(700, measure)             # que la página se vuelva a maquetar con el ancho nuevo
+            self._painted(measure, 0.4)                 # que la página se vuelva a maquetar con el ancho nuevo
         else:
             QTimer.singleShot(0, measure)
 
@@ -1144,15 +1383,19 @@ class HiddenSearch(QObject):
             code = ("(function(){var o=[];" + job["js"] + "return JSON.stringify({title:document.title,res:o,"
                     "body:document.body?document.body.innerText.slice(0,400):''});})()")
 
-            def got(r, again=True):
+            from PySide6.QtWebEngineCore import QWebEngineScript
+            t0 = [0.0]
+
+            def look():
+                page.runJavaScript(code, QWebEngineScript.ApplicationWorld, got)
+
+            def got(r):
                 try:
                     job["res"] = json.loads(r) if r else None
                 except ValueError:
                     job["res"] = None
-                if again and not (job["res"] or {}).get("res"):          # aún pintando (p. ej. la tarjeta del tiempo): otra vez
-                    from PySide6.QtWebEngineCore import QWebEngineScript
-                    return QTimer.singleShot(1500, lambda: page.runJavaScript(code, QWebEngineScript.ApplicationWorld,
-                                                                             lambda r2: got(r2, False)))
+                if not (job["res"] or {}).get("res") and time.time() - t0[0] < 2.5:      # aún pintando: se vuelve a mirar
+                    return QTimer.singleShot(200, look)
                 job["ev"].set()
 
             def finished(ok):
@@ -1160,8 +1403,8 @@ class HiddenSearch(QObject):
                     page.loadFinished.disconnect(finished)
                 except (RuntimeError, TypeError):
                     pass
-                from PySide6.QtWebEngineCore import QWebEngineScript
-                QTimer.singleShot(600, lambda: page.runJavaScript(code, QWebEngineScript.ApplicationWorld, got))
+                t0[0] = time.time()
+                QTimer.singleShot(150, look)
             page.loadFinished.connect(finished)
             page.load(QUrl(job["url"]))
         except Exception as e:

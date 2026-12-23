@@ -60,10 +60,43 @@ def asset_pattern():
     return r"^Jayth-[\d.]+-linux-%s\.AppImage$" % ("aarch64" if arm else "x86_64")
 
 
-def _asset(a):
-    dig = (a or {}).get("digest") or ""
-    return {"name": a["name"], "url": a["browser_download_url"], "size": a["size"],
-            "sha256": dig.split(":", 1)[1] if dig.startswith("sha256:") else ""} if a else None
+def _asset(a, sums=None):
+    """Un paquete de la Release, con su huella: la que da GitHub o, si no la trae, la de SHA256SUMS.txt (`sums`: función que la
+    lee, porque casi nunca hace falta)."""
+    if not a:
+        return None
+    dig = a.get("digest") or ""
+    sha = dig.split(":", 1)[1] if dig.startswith("sha256:") else ""
+    return {"name": a["name"], "url": a["browser_download_url"], "size": a["size"], "sha256": sha or (sums().get(a["name"], "") if sums else "")}
+
+
+def parse_sums(text):
+    """{archivo: huella} de un SHA256SUMS.txt («huella  archivo» por línea)."""
+    return {m.group(2).strip(): m.group(1).lower() for m in re.finditer(r"(?m)^([0-9a-fA-F]{64})[ \t]+\*?(.+)$", text or "")}
+
+
+def _sums_of(rel):
+    """Función que lee una sola vez las huellas publicadas en SHA256SUMS.txt de una Release."""
+    got = []
+
+    def read():
+        if not got:
+            url = next((a["browser_download_url"] for a in rel.get("assets", []) if a["name"] == "SHA256SUMS.txt"), "")
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": APP_NAME}), timeout=12) as r:
+                    got.append(parse_sums(r.read(1_000_000).decode("utf-8", "replace")))
+            except (OSError, ValueError):
+                got.append({})
+        return got[0]
+    return read
+
+
+def _fetch(a, dest, progress=None, stop=None):
+    """Descarga un paquete de Jayth. Sin una huella con la que comprobarlo no se instala nada."""
+    if not a.get("sha256"):
+        raise RuntimeError(tr("No se pudo comprobar la descarga de la versión nueva (falta su huella). Descárgala desde %s")
+                           % ("https://github.com/%s/releases" % REPO))
+    return download(a["url"], dest, a["size"], a["sha256"], progress, stop)
 
 
 def patch_name(version):
@@ -76,9 +109,10 @@ def latest_release():
     asset = next((a for a in rel.get("assets", []) if re.match(asset_pattern(), a["name"])), None)
     version = rel.get("tag_name", "").lstrip("v")
     small = next((a for a in rel.get("assets", []) if a["name"] == patch_name(version)), None)
+    sums = _sums_of(rel)
     return {"version": version, "date": (rel.get("published_at") or "")[:10],
             "message": (rel.get("name") or rel.get("tag_name") or "").strip(), "notes": rel.get("body") or "",
-            "url": rel.get("html_url"), "asset": _asset(asset),
+            "url": rel.get("html_url"), "asset": _asset(asset, sums),
             "patch": _asset(small)}           # solo lo que cambia desde la versión instalada (None si no se publicó)
 
 
@@ -193,7 +227,7 @@ def download_update(info, progress=None, stop=None):
             d = None
     if d is None:
         dest = os.path.join(UPD_DIR, a["name"])
-        download(a["url"], dest, a["size"], a["sha256"], progress, stop)
+        _fetch(a, dest, progress, stop)
         d = {"version": info["version"], "path": dest, "date": info.get("date", ""), "message": info.get("message", ""),
              "notes": info.get("notes", ""), "url": info.get("url", "")}
     tmp = READY + ".tmp"
@@ -317,7 +351,6 @@ def verify_install(expected):
         import importlib
         for m in ("PySide6.QtWidgets", "PySide6.QtNetwork", "jayth.core", "jayth.agent", "jayth.tools", "jayth.desktop"):
             importlib.import_module(m)
-        from . import i18n
         for f in (paths.ICON, os.path.join(paths.ASSETS, "i18n", "en.json")):
             if not os.path.isfile(f):
                 return 4
@@ -447,6 +480,35 @@ def _ps(s):
     return "'" + str(s).replace("'", "''") + "'"
 
 
+def mac_steps(app, pkg, mnt):
+    """Órdenes que cambian Jayth.app por la versión del .dmg. La nueva se copia y se comprueba al lado, y solo entonces se cambia una
+    por otra: antes se apartaba la que funcionaba y se copiaba encima, y si la copia fallaba a mitad (disco lleno, equipo
+    apagado) la anterior acababa metida dentro de la rota."""
+    q = shlex.quote
+    a, new, old, prog = q(app), q(app + ".nuevo"), q(app + ".old"), "/Contents/MacOS/Jayth"
+    return ["# si una actualización anterior se cortó justo entre los dos cambios de nombre, vuelve la que funcionaba",
+            "if [ ! -x %s%s ] && [ -x %s%s ]; then rm -rf %s; mv %s %s; fi" % (a, prog, old, prog, a, old, a),
+            "if hdiutil attach -nobrowse -quiet -mountpoint %s %s; then" % (q(mnt), q(pkg)),
+            "  rm -rf %s" % new,
+            "  if ditto %s/Jayth.app %s && [ -x %s%s ] && { ! command -v codesign >/dev/null || codesign --verify --deep %s; }; then" % (
+                q(mnt), new, new, prog, new),
+            "    rm -rf %s" % old,
+            "    if [ ! -e %s ] || mv %s %s; then" % (a, a, old),
+            "      if mv %s %s; then rm -rf %s; else rm -rf %s; mv %s %s; fi" % (new, a, old, a, old, a),
+            "    fi",
+            "  fi",
+            "  rm -rf %s" % new,
+            "  hdiutil detach -quiet %s" % q(mnt),
+            "fi"]
+
+
+def linux_steps(appimage, pkg):
+    """Lo mismo con el .AppImage: se copia al lado y se cambia de una vez."""
+    q = shlex.quote
+    a, new = q(appimage), q(appimage + ".new")
+    return ["if cp -f %s %s && chmod +x %s; then mv -f %s %s; else rm -f %s; fi" % (q(pkg), new, new, new, a, new)]
+
+
 def install_when_closed(d, reopen):
     """Prepara la instalación de la versión «d»: empieza en cuanto este proceso se cierre.
     reopen=True: el usuario pidió actualizar ahora (se ve una ventanita «Actualizando…» y Jayth se vuelve a abrir).
@@ -488,16 +550,11 @@ Remove-Item -Force $MyInvocation.MyCommand.Path
     q = shlex.quote
     if osys.MAC:
         app = paths.APP_DIR if paths.APP_DIR.endswith(".app") else "/Applications/Jayth.app"
-        mnt = os.path.join(tempfile.gettempdir(), "jayth_update_mnt")
-        steps = ["hdiutil attach -nobrowse -quiet -mountpoint %s %s || exit 1" % (q(mnt), q(pkg)),
-                 "rm -rf %s.old; mv %s %s.old && ditto %s/Jayth.app %s && rm -rf %s.old || mv %s.old %s" % (
-                     q(app), q(app), q(app), q(mnt), q(app), q(app), q(app), q(app)),
-                 "hdiutil detach -quiet %s" % q(mnt)]
+        steps = mac_steps(app, pkg, tempfile.mkdtemp(prefix="jayth_update_"))
         start = "open %s" % q(app)
     else:
         appimage = os.environ.get("APPIMAGE")
-        os.chmod(pkg, 0o755)
-        steps = ["cp -f %s %s.new && mv -f %s.new %s" % (q(pkg), q(appimage), q(appimage), q(appimage)), "chmod +x %s" % q(appimage)]
+        steps = linux_steps(appimage, pkg)
         start = "nohup %s >/dev/null 2>&1 &" % q(appimage)
     lines = ["mkdir -p %s; touch %s" % (q(UPD_DIR), q(LOCK))] + steps + ["rm -f %s" % q(LOCK)]
     lines.append(start if reopen else "[ -f %s ] && { rm -f %s; %s; }" % (q(REOPEN), q(REOPEN), start))
@@ -515,7 +572,7 @@ def apply_update(info=None, progress=None, stop=None):
         if not can_update_in_background():
             a = info["asset"]
             dest = os.path.join(UPD_DIR, a["name"])
-            download(a["url"], dest, a["size"], a["sha256"], progress, stop)
+            _fetch(a, dest, progress, stop)
             return False, tr("Descargado en %s. Sustituye tu AppImage por este archivo.") % dest
         d = ready() or download_update(info, progress, stop)
         install_when_closed(d, reopen=True)

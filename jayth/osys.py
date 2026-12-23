@@ -201,8 +201,8 @@ def open_terminal(command, cwd=None):
         return True
     if MAC:
         script = "cd %s && %s" % (shlex.quote(cwd), command)
-        esc = script.replace("\\", "\\\\").replace('"', '\\"')
-        subprocess.Popen(["osascript", "-e", 'tell application "Terminal" to do script "%s"' % esc, "-e", 'tell application "Terminal" to activate'])
+        subprocess.Popen(["osascript", "-e", "on run argv", "-e", 'tell application "Terminal" to do script (item 1 of argv)',
+                          "-e", 'tell application "Terminal" to activate', "-e", "end run", script])
         return True
     sh = 'cd %s && %s; exec "${SHELL:-bash}"' % (shlex.quote(cwd), command)
     for term, args in (("x-terminal-emulator", ["-e"]), ("gnome-terminal", ["--"]), ("konsole", ["-e"]), ("xfce4-terminal", ["-x"]),
@@ -213,10 +213,23 @@ def open_terminal(command, cwd=None):
     return False
 
 
+def published_sha256(url, timeout=20):
+    """La huella SHA-256 que el autor publica junto a su descarga («archivo.sha256»). Falla si no se puede leer: mejor
+    reintentar luego que ejecutar algo sin comprobar."""
+    import re
+    import urllib.request
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Jayth"}), timeout=timeout) as r:
+        m = re.search(r"\b[0-9a-fA-F]{64}\b", r.read(100_000).decode("utf-8", "replace"))
+    if not m:
+        raise RuntimeError("No se pudo comprobar la descarga: %s no trae una huella." % url)
+    return m.group(0).lower()
+
+
 def run_program(target, args=""):
-    """Lanza un programa con argumentos sin esperar a que termine."""
+    """Lanza un programa con argumentos sin esperar a que termine. En Windows, sin pasar por la terminal: con «start» y
+    shell=True, unas comillas o un «&» en el nombre ejecutaban otra orden."""
     if WIN:
-        subprocess.Popen('start "" "%s" %s' % (target, args), shell=True)
+        os.startfile(target, "open", args)               # entiende también los nombres registrados («winword», «chrome»)
     elif MAC and target.endswith(".app"):
         subprocess.Popen(["open", "-a", target, "--args"] + shlex.split(args))
     else:
@@ -226,12 +239,13 @@ def run_program(target, args=""):
 def trash(path):
     """Envia a la papelera del sistema (recuperable). Devuelve True si lo consiguio."""
     path = os.path.abspath(path)
-    if WIN:
-        ps = "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::%s('%s','OnlyErrorDialogs','SendToRecycleBin')" % (
-            "DeleteDirectory" if os.path.isdir(path) else "DeleteFile", path.replace("'", "''"))
-        subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, creationflags=NO_WINDOW)
+    if WIN:                                               # las rutas van aparte (variable de entorno, argumento), nunca dentro de la orden
+        ps = ("Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::%s($env:JAYTH_RUTA,"
+              "'OnlyErrorDialogs','SendToRecycleBin')" % ("DeleteDirectory" if os.path.isdir(path) else "DeleteFile"))
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, creationflags=NO_WINDOW, env=dict(os.environ, JAYTH_RUTA=path))
     elif MAC:
-        subprocess.run(["osascript", "-e", 'tell application "Finder" to delete POSIX file "%s"' % path.replace('"', '\\"')], capture_output=True)
+        subprocess.run(["osascript", "-e", "on run argv", "-e", 'tell application "Finder" to delete POSIX file (item 1 of argv)', "-e", "end run", path],
+                       capture_output=True)
     else:
         if shutil.which("gio"):
             subprocess.run(["gio", "trash", path], capture_output=True)
@@ -286,8 +300,11 @@ def documents_dir():
 def protected_paths():
     """Rutas del sistema: escribir ahi siempre pide confirmacion."""
     if WIN:
-        return ["c:\\windows", "c:\\program files", "c:\\program files (x86)", "c:\\programdata",
-                os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu").lower()]
+        env = os.environ.get                               # Windows no siempre está en C: ni se llama igual
+        return [p.lower() for p in dict.fromkeys(
+            [env("SystemRoot") or "C:\\Windows", env("ProgramFiles") or "C:\\Program Files", env("ProgramW6432") or "C:\\Program Files",
+             env("ProgramFiles(x86)") or "C:\\Program Files (x86)", env("ProgramData") or "C:\\ProgramData",
+             os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu")])]
     if MAC:
         return ["/system", "/library", "/usr", "/bin", "/sbin", "/etc", "/private", "/applications", os.path.expanduser("~/library/launchagents").lower()]
     return ["/usr", "/bin", "/sbin", "/etc", "/boot", "/lib", "/lib64", "/opt", "/var", "/sys", "/proc", os.path.expanduser("~/.config/autostart").lower()]
@@ -317,7 +334,7 @@ def set_autostart(on, app="Jayth"):
         icon = target if FROZEN else paths.ICON
         ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');$s.TargetPath='%s';$s.Arguments='%s';"
               "$s.WorkingDirectory='%s';$s.IconLocation='%s';$s.Save()" %
-              (link, target, args.replace("'", "''"), paths.APP_DIR, icon))
+              tuple(str(x).replace("'", "''") for x in (link, target, args, paths.APP_DIR, icon)))
         subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, creationflags=NO_WINDOW)
     elif MAC:
         plist = os.path.expanduser("~/Library/LaunchAgents/ai.jayth.app.plist")
@@ -326,7 +343,8 @@ def set_autostart(on, app="Jayth"):
                 os.remove(plist)
             return
         os.makedirs(os.path.dirname(plist), exist_ok=True)
-        items = "".join("<string>%s</string>" % a for a in argv)
+        from xml.sax.saxutils import escape
+        items = "".join("<string>%s</string>" % escape(a) for a in argv)
         with open(plist, "w") as f:
             f.write('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
                     '<plist version="1.0"><dict><key>Label</key><string>ai.jayth.app</string><key>ProgramArguments</key><array>%s</array>'

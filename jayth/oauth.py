@@ -10,7 +10,7 @@
    sesión allí y autoriza; el servicio vuelve a http://127.0.0.1:<puerto>/callback, donde Jayth escucha un momento.
 4. Se canjea el código por los permisos (tokens), que se guardan cifrados en la bóveda y se renuevan solos.
 Jayth nunca ve la contraseña del usuario."""
-import os, re, json, time, base64, hashlib, secrets, threading, webbrowser
+import re, html, json, time, base64, hashlib, secrets, threading, webbrowser
 import urllib.request, urllib.parse, urllib.error
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from . import APP_NAME, __version__, boveda
@@ -96,6 +96,16 @@ def _well_known(base, name, path=""):
     return urllib.parse.urlunsplit((u.scheme, u.netloc, "/.well-known/%s%s" % (name, path), "", ""))
 
 
+def _check_endpoints(url, meta):
+    """Las direcciones las publica el conector y una se abre en el sistema del usuario: solo páginas web (nada de «file:» ni de otros
+    programas), y cifradas si el conector lo está."""
+    ok = ("https",) if url.lower().startswith("https:") else ("https", "http")
+    for k in ("authorization_endpoint", "token_endpoint", "registration_endpoint"):
+        u = urllib.parse.urlsplit(str(meta.get(k) or ""))
+        if meta.get(k) and (u.scheme.lower() not in ok or not u.hostname):
+            raise OAuthError(tr("El servicio pide iniciar sesión en una dirección que no es segura: %s") % str(meta[k])[:200])
+
+
 def discover(url, www_auth=None):
     """Datos para iniciar sesión en el conector: {'resource', 'issuer', 'meta' (del servidor de autorización), 'scopes'}."""
     url = url.strip()
@@ -123,8 +133,11 @@ def discover(url, www_auth=None):
         try:
             meta = _get_json(c)
             if meta.get("authorization_endpoint") and meta.get("token_endpoint"):
+                _check_endpoints(url, meta)
                 break
             meta = None
+        except OAuthError:
+            raise
         except Exception:
             meta = None
     if not meta:
@@ -166,6 +179,7 @@ h1{font-size:18px;margin:0 0 8px;color:%(color)s}p{color:#97A69E;margin:0}</styl
 
 class _Catcher(HTTPServer):
     result = None
+    state = ""                       # el que se mandó con la solicitud: una respuesta con otro no es la nuestra
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -176,12 +190,17 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         q = dict(urllib.parse.parse_qsl(u.query))
+        if self.server.state and q.get("state") != self.server.state and ("state" in q or "error" not in q):
+            # otra página o programa que llama a este puerto: se sigue esperando (algunos servicios no repiten el state en sus errores)
+            self.send_response(400)
+            self.end_headers()
+            return
         self.server.result = q
         ok = "code" in q
         page = _PAGE % {"app": APP_NAME, "color": "#6CC99C" if ok else "#F07A7A",
                         "title": tr("Listo: %s ya está conectado") % APP_NAME if ok else tr("No se pudo conectar"),
                         "text": tr("Ya puedes cerrar esta pestaña y volver a %s.") % APP_NAME if ok else
-                        (q.get("error_description") or q.get("error") or tr("El servicio no dio permiso."))}
+                        html.escape(q.get("error_description") or q.get("error") or tr("El servicio no dio permiso."))}
         body = page.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -235,7 +254,7 @@ def login(url, client=None, open_url=None, stop=None, timeout=300, www_auth=None
                 raise OAuthError(tr("Este servicio no permite que %s se registre solo: hace falta un identificador de cliente "
                                     "(lo da el propio servicio en su panel de desarrolladores).") % APP_NAME)
         verifier, challenge = _pkce()
-        state = secrets.token_urlsafe(24)
+        state = srv.state = secrets.token_urlsafe(24)
         q = {"response_type": "code", "client_id": cl["client_id"], "redirect_uri": redirect, "code_challenge": challenge,
              "code_challenge_method": "S256", "state": state, "resource": info["resource"]}
         sc = scopes or info["scopes"]
@@ -257,7 +276,7 @@ def login(url, client=None, open_url=None, stop=None, timeout=300, www_auth=None
         res = srv.result
     finally:
         srv.server_close()
-    if res.get("state") != state:
+    if res.get("state") != state and "code" in res:
         raise OAuthError(tr("La respuesta del servicio no corresponde a esta solicitud (state). Por seguridad, se descartó."))
     if "code" not in res:
         raise OAuthError(tr("El servicio no dio permiso: %s") % (res.get("error_description") or res.get("error") or "?"))

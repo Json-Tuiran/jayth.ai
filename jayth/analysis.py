@@ -8,7 +8,7 @@ El agente escribe un script; Jayth lo ejecuta en la carpeta de trabajo con un Py
   3) si no, prepara una sola vez un Python aislado con uv (no toca el sistema; ~250 MB).
 Las figuras que el script deja abiertas (o muestra con plt.show()) se guardan como PNG y vuelven a la conversación.
 """
-import os, sys, json, time, shutil, subprocess, tempfile, threading
+import os, sys, time, shutil, subprocess, tempfile, threading
 from . import paths, osys
 from .i18n import tr
 
@@ -108,7 +108,8 @@ def make_env(HOME, PACKAGES, progress=None, stop=None):
     if not os.path.isfile(uv):
         asset = convert._uv_asset()
         dl = os.path.join(HOME, "downloads", asset)
-        download("https://github.com/astral-sh/uv/releases/latest/download/" + asset, dl, 0, "", lambda d, t, ph: pr(d, t, "uv: " + ph), stop)
+        url = "https://github.com/astral-sh/uv/releases/latest/download/" + asset
+        download(url, dl, 0, osys.published_sha256(url + ".sha256"), lambda d, t, ph: pr(d, t, "uv: " + ph), stop)
         tmp = os.path.join(HOME, "uv_tmp")
         extract_archive(dl, tmp)
         found = next((os.path.join(r, f) for r, _, fs in os.walk(tmp) for f in fs if f == osys.exe("uv")), None)
