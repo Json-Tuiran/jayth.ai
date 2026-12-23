@@ -1,10 +1,11 @@
 # Zona del agente: no perder trabajo, conversaciones, modelos y servicios, el bucle del agente y sus permisos. Un servidor
 # falso hace de modelo (con los cortes, errores y silencios de los de verdad). Sin pantalla, sin internet y sin modelos.
-import os, sys, json, time, shutil, socket, tempfile, threading, unittest
+import os, sys, json, time, atexit, shutil, socket, tempfile, threading, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
-HOME = os.environ.get("JAYTH_HOME") or tempfile.mkdtemp(prefix="jayth_agente_")
-os.environ["JAYTH_HOME"] = HOME
+if not os.environ.get("JAYTH_HOME"):
+    os.environ["JAYTH_HOME"] = tempfile.mkdtemp(prefix="jayth_agente_")
+    atexit.register(shutil.rmtree, os.environ["JAYTH_HOME"], True)       # (solo el perfil que se crea aquí, nunca uno que ya venía)
 os.environ.setdefault("JAYTH_LANG", "es")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
