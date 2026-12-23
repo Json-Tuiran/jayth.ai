@@ -141,11 +141,12 @@ class MusicServer:
     def __init__(self):
         self.proc, self.port, self.mid = None, 0, ""
         self.lock = threading.Lock()
+        self.halt = False                                 # stop(): la canción en marcha se da por cancelada
 
     def running(self, mid=None):
         return self.proc is not None and self.proc.poll() is None and (mid is None or mid == self.mid)
 
-    def start(self, mid, cfg=None, timeout=600):
+    def start(self, mid, cfg=None, timeout=600, stop=None):
         from . import core, voces
         cfg = cfg or core.SET.snapshot()
         if self.running(mid):
@@ -157,9 +158,9 @@ class MusicServer:
                                   "Asistente de configuración…"))
         if not model_ready(mid, cfg):
             raise RuntimeError(tr("El modelo de música aún no está descargado. Descárgalo en Ajustes › Música."))
-        gguf, mmproj = model_files(mid, cfg)
+        fs = model_files(mid, cfg)
         self.port = _free_port()
-        cmd = [exe, "-m", gguf, "-mm", mmproj, "--host", "127.0.0.1", "--port", str(self.port), "-c", str(MUSIC_MODELS[mid]["ctx"]),
+        cmd = [exe, "-m", fs[0], "-mm", fs[1], "--host", "127.0.0.1", "--port", str(self.port), "-c", str(MUSIC_MODELS[mid]["ctx"]),
                "-t", str(int(cfg.get("threads") or os.cpu_count() or 4)), "-np", "1"]
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
         log = open(LOG, "w", encoding="utf-8", errors="replace")
@@ -169,9 +170,13 @@ class MusicServer:
         finally:
             log.close()
         self.mid = mid
-        end = time.time() + timeout
+        proc = self.proc
+        end = time.time() + max(timeout, model_size(mid) / 10e6)      # un disco lento lee unos 10 MB/s
         while time.time() < end:
-            if self.proc.poll() is not None:
+            if self.halt or (stop is not None and stop.is_set()):
+                self.close()
+                raise RuntimeError(tr("Cancelado."))
+            if proc.poll() is not None:
                 break
             try:
                 with urllib.request.urlopen("http://127.0.0.1:%d/health" % self.port, timeout=3) as r:
@@ -199,10 +204,12 @@ class MusicServer:
                       "texto de Jayth) y vuelve a intentarlo.")
         return voces._explain_log(text)
 
-    def generate(self, mid, text, out, seconds=0, cfg=None, seed=-1, stop=None, timeout=7200):
+    def generate(self, mid, text, out, seconds=0, cfg=None, seed=-1, stop=None, timeout=0):
         """Una canción → WAV en `out`. `seconds` limita la duración (0: la que decida el modelo, hasta 6 min)."""
+        timeout = timeout or max(7200, (seconds or 360) * 120)       # un equipo lento necesita su tiempo; se puede cancelar
         with self.lock:
-            port = self.start(mid, cfg)
+            self.halt = False
+            port = self.start(mid, cfg, stop=stop)
             body = {"input": text, "response_format": "wav", "seed": int(seed)}
             fast = fast_mode(cfg)
             if fast:                                     # sin gráfica: menos pasos de difusión y sin partitura previa
@@ -231,6 +238,8 @@ class MusicServer:
                     self.close()                            # cancelar: se corta el servidor
                     raise RuntimeError(tr("Cancelado."))
             self.close()                                    # libera la memoria (varios GB)
+            if self.halt:
+                raise RuntimeError(tr("Cancelado."))
             if "err" in result:
                 raise RuntimeError(result["err"])
             data = result.get("data") or b""
@@ -242,12 +251,23 @@ class MusicServer:
             return out
 
     def close(self):
-        if self.proc is not None and self.proc.poll() is None:
-            osys.kill_tree(self.proc.pid)
-        self.proc = None
+        """Cierra el servidor (solo el proceso que abrió), sin esperar a nada."""
+        proc, self.proc = self.proc, None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()                                 # llama-server no abre otros procesos
+                proc.wait(3)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
 
 SERVER = MusicServer()
+
+
+def stop():
+    """Cancela la canción en marcha, si la hay, y libera su memoria. Es lo que se llama al cerrar Jayth."""
+    SERVER.halt = True
+    SERVER.close()
 
 
 def fast_mode(cfg=None):

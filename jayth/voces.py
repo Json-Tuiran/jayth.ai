@@ -14,7 +14,7 @@ aparte, en su propio puerto, cuando hace falta leer, y lo deja cargado mientras 
 - Servidor por API: cualquier servicio compatible con la API de voz de OpenAI (/v1/audio/speech), por ejemplo un
   llama-server en otro equipo de la oficina. Si admite clonación (llama-server la admite), también lee con Mis voces.
 """
-import os, re, json, time, wave, base64, socket, shutil, threading, subprocess, urllib.request, urllib.error
+import os, re, json, time, wave, base64, socket, shutil, contextlib, threading, subprocess, urllib.request, urllib.error
 from . import paths, osys
 from .i18n import tr
 
@@ -417,24 +417,25 @@ def _explain_log(text):
 class LlamaVoice:
     """El llama-server que genera voz: uno solo, con el modelo de voz elegido, arrancado la primera vez que se lee."""
 
-    IDLE = 600                    # sin leer nada en 10 min se apaga (3 min si queda poca memoria libre)
+    IDLE, STEP = 600, 30          # sin leer nada en 10 min se apaga (3 min si queda poca memoria libre)
 
     def __init__(self):
         self.proc, self.port, self.mid = None, 0, ""
         self.lock = threading.Lock()
         self.last, self.busy = 0.0, 0
+        self.retire = False           # cerrarlo en cuanto termine lo que está haciendo
 
     def _idle(self, proc):
         """Apaga el modelo de voz cuando lleva un rato sin usarse: ocupa ~2,5 GB de memoria y volver a cargarlo
         tarda solo unos segundos."""
         from . import hardware as HW
         while self.proc is proc and proc.poll() is None:
-            time.sleep(30)
+            time.sleep(self.STEP)
             try:
                 free = HW.ram()[1]
             except Exception:
                 free = 0
-            idle = self.IDLE if free >= 4 * 2 ** 30 else 180
+            idle = self.IDLE if free >= 4 * 2 ** 30 else min(self.IDLE, 180)
             if self.busy == 0 and time.time() - self.last > idle and self.lock.acquire(blocking=False):
                 try:
                     if self.proc is proc and self.busy == 0:
@@ -459,9 +460,11 @@ class LlamaVoice:
                                       "Asistente de configuración…, o elige otra voz."))
             if not model_ready(mid, cfg):
                 raise RuntimeError(tr("El modelo de voz aún no está descargado."))
-            gguf, mmproj = model_files(mid, cfg)
+            self.retire = False
+            fs = model_files(mid, cfg)                   # el modelo y, si va aparte, su mmproj
             self.port = _free_port()
-            cmd = [exe, "-m", gguf, "-mm", mmproj, "--host", "127.0.0.1", "--port", str(self.port),
+            cmd = [exe, "-m", fs[0]] + (["-mm", fs[1]] if len(fs) > 1 else []) + \
+                  ["--host", "127.0.0.1", "--port", str(self.port),
                    "-t", str(int(cfg.get("threads") or os.cpu_count() or 4)), "-np", "1"]
             os.makedirs(os.path.dirname(LOG), exist_ok=True)
             log = open(LOG, "w", encoding="utf-8", errors="replace")
@@ -471,9 +474,10 @@ class LlamaVoice:
             finally:
                 log.close()
             self.mid = mid
-            end = time.time() + timeout
+            # un modelo grande en un disco lento (unos 10 MB/s) tarda más que el plazo normal en leerse
+            end = time.time() + max(timeout, sum(os.path.getsize(f) for f in fs) / 10e6)
             while time.time() < end:
-                if self.proc.poll() is not None:
+                if self.proc is None or self.proc.poll() is not None:
                     break
                 try:
                     with urllib.request.urlopen("http://127.0.0.1:%d/health" % self.port, timeout=3) as r:
@@ -542,20 +546,34 @@ class LlamaVoice:
 
     def synth(self, text, lang, out, voice="", ref="", speed=1.0, mid="zonos3", cfg=None):
         """Un trozo de texto → WAV en `out`, con una voz predefinida o clonando `ref` (un WAV)."""
-        self.busy += 1
-        try:
+        with self.using():
             port = self.start(mid, cfg)
             return tts_request("http://127.0.0.1:%d/tts" % port, text, lang, out, voice=voice, ref=ref,
                                speed=speed if VOICE_MODELS[mid].get("speed") else 1.0,
                                loudness=CLONE_LOUDNESS if ref and VOICE_MODELS[mid].get("loudness") else 0.0)
+
+    @contextlib.contextmanager
+    def using(self):
+        """Mientras dura una petición no se apaga por inactividad (diseñar una voz puede tardar muchos minutos)."""
+        self.busy += 1
+        try:
+            yield self
         finally:
             self.busy -= 1
             self.last = time.time()
+            if self.retire and self.busy == 0:
+                self.close()
+
+    def release(self):
+        """Lo cierra sin cortar una lectura en marcha: si está ocupado, al terminar."""
+        self.retire = True
+        if self.busy == 0:
+            self.close()
 
     def close(self):
-        if self.proc is not None and self.proc.poll() is None:
-            osys.kill_tree(self.proc.pid)
-        self.proc = None
+        proc, self.proc, self.retire = self.proc, None, False
+        if proc is not None and proc.poll() is None:
+            osys.kill_tree(proc.pid)
 
 
 LLAMA = LlamaVoice()
@@ -621,7 +639,8 @@ def level_wav(path, target=VOICE_LEVEL, max_gain=8.0):
     return True
 
 
-def tts_request(url, text, lang, out, voice="", ref="", speed=1.0, key="", model="", openai=False, timeout=600, loudness=0.0):
+def tts_request(url, text, lang, out, voice="", ref="", speed=1.0, key="", model="", openai=False, timeout=600, loudness=0.0,
+                seed=None):
     """Pide un audio a un servidor de voz: el /tts de llama-server o, con openai=True, /v1/audio/speech (OpenAI y
     compatibles). Con `ref` se clona esa voz (speaker_ref_b64, si el servidor lo admite)."""
     body = {"input": text, "response_format": "wav"}
@@ -638,6 +657,8 @@ def tts_request(url, text, lang, out, voice="", ref="", speed=1.0, key="", model
         body["speed"] = round(float(speed), 2)
     if loudness and not openai:
         body["loudness"] = float(loudness)
+    if seed is not None:
+        body["seed"] = int(seed)
     headers = {"Content-Type": "application/json", "User-Agent": "Jayth"}
     if key:
         headers["Authorization"] = "Bearer " + key
@@ -665,14 +686,16 @@ def design_voice(description, sample, lang, name, gender="", cfg=None, seed=7):
     """Crea una voz nueva desde una descripción con VoxCPM2: genera una muestra con esa voz y la guarda en Mis voces.
     Devuelve el id de la voz."""
     import tempfile
-    out = os.path.join(tempfile.gettempdir(), "jayth_voz_disenada.wav")
-    port = LLAMA.start("voxcpm2", cfg)
-    body_text = "(%s)%s" % (description.strip().strip("()"), sample.strip())
-    url = "http://127.0.0.1:%d/tts" % port
-    req = urllib.request.Request(url, data=json.dumps({"input": body_text, "response_format": "wav", "seed": seed}).encode("utf-8"),
-                                 headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=900) as r:
-        data = r.read()
-    with open(out, "wb") as f:
-        f.write(data)
-    return add_user_voice(name, out, source="diseño", lang=lang, gender=gender, description=description)
+    fd, out = tempfile.mkstemp(prefix="jayth_voz_", suffix=".wav")
+    os.close(fd)
+    try:
+        with LLAMA.using():
+            port = LLAMA.start("voxcpm2", cfg)
+            tts_request("http://127.0.0.1:%d/tts" % port, "(%s)%s" % (description.strip().strip("()"), sample.strip()), "", out,
+                        timeout=3600, seed=seed)
+        return add_user_voice(name, out, source="diseño", lang=lang, gender=gender, description=description)
+    finally:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
