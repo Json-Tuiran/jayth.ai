@@ -13,46 +13,105 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "bu
 CONTEXT_FILES = ("AGENTS.md", "JAYTH.md", "CLAUDE.md", ".github/copilot-instructions.md", ".cursorrules")
 
 
+def _cut_lines(t, n):
+    """Los primeros n caracteres, acabando en una línea entera si se puede."""
+    if len(t) <= n:
+        return t
+    i = t.rfind("\n", n * 3 // 4, n)
+    return t[:i if i > 0 else n]
+
+
 def context_files(root, limit=6000):
-    """Instrucciones que el proyecto deja para agentes (convenciones AGENTS.md / CLAUDE.md…)."""
-    out, used = [], 0
+    """Instrucciones que el proyecto deja para agentes (convenciones AGENTS.md / CLAUDE.md…). Lo que no cabe se dice, con
+    dónde leer el resto: si no, el modelo daba por completas unas normas cortadas a la mitad."""
+    out, used, seen = [], 0, set()
     for name in CONTEXT_FILES:
         p = os.path.join(root, name)
-        if os.path.isfile(p):
-            try:
-                t = open(p, encoding="utf-8", errors="replace").read().strip()
-            except OSError:
-                continue
-            t = t[: max(0, limit - used)]
-            if t:
-                out.append("### %s\n%s" % (name, t))
-                used += len(t)
-        if used >= limit:
-            break
+        if not os.path.isfile(p):
+            continue
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                t = f.read().strip()
+        except OSError:
+            continue
+        if not t or t in seen:                         # (hay proyectos con el mismo texto en dos archivos)
+            continue
+        seen.add(t)
+        room = max(0, limit - used)
+        if len(t) <= room:
+            out.append("### %s\n%s" % (name, t))
+            used += len(t)
+            continue
+        part = _cut_lines(t, room) if room >= 400 else ""
+        used += len(part)
+        out.append("### %s\n%s" % (name, (part + "\n" if part else "") + "[Jayth: %s. Antes de cambiar nada en este proyecto, léelo %s"
+                   "con read_file.]" % (("aquí solo va el principio; el archivo sigue desde la línea %d" % (part.count("\n") + 2)) if part
+                                        else "no cabe aquí", "desde ahí " if part else "")))
     return "\n\n".join(out)
 
 
 def repo_map(root, max_entries=160, depth=3):
-    """Arbol compacto de la carpeta (para que el modelo conozca la estructura sin gastar pasos)."""
-    lines, count = [], [0]
+    """Árbol compacto de la carpeta (para que el modelo conozca la estructura sin gastar pasos). Se reparte por niveles:
+    primero todo lo de la raíz y luego lo de cada carpeta a partes iguales. Antes una carpeta grande (assets, datos…)
+    gastaba el cupo entero y las que iban detrás, incluidos los archivos de la raíz, no aparecían."""
+    kids, more, left = {}, {}, max_entries
 
-    def walk(d, lvl):
+    def scan(d):
         try:
-            ents = sorted(os.scandir(d), key=lambda e: (not e.is_dir(), e.name.lower()))
+            ents = [e for e in os.scandir(d) if e.name not in SKIP_DIRS and (not e.name.startswith(".") or e.name == ".github")]
         except OSError:
-            return
+            return []
+        out = []
         for e in ents:
-            if count[0] >= max_entries:
-                return
-            if e.name in SKIP_DIRS or (e.name.startswith(".") and e.name not in (".github",)):
-                continue
-            count[0] += 1
-            lines.append("  " * lvl + e.name + ("/" if e.is_dir() else ""))
-            if e.is_dir() and lvl + 1 < depth:
-                walk(e.path, lvl + 1)
-    walk(root, 0)
-    if count[0] >= max_entries:
-        lines.append("… (más archivos; usa list_dir o search_files)")
+            try:
+                out.append((e.name, e.path, e.is_dir()))
+            except OSError:
+                pass
+        return sorted(out, key=lambda x: (not x[2], x[0].lower()))
+    level = [root]
+    for lvl in range(depth):
+        found = [(d, scan(d)) for d in level[:400]]
+        need = {d: min(len(e), 60 if d == root else 25) for d, e in found if e}      # una carpeta enorme no se lleva lo de más abajo
+        quota = {d: 0 for d in need}
+        while left > 0 and need:                       # una ronda tras otra: a cada carpeta, lo mismo mientras quede
+            share = max(1, left // len(need))
+            for d in list(need):
+                n = min(share, need[d], left)
+                quota[d] += n
+                left -= n
+                need[d] -= n
+                if not need[d]:
+                    del need[d]
+                if left <= 0:
+                    break
+        level = []
+        for d, ents in found:
+            n = quota.get(d, 0)
+            files = [e for e in ents if not e[2]]
+            if n < len(ents) and files:                # si no cabe todo, que se vean carpetas y archivos
+                keep = max(1, n // 2) if len(files) >= n // 2 else len(files)
+                ents_in = [e for e in ents if e[2]][:n - keep]
+                shown = ents_in + files[:n - len(ents_in)] if n else []
+            else:
+                shown = ents[:n]
+            kids[d], more[d] = shown, len(ents) - len(shown)
+            level += [e[1] for e in shown if e[2]]
+        if left <= 0:
+            for d in level:
+                kids.setdefault(d, [])
+            break
+    lines = []
+
+    def draw(d, lvl):
+        for name, path, isdir in kids.get(d) or []:
+            lines.append("  " * lvl + name + ("/" if isdir else ""))
+            if isdir:
+                draw(path, lvl + 1)
+        if more.get(d) and (kids.get(d) or lvl == 0):
+            lines.append("  " * lvl + "… (%d más)" % more[d])
+    draw(root, 0)
+    if left <= 0:
+        lines.append("… (hay más archivos; usa list_dir o search_files)")
     return "\n".join(lines)
 
 
@@ -61,10 +120,16 @@ MEMORY = os.path.join(paths.DATA, "memory.md")
 
 
 def memory_text(limit=4000):
+    """Lo último que se guardó, en líneas enteras."""
     try:
-        return open(MEMORY, encoding="utf-8").read().strip()[-limit:]
+        with open(MEMORY, encoding="utf-8") as f:
+            t = f.read().strip()
     except OSError:
         return ""
+    if len(t) <= limit:
+        return t
+    t = t[-limit:]
+    return t[t.find("\n") + 1:]
 
 
 def remember(fact):
@@ -106,7 +171,8 @@ def forget(query):
 # ---------------------------------------------------------------- JSON tolerante (modelos locales a veces se equivocan)
 def repair_json(raw):
     """Intenta convertir argumentos casi-JSON en un dict: bloques ```json```, comas finales, saltos de linea sin escapar,
-    comillas simples y llaves sin cerrar."""
+    comillas simples y llaves sin cerrar. Si acaba a mitad de un texto no se cierra por él: lo que falta se perdería sin
+    que nadie lo supiera (medio archivo guardado como si estuviera entero)."""
     if isinstance(raw, dict):
         return raw
     s = str(raw or "").strip() or "{}"
@@ -118,7 +184,7 @@ def repair_json(raw):
         pass
     s = re.sub(r"^```(?:json)?\s*|\s*```$", "", s)
     s = re.sub(r",\s*([}\]])", r"\1", s)                       # comas finales
-    out, in_str, esc, q = [], False, False, None                # escapar saltos de linea dentro de cadenas
+    out, in_str, esc, q, opened = [], False, False, None, []    # escapar saltos de linea dentro de cadenas
     for ch in s:
         if in_str:
             if esc:
@@ -135,9 +201,15 @@ def repair_json(raw):
                 continue
         elif ch in "\"'":
             in_str, q = True, ch
+        elif ch in "{[":
+            opened.append("}" if ch == "{" else "]")
+        elif ch in "}]" and opened:
+            opened.pop()
         out.append(ch)
     s = "".join(out)
-    for cand in (s, s + "}", s + '"}', s + "]}", s + '"]}'):   # llaves sin cerrar (respuesta cortada)
+    if in_str and q == '"':
+        raise ValueError("llegaron cortados, a mitad de un texto")
+    for cand in (s, s + "".join(reversed(opened)), s + "}"):    # solo faltan llaves
         try:
             v = json.loads(cand)
             if isinstance(v, dict):
@@ -179,92 +251,265 @@ def sampling_for(title, thinking):
 
 # ---------------------------------------------------------------- puntos de restauracion (deshacer cambios del agente)
 CK_DIR = os.path.join(paths.DATA, "checkpoints")
+ASIDE = "_quitados"           # dentro de la carpeta de la conversación: lo que se quitó al deshacer, por si hacía falta
 
 
-def snapshot(sid, cid, files):
-    """Guarda el estado previo de los archivos que una accion va a cambiar."""
+def _copy_limit():
+    """Hasta qué tamaño se copia un archivo antes de cambiarlo: según el disco libre, no una cifra fija para todos."""
+    try:
+        os.makedirs(CK_DIR, exist_ok=True)
+        return max(50_000_000, min(2_000_000_000, shutil.disk_usage(CK_DIR).free // 20))
+    except OSError:
+        return 50_000_000
+
+
+def _ck_meta(sid, cid):
+    try:
+        with open(os.path.join(CK_DIR, sid, cid, "meta.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _ck_write(d, meta):
+    tmp = os.path.join(d, "meta.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(meta, f)
+    os.replace(tmp, os.path.join(d, "meta.json"))
+
+
+def snapshot(sid, cid, files, move=False):
+    """Guarda el estado previo de los archivos que una accion va a cambiar. move: la acción mueve files[0] a files[1]
+    (deshacerla es llevarlo de vuelta, no borrar el destino). Devuelve True si con esto la acción se podrá deshacer: de una
+    carpeta o de un archivo enorme no hay copia, y entonces no se ofrece un «Deshacer» que no haría nada."""
     d = os.path.join(CK_DIR, sid, cid)
     os.makedirs(d, exist_ok=True)
-    meta = []
+    meta, limit, whole = [], _copy_limit(), bool(files)
     for i, p in enumerate(files):
         p = os.path.normpath(p)
-        entry = {"path": p, "existed": os.path.exists(p), "dir": os.path.isdir(p)}
-        if entry["existed"] and not entry["dir"] and os.path.getsize(p) <= 50_000_000:
-            shutil.copy2(p, os.path.join(d, "%d.bak" % i))
-            entry["copy"] = "%d.bak" % i
+        entry = {"path": p, "existed": os.path.lexists(p), "dir": os.path.isdir(p)}
+        if entry["existed"]:
+            try:
+                if not entry["dir"] and os.path.getsize(p) <= (50_000_000 if move else limit):
+                    shutil.copy2(p, os.path.join(d, "%d.bak" % i))
+                    entry["copy"] = "%d.bak" % i
+            except OSError:                    # en uso, sin permiso o sin sitio: las demás copias siguen valiendo
+                pass
+        if entry["existed"] and not entry.get("copy") and not move:
+            whole = False
         meta.append(entry)
-    with open(os.path.join(d, "meta.json"), "w", encoding="utf-8") as f:
-        json.dump({"files": meta, "ts": time.time()}, f)
+    _ck_write(d, dict({"files": meta, "ts": time.time()}, **({"move": True} if move and len(meta) == 2 else {})))
+    return whole
+
+
+def _move_of(meta):
+    """(entrada de origen, entrada de destino) si la acción movió algo, o None. Las copias de versiones anteriores no lo
+    apuntaban, pero solo un movimiento deja dos archivos con el primero existente y el segundo no."""
+    f = meta.get("files") or []
+    if len(f) == 2 and (meta.get("move") or (f[0].get("existed") and not f[1].get("existed"))):
+        return f[0], f[1]
+    return None
+
+
+def _aside_path(sid, cid, p):
+    d = os.path.join(CK_DIR, sid, ASIDE, "%s_%s" % (time.strftime("%Y%m%d_%H%M%S"), re.sub(r"[^\w-]", "_", str(cid))[:40]))
+    os.makedirs(d, exist_ok=True)
+    out, n = os.path.join(d, os.path.basename(p) or "archivo"), 1
+    while os.path.lexists(out):
+        n += 1
+        out = os.path.join(d, "%d_%s" % (n, os.path.basename(p)))
+    return out
+
+
+def _tree_size(p, limit):
+    """Bytes de un archivo o carpeta; deja de contar al pasar de limit."""
+    if not os.path.isdir(p):
+        return os.path.getsize(p)
+    n = 0
+    for r, _d, fs in os.walk(p):
+        for f in fs:
+            try:
+                n += os.path.getsize(os.path.join(r, f))
+            except OSError:
+                pass
+        if n > limit:
+            break
+    return n
+
+
+def _take_away(sid, cid, p):
+    """Quita algo que creó el agente sin que se pierda (el usuario pudo cambiarlo después): queda guardado con las copias de
+    la conversación o, si es enorme, en la papelera. True si ya no está en su sitio; si no se pudo guardar, no se toca."""
+    limit = _copy_limit()
+    try:
+        if os.path.islink(p):
+            os.remove(p)
+            return True
+        if _tree_size(p, limit) <= limit:
+            shutil.move(p, _aside_path(sid, cid, p))
+            return True
+    except OSError:
+        if not os.path.lexists(p):
+            return True
+    return osys.trash(p)
+
+
+def _restore(sid, cid, meta, only=None):
+    """Aplica una copia. only: solo esas rutas (normalizadas). Devuelve (rutas restauradas, entradas que no se pudieron)."""
+    d = os.path.join(CK_DIR, sid, cid)
+    key = lambda e: os.path.normcase(os.path.normpath(e["path"]))
+    done, left = [], []
+    mv = _move_of(meta)
+    if mv:
+        src, dst = mv[0]["path"], mv[1]["path"]
+        if only is not None and not {key(mv[0]), key(mv[1])} & only:
+            return [], list(meta["files"])
+        if os.path.lexists(dst) and not os.path.lexists(src):
+            try:
+                os.makedirs(os.path.dirname(src), exist_ok=True)
+                shutil.move(dst, src)
+                return [src, dst], []
+            except OSError:
+                return [], list(meta["files"])
+        if mv[0].get("copy") and not os.path.lexists(src):       # copia antigua de un archivo movido que ya no está en el destino
+            meta = dict(meta, files=[mv[0]])
+        else:
+            return [], list(meta["files"])
+    for e in meta["files"]:
+        p = e["path"]
+        if only is not None and key(e) not in only:
+            left.append(e)
+            continue
+        try:
+            if e.get("copy"):
+                bak = os.path.join(d, e["copy"])
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                if os.path.isfile(p) and not _same_file(p, bak):
+                    try:                                         # lo que hay ahora puede llevar cambios del usuario
+                        shutil.copy2(p, _aside_path(sid, cid, p))
+                    except OSError:
+                        pass
+                shutil.copy2(bak, p)
+                done.append(p)
+            elif not e["existed"] and os.path.lexists(p):        # lo creó el agente: se quita (queda guardado)
+                if _take_away(sid, cid, p):
+                    done.append(p)
+                else:
+                    left.append(e)
+        except OSError:
+            left.append(e)
+    return done, left
+
+
+def _same_file(a, b):
+    try:
+        import filecmp
+        return filecmp.cmp(a, b, shallow=False)
+    except OSError:
+        return False
 
 
 def undo(sid, cid):
-    """Restaura los archivos al estado anterior a la accion. Devuelve la lista de rutas restauradas."""
-    d = os.path.join(CK_DIR, sid, cid)
-    try:
-        meta = json.load(open(os.path.join(d, "meta.json"), encoding="utf-8"))
-    except (OSError, ValueError):
+    """Restaura los archivos al estado anterior a la accion. Devuelve la lista de rutas restauradas. Nunca borra nada de lo
+    que no quede copia: lo movido vuelve a su sitio y lo que creó el agente se aparta (ver _take_away)."""
+    meta = _ck_meta(sid, cid)
+    if meta is None:
         return []
-    done = []
-    for e in meta["files"]:
-        p = e["path"]
-        if e.get("copy"):
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            shutil.copy2(os.path.join(d, e["copy"]), p)
-            done.append(p)
-        elif not e["existed"] and os.path.exists(p):
-            (shutil.rmtree if os.path.isdir(p) else os.remove)(p)    # lo creo el agente: se quita
-            done.append(p)
-    shutil.rmtree(d, ignore_errors=True)
+    done, left = _restore(sid, cid, meta)
+    d = os.path.join(CK_DIR, sid, cid)
+    if left and any(e.get("copy") for e in left):                # algún archivo estaba en uso: su copia se queda para reintentarlo
+        _ck_write(d, dict(meta, files=left))
+    else:
+        shutil.rmtree(d, ignore_errors=True)
     return done
 
 
 def undo_file(sid, cids, path):
     """Devuelve un solo archivo a su estado de antes de la primera de esas acciones (en orden); las demás dejan de poder
     deshacerlo. Devuelve (ruta restaurada o None, ids de las acciones que ya no tienen nada que deshacer)."""
-    key = os.path.normcase(os.path.normpath(path))
-    first, emptied, seen = None, [], False
-    for cid in cids:
-        d = os.path.join(CK_DIR, sid, cid)
-        try:
-            meta = json.load(open(os.path.join(d, "meta.json"), encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        mine = [e for e in meta["files"] if os.path.normcase(os.path.normpath(e["path"])) == key]
-        if not mine:
-            continue
-        if not seen:                               # el estado más antiguo: el de antes de la respuesta
-            seen = True
-            e = mine[0]
-            p = e["path"]
-            if e.get("copy"):
-                os.makedirs(os.path.dirname(p), exist_ok=True)
-                shutil.copy2(os.path.join(d, e["copy"]), p)
-                first = p
-            elif not e["existed"]:
-                if os.path.exists(p):
-                    (shutil.rmtree if os.path.isdir(p) else os.remove)(p)
-                first = p
-        rest = [e for e in meta["files"] if e not in mine]
+    norm = lambda p: os.path.normcase(os.path.normpath(p))
+    keys, metas = {norm(path)}, [(c, _ck_meta(sid, c)) for c in cids]
+    metas = [(c, m) for c, m in metas if m]
+    for _ in metas:                                # si el archivo se movió, cuentan sus dos nombres (y los de antes)
+        for _c, m in metas:
+            mv = _move_of(m)
+            if mv and {norm(mv[0]["path"]), norm(mv[1]["path"])} & keys:
+                keys |= {norm(mv[0]["path"]), norm(mv[1]["path"])}
+    mine = [(c, m) for c, m in metas if any(norm(e["path"]) in keys for e in m["files"])]
+    if not mine:
+        return None, []
+    first, emptied = None, []
+    if len(keys) > 1:                              # con movimientos: se desanda paso a paso, del último al primero
+        todo = list(reversed(mine))
+    else:                                          # sin ellos basta el estado más antiguo: el de antes de la respuesta
+        todo = mine[:1]
+    for c, m in todo:
+        done, _left = _restore(sid, c, m, keys)
+        first = (done[0] if done else first)
+    if first is None:                              # ya estaba como antes (el agente lo creó y el usuario lo borró)
+        e = next(e for e in mine[0][1]["files"] if norm(e["path"]) in keys)
+        first = e["path"] if not e.get("existed") and not os.path.lexists(e["path"]) else None
+        if first is None:
+            return None, []
+    for c, m in mine:
+        rest = [] if _move_of(m) else [e for e in m["files"] if norm(e["path"]) not in keys]
+        d = os.path.join(CK_DIR, sid, c)
         if rest:
-            meta["files"] = rest
-            with open(os.path.join(d, "meta.json"), "w", encoding="utf-8") as f:
-                json.dump(meta, f)
+            _ck_write(d, dict(m, files=rest))
         else:
             shutil.rmtree(d, ignore_errors=True)
-            emptied.append(cid)
+            emptied.append(c)
     return first, emptied
 
 
 def snapshot_files(sid, cid):
     """Archivos que guarda la copia de una acción ({path, existed, copy…}); [] si ya no hay copia."""
-    try:
-        return json.load(open(os.path.join(CK_DIR, sid, cid, "meta.json"), encoding="utf-8")).get("files") or []
-    except (OSError, ValueError):
-        return []
+    return (_ck_meta(sid, cid) or {}).get("files") or []
 
 
 def has_snapshot(sid, cid):
     return os.path.isfile(os.path.join(CK_DIR, sid, cid, "meta.json"))
+
+
+def drop_snapshots(sid):
+    """Las copias de una conversación que se borra se van con ella."""
+    if sid and re.fullmatch(r"[\w-]+", str(sid)):
+        shutil.rmtree(os.path.join(CK_DIR, str(sid)), ignore_errors=True)
+
+
+def prune_snapshots(alive, days=60, keep_bytes=None):
+    """Limpieza de las copias para deshacer (antes no se borraban nunca y llenaban el disco): fuera las de conversaciones
+    que ya no existen, las de hace más de `days` días y, si entre todas pasan de keep_bytes, las más antiguas."""
+    now, items = time.time(), []
+    if keep_bytes is None:
+        try:
+            keep_bytes = max(2_000_000_000, shutil.disk_usage(CK_DIR).total // 50)
+        except OSError:
+            return 0
+    gone = 0
+    try:
+        sids = [e for e in os.scandir(CK_DIR) if e.is_dir()]
+    except OSError:
+        return 0
+    for s in sids:
+        try:
+            if s.name not in alive and now - s.stat().st_mtime > 2 * 86400:      # (dos días: pudo crearla otra copia de Jayth)
+                shutil.rmtree(s.path, ignore_errors=True)
+                gone += 1
+                continue
+            groups = [e for e in os.scandir(s.path) if e.is_dir()]
+            groups = [e for g in groups for e in (os.scandir(g.path) if g.name == ASIDE else [g]) if e.is_dir()]
+            for e in groups:
+                items.append((e.stat().st_mtime, _tree_size(e.path, 1 << 62), e.path))
+        except OSError:
+            continue
+    total = 0
+    for t, size, p in sorted(items, reverse=True):               # de la más nueva a la más antigua
+        total += size
+        if now - t > days * 86400 or total > keep_bytes:
+            shutil.rmtree(p, ignore_errors=True)
+            gone += 1
+    return gone
 
 
 # ---------------------------------------------------------------- procesos en segundo plano (servidores de desarrollo, etc.)
@@ -498,7 +743,7 @@ class MCPServer:
             self._stderr.append(line.decode("utf-8", "replace").strip())
             del self._stderr[:-30]
 
-    def request(self, method, params, timeout=120):
+    def request(self, method, params, timeout=120, stop=None):
         with self._lock:
             self._id += 1
             rid = self._id
@@ -510,6 +755,9 @@ class MCPServer:
             while not w["ev"].wait(0.25):
                 if not self.alive():
                     raise MCPError(self._died())
+                if stop is not None and stop.is_set():       # «Parar»: se le dice al conector y no se espera más
+                    self._send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": rid, "reason": "stop"}})
+                    raise MCPError("Cancelado por el usuario.")
                 if time.time() > end:
                     raise MCPError(tr("El conector %s no respondió a %s en %d s.") % (self.name, method, timeout))
         finally:
@@ -520,11 +768,11 @@ class MCPServer:
             raise MCPError(w["msg"]["error"].get("message", "error"))
         return w["msg"].get("result", {})
 
-    def call(self, tool, arguments):
+    def call(self, tool, arguments, stop=None):
         if not self.alive():                       # se cayo: un reintento arrancandolo de nuevo
             self.stop()
             self.start()
-        return tool_result(self.request("tools/call", {"name": tool, "arguments": arguments}, timeout=300))
+        return tool_result(self.request("tools/call", {"name": tool, "arguments": arguments}, timeout=300, stop=stop))
 
     def stop(self):
         if self.proc and self.proc.poll() is None:
@@ -610,7 +858,7 @@ class MCPHttpServer:
         self.tools = list_all_tools(self)
         return self.tools
 
-    def call(self, tool, arguments):
+    def call(self, tool, arguments, stop=None):
         try:
             return tool_result(self.request("tools/call", {"name": tool, "arguments": arguments}, timeout=300))
         except MCPError as e:
