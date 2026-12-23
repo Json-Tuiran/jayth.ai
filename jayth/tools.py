@@ -4,7 +4,7 @@
 directamente y, en macOS y Linux, mss + pynput (ver control_posix)."""
 import os, re, sys, json, time, html, struct, zlib, ctypes, hashlib, shutil, tempfile, subprocess, threading, base64
 import urllib.request, urllib.parse, urllib.error
-from collections import OrderedDict, deque
+from collections import Counter, OrderedDict, deque
 from . import osys
 from .i18n import tr
 from .permisos import DANGER_KINDS, danger_kind, is_dangerous, is_private as _private, opens_program, private_filter   # noqa: F401 (y agent.py)
@@ -175,11 +175,32 @@ ARG_ALIASES = {
     "source": ("src", "from", "from_path", "old_path", "origen"),
     "dest": ("dst", "destination", "to", "to_path", "new_path", "target", "destino"),
     "depth": ("max_depth", "levels"),
+    "paths": ("files", "file_paths", "filenames"),
+    "glob": ("include", "file_pattern", "file_glob", "files_glob", "filter"),
+    "mode": ("output_mode",),
+    "context": ("context_lines", "-C", "around"),
+    "max_results": ("num_results", "head_limit", "max", "count", "limit", "n"),
+    "edits": ("changes", "replacements"),
+    "cwd": ("workdir", "working_directory", "working_dir", "directory"),
+    "start": ("offset", "from_char"),
+    "pages": ("page", "sheet", "sheets", "slides", "page_range", "hoja", "paginas"),
+    "wait_for": ("wait_text", "until"),
+    "wait": ("wait_seconds", "timeout", "seconds"),
+    "keys": ("key", "combo", "shortcut", "teclas"),
+    "index": ("element", "element_id", "ref", "number", "idx", "indice"),
+    "amount": ("clicks", "delta", "dy"),
+    "window": ("title", "window_title", "ventana"),
+    "title": ("window", "window_title", "name", "titulo"),
+    "topic": ("query", "question", "q", "tema"),
+    "task": ("prompt", "description", "instructions", "id", "name", "tarea"),
+    "prompt": ("instructions", "task", "description"),
+    "service": ("name", "id", "servicio"),
     "timeout": ("timeout_seconds", "timeout_s", "timeout_sec"),
     "background": ("run_in_background", "bg", "detach", "async"),
     "replace_all": ("all", "global", "replaceall"),
     "items": ("todos", "plan", "steps", "tasks"),
     "question": ("prompt", "message", "pregunta"),
+    "text": ("value", "string", "content", "texto"),
     "fact": ("text", "content", "memory", "note", "dato", "hecho"),
     "id": ("process_id", "command_id", "bg_id", "pid"),
     "seconds": ("secs", "duration", "time", "segundos"),
@@ -1433,6 +1454,9 @@ def pip_hint(out, cmd):
             "del módulo.]" % (mod, mod))
 
 
+REPLACE_MAX = 300             # archivos que cambia una sola llamada: los mismos de los que se guarda copia para deshacerla (agent._files_of)
+
+
 def replace_plan(a, ctx):
     """Qué cambiaría replace_in_files: [(ruta, texto nuevo, cómo estaba guardado, nº de reemplazos, [(línea, antes, después)])],
     archivos revisados, {motivo: [archivos que no se miraron]}. No escribe nada."""
@@ -1490,15 +1514,12 @@ def replace_plan(a, ctx):
 
 
 @tool("replace_in_files", "write",
-      "Reemplaza un texto en todos los archivos de una carpeta cuyo nombre encaje con un filtro: para renombrar una función, "
-      "una clase, un módulo o una constante en todo el proyecto de una vez, en lugar de un edit_file por archivo. Busca el "
-      "texto tal cual y como palabra completa (no toca «total_final» al cambiar «total»); con regex=true, 'pattern' es una "
-      "expresión regular y 'replacement' admite \\1. Con preview=true no cambia nada: solo dice qué cambiaría. No renombra "
-      "archivos (para eso, move_path). El usuario puede deshacerlo.",
-      {"pattern": S("Texto a buscar (o expresión regular con regex=true)"), "replacement": S("Texto nuevo"),
-       "glob": S("Filtro de nombre, ej. *.py (por defecto, todos los archivos de texto)"), "path": S("Carpeta base (por defecto, la de trabajo)"),
+      "Reemplaza un texto en todos los archivos de una carpeta: renombrar de una vez una función, una clase o una constante en todo el "
+      "proyecto. Solo palabras completas («total» no toca «total_final»), salvo con regex o whole_word=false. No renombra archivos.",
+      {"pattern": S("Texto a buscar"), "replacement": S("Texto nuevo; con regex admite \\1"),
+       "glob": S("Solo estos archivos: *.py, src/**/*.ts (por defecto, todos los de texto)"), "path": S("Carpeta (por defecto, la de trabajo)"),
        "regex": B("'pattern' es una expresión regular"), "whole_word": B("Solo palabras completas (por defecto sí, salvo con regex)"),
-       "case_sensitive": B("Distinguir mayúsculas y minúsculas (por defecto sí)"), "preview": B("Solo mostrar qué cambiaría, sin tocar nada")},
+       "case_sensitive": B("Distinguir mayúsculas (por defecto sí)"), "preview": B("Solo decir qué cambiaría")},
       ["pattern", "replacement"])
 def replace_in_files(a, ctx):
     plan, seen, skipped = replace_plan(a, ctx)
@@ -1507,9 +1528,11 @@ def replace_in_files(a, ctx):
     note = _skipped_note(skipped, short)
     if not plan:
         return "Sin coincidencias de «%s» (revisados %d archivos): no se cambió nada.%s" % (a.get("pattern"), seen, note)
-    if len(plan) > 2000:
-        raise ToolError("Cambiaría %d archivos: demasiados para un solo reemplazo. Acota con glob o path." % len(plan))
     preview = truthy(a.get("preview"))
+    if len(plan) > REPLACE_MAX and not preview:
+        tops = Counter(os.path.relpath(p[0], ctx.path(a.get("path") or ".")).replace("\\", "/").split("/")[0] for p in plan).most_common(8)
+        raise ToolError("Cambiaría %d archivos y de una vez se pueden cambiar %d (los que se pueden deshacer). Hazlo por partes con path o glob: %s." % (
+            len(plan), REPLACE_MAX, ", ".join("%s (%d)" % t for t in tops)))
     if not preview:
         done, failed = [], []                          # uno de solo lectura a mitad no deja el resto a medias ni en silencio
         for one in plan:
@@ -1665,6 +1688,10 @@ def run_command(a, ctx):
         time.sleep(0.1)
     if why:
         _kill_tree(p.pid)
+        try:
+            p.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
     th.join(2)
     if not th.is_alive():
         p.stdout.close()
@@ -1754,13 +1781,24 @@ def open_target(a, ctx):
     return "Abierto: " + t
 
 
-@tool("wait", "read", "Espera unos segundos (por ejemplo a que cargue una ventana).", {"seconds": I("Segundos (1-30)")}, ["seconds"])
+@tool("wait", "read", "Espera unos segundos, o hasta que se abra una ventana. (Para procesos en segundo plano, command_output con wait; para "
+      "páginas, browser_read con wait_for.)",
+      {"seconds": I("Segundos (hasta 120)"), "window": S("Seguir en cuanto haya una ventana con esto en el título")}, ["seconds"])
 def wait(a, ctx):
-    s = min(max(float(a.get("seconds") or 1), 0.1), 30)
-    end = time.time() + s
-    while time.time() < end and not ctx.stop.is_set():
-        time.sleep(0.1)
-    return "Esperé %.1fs" % s
+    try:
+        s = float(a.get("seconds") or 1)
+    except (TypeError, ValueError):
+        s = whole(a.get("seconds")) or 1
+    t0, s, q = time.time(), min(max(s, 0.1), 120), str(a.get("window") or "").strip()
+    while time.time() - t0 < s and not ctx.stop.is_set():
+        if q:
+            title = _find_window(q)[1]
+            if title:
+                return "Ya está la ventana «%s» (%.1f s)." % (title, time.time() - t0)
+        time.sleep(0.3 if q else 0.1)
+    if q:
+        raise ToolError("Tras %d s: %s" % (s, _no_window_msg(q)))
+    return "Esperé %.1fs" % (time.time() - t0)
 
 
 # ---------------------------------------------------------------- web
@@ -2370,6 +2408,31 @@ def screen_size():
     return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
 
 
+def _desk():
+    """El escritorio entero, con todas sus pantallas (x, y, ancho, alto). Una pantalla a la izquierda de la principal tiene x negativas."""
+    if osys.WIN:
+        _dpi()
+        x, y, w, h = (user32.GetSystemMetrics(k) for k in (76, 77, 78, 79))
+        if w > 0 and h > 0:
+            return x, y, w, h
+    return (0, 0) + tuple(screen_size())
+
+
+def _screens():
+    """[(x, y, ancho, alto)] de cada pantalla, la principal primero (solo Windows; en los demás, la principal)."""
+    if not osys.WIN:
+        return [(0, 0) + tuple(screen_size())]
+    _dpi()
+    out = []
+    cb_t = ctypes.WINFUNCTYPE(wintypes.BOOL, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+
+    def cb(_m, _dc, r, _lp):
+        out.append((r.contents.left, r.contents.top, r.contents.right - r.contents.left, r.contents.bottom - r.contents.top))
+        return True
+    user32.EnumDisplayMonitors(None, None, cb_t(cb), 0)
+    return sorted(out, key=lambda r: (r[:2] != (0, 0), r)) or [(0, 0) + tuple(screen_size())]
+
+
 def capture(max_w=1024, rect=None, zoom=False):
     """PNG reducido de la pantalla o de una zona (x, y, ancho, alto): (png, ancho_img, alto_img, ancho_real, alto_real).
     zoom: una zona pequeña se amplía (hasta el doble) para leer texto menudo."""
@@ -2413,7 +2476,8 @@ def _cursor():
 
 def _failsafe():
     x, y = _cursor()
-    if x <= 0 and y <= 0 and not (not osys.WIN and PX._wayland()):     # (en Wayland no se puede leer el ratón: sirve «Parar»)
+    left, top = _desk()[:2]
+    if ((x, y) == (0, 0) or (x <= left and y <= top)) and not (not osys.WIN and PX._wayland()):     # (en Wayland no se puede leer el ratón: sirve «Parar»)
         raise Abort(tr("Failsafe: el ratón está en la esquina superior izquierda; se detuvo el agente."))
     if PAUSED.is_set():                              # el usuario pulsó «Pausar» en el aviso: espera a que pulse «Seguir»
         run = CONTROL_RUN
@@ -2429,10 +2493,9 @@ def _real(ctx, x, y):
     if not ctx.scale:              # sin captura en esta tarea las coordenadas no señalan nada: el clic caería a ciegas
         raise ToolError("Aún no hay ninguna captura en esta tarea, así que esas coordenadas no corresponden a nada de la "
                         "pantalla. Haz antes una captura (screenshot) o usa ui_elements y click_element.")
-    W, H = screen_size()
-    sc = ctx.scale or (W / min(W, 1024))
+    X, Y, W, H = _desk()
     ox, oy = getattr(ctx, "origin", None) or (0, 0)
-    return max(3, min(W - 3, round(ox + float(x) * sc))), max(3, min(H - 3, round(oy + float(y) * sc)))
+    return max(X + 3, min(X + W - 3, round(ox + float(x) * ctx.scale))), max(Y + 3, min(Y + H - 3, round(oy + float(y) * ctx.scale)))
 
 
 def _find_window(q):
@@ -2462,11 +2525,7 @@ def _window_rect(hwnd, title):
         time.sleep(0.5)
         return PX.window_rect(hwnd, title)
     _dpi()
-    if user32.IsIconic(hwnd):
-        user32.ShowWindow(hwnd, 9)
-    _key(0x12, False), _key(0x12, True)
-    user32.SetForegroundWindow(hwnd)
-    time.sleep(0.5)                                  # que termine de dibujarse delante
+    _to_front(hwnd)
     r = wintypes.RECT()
     try:                                             # borde visible, sin la sombra de Windows 10/11
         got = ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(r), ctypes.sizeof(r)) == 0
@@ -2474,15 +2533,32 @@ def _window_rect(hwnd, title):
         got = False
     if not got:
         user32.GetWindowRect(hwnd, ctypes.byref(r))
-    W, H = screen_size()
-    x0, y0, x1, y1 = max(0, r.left), max(0, r.top), min(W, r.right), min(H, r.bottom)
-    if x1 - x0 < 20 or y1 - y0 < 20:                 # fuera de la pantalla principal: se captura la pantalla entera
+    X, Y, W, H = _desk()
+    x0, y0, x1, y1 = max(X, r.left), max(Y, r.top), min(X + W, r.right), min(Y + H, r.bottom)
+    if x1 - x0 < 20 or y1 - y0 < 20:                 # fuera de todas las pantallas: se captura la principal
         return None
     return x0, y0, x1 - x0, y1 - y0
 
 
+def _to_front(hwnd):
+    """Trae la ventana al frente (Windows) y espera a que de verdad lo esté. False si Windows no lo permitió."""
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)
+    if user32.GetForegroundWindow() != hwnd:
+        _key(0x12, False), _key(0x12, True)          # sin una tecla de por medio, Windows no deja cambiar la ventana activa
+        user32.SetForegroundWindow(hwnd)
+    end = time.time() + 1.5
+    while time.time() < end:
+        if user32.GetForegroundWindow() == hwnd:
+            time.sleep(0.2)                          # que termine de dibujarse delante
+            return True
+        time.sleep(0.05)
+    return False
+
+
 def _win(q, ctx, wait=6):
     """(id, título) de la ventana pedida; espera unos segundos por si el programa aún está abriendo."""
+    UIA.warm()
     hwnd, title = _find_window(q)
     end = time.time() + wait
     while hwnd is None and time.time() < end and not ctx.stop.is_set():
@@ -2532,21 +2608,20 @@ def _zone(ctx, z):
         x, y, w, h = vals[:4]
     except (ValueError, TypeError):
         raise ToolError("zoom debe ser «x,y,ancho,alto» en píxeles de la última captura, p. ej. «100,200,300,150».")
-    W, H = screen_size()
-    sc = ctx.scale or (W / min(W, 1024))
+    X, Y, W, H = _desk()
+    sc = ctx.scale or (screen_size()[0] / min(screen_size()[0], 1024))
     ox, oy = getattr(ctx, "origin", None) or (0, 0)
-    x0, y0 = max(0, round(ox + x * sc)), max(0, round(oy + y * sc))
-    x1, y1 = min(W, round(ox + (x + w) * sc)), min(H, round(oy + (y + h) * sc))
+    x0, y0 = max(X, round(ox + x * sc)), max(Y, round(oy + y * sc))
+    x1, y1 = min(X + W, round(ox + (x + w) * sc)), min(Y + H, round(oy + (y + h) * sc))
     if x1 - x0 < 8 or y1 - y0 < 8:
         raise ToolError("La zona a ampliar es demasiado pequeña o queda fuera de la pantalla.")
     return x0, y0, x1 - x0, y1 - y0
 
 
-@tool("screenshot", "control", "Captura la pantalla, solo una ventana (window) o amplía una zona de la última captura (zoom, para leer texto "
-      "pequeño). El usuario también ve la captura en el chat. Las coordenadas de click/drag/scroll son píxeles de la última imagen.",
-      {"window": S("Parte del título de una ventana: la trae al frente y captura solo esa ventana (opcional)"),
-       "zoom": S("Zona de la última captura a ampliar: «x,y,ancho,alto» (opcional)"),
-       "save_to": S("Guardar además la imagen en este archivo .png (opcional)")})
+@tool("screenshot", "control", "Captura la pantalla o solo una ventana, o amplía una zona de la última captura. Las coordenadas de click, drag y scroll "
+      "son píxeles de la última imagen. El usuario también la ve.",
+      {"window": S("Parte del título de una ventana: la trae al frente y captura solo esa"), "screen": I("Número de pantalla, si hay varias (1 = la principal)"),
+       "zoom": S("Zona de la última captura a ampliar, para leer texto pequeño: «x,y,ancho,alto»"), "save_to": S("Guardarla también en este archivo .png")})
 def screenshot(a, ctx):
     r = _screenshot(a, ctx)
     if a.get("save_to") and isinstance(r, dict) and r.get("image"):
@@ -2563,12 +2638,16 @@ def screenshot(a, ctx):
 def _screenshot(a, ctx):
     _failsafe()
     q = str(a.get("window") or "").strip()
-    rect, title = None, ""
+    rect, title, every, k = None, "", _screens(), whole(a.get("screen")) or 1
     if a.get("zoom"):
         rect = _zone(ctx, a["zoom"])
     elif q:
         hwnd, title = _win(q, ctx)
         rect = _window_rect(hwnd, title)
+    elif k > 1:
+        if k > len(every):
+            raise ToolError("No hay pantalla %d: aquí %s." % (k, "solo hay una" if len(every) == 1 else "hay %d" % len(every)))
+        rect = every[k - 1]
     if not osys.WIN:                                 # en Windows el brillo no sale en las capturas; aquí se aparta un instante
         _ui("hide")
         time.sleep(0.15)
@@ -2583,9 +2662,12 @@ def _screenshot(a, ctx):
     if a.get("zoom"):
         return {"text": "Zona ampliada (%dx%d). Las coordenadas de click/drag ahora son píxeles de esta imagen." % (tw, th), "image": png}
     if rect:
-        return {"text": "Captura de la ventana «%s» (%dx%d). Las coordenadas de click/scroll son píxeles de esta imagen." % (title, tw, th), "image": png}
+        return {"text": "Captura de %s (%dx%d). Las coordenadas de click/scroll son píxeles de esta imagen." % (
+            "la ventana «%s»" % title if title else "la pantalla %d de %d" % (k, len(every)), tw, th), "image": png}
     cx, cy = _here()
     note = (" No pude saber dónde está la ventana «%s»: es la pantalla entera." % title) if q else ""
+    if len(every) > 1:
+        note += " Hay %d pantallas y esta es la principal: las otras, con screen=2…" % len(every)
     return {"text": "Captura %dx%d (pantalla real %dx%d). Ratón en (%d,%d).%s" % (tw, th, W, H, cx / ctx.scale, cy / ctx.scale, note), "image": png}
 
 
@@ -2706,10 +2788,9 @@ def _press_at(x, y, button="left", double=False, keys=None):
     time.sleep(0.4)
 
 
-@tool("click", "control", "Mueve el ratón a (x,y) de la última captura y hace clic. keys: teclas a mantener pulsadas (p. ej. «shift» "
-      "o «ctrl» para seleccionar varios).",
+@tool("click", "control", "Hace clic en (x,y) de la última captura.",
       {"x": I("X en la captura"), "y": I("Y en la captura"), "button": S("left (por defecto), right o middle"), "double": B("Doble clic"),
-       "keys": S("Teclas pulsadas durante el clic: shift, ctrl, alt… (opcional)")}, ["x", "y"])
+       "keys": S("Teclas pulsadas durante el clic: shift, ctrl, alt…")}, ["x", "y"])
 def click(a, ctx):
     _failsafe()
     x, y = _real(ctx, a["x"], a["y"])
@@ -2718,8 +2799,7 @@ def click(a, ctx):
     return "Clic %s%s en (%s,%s)" % (a.get("button") or "left", (" con " + a["keys"]) if a.get("keys") else "", a["x"], a["y"])
 
 
-@tool("drag", "control", "Arrastra con el ratón de (x1,y1) a (x2,y2) de la última captura: mover archivos o ventanas, seleccionar texto, "
-      "deslizadores, dibujar…",
+@tool("drag", "control", "Arrastra con el ratón de (x1,y1) a (x2,y2) de la última captura.",
       {"x1": I("X inicial"), "y1": I("Y inicial"), "x2": I("X final"), "y2": I("Y final"), "button": S("left (por defecto) o right")},
       ["x1", "y1", "x2", "y2"])
 def drag(a, ctx):
@@ -2754,7 +2834,7 @@ def move_mouse(a, ctx):
 
 
 @tool("scroll", "control", "Gira la rueda del ratón (positivo = arriba, negativo = abajo).",
-      {"amount": I("Pasos de rueda, ej. -5"), "x": I("X (opcional)"), "y": I("Y (opcional)")}, ["amount"])
+      {"amount": I("Pasos de rueda, p. ej. -5"), "x": I("X donde girarla"), "y": I("Y donde girarla")}, ["amount"])
 def scroll(a, ctx):
     _failsafe()
     if a.get("x") is not None and a.get("y") is not None:
@@ -2790,31 +2870,19 @@ def _wtitle(hwnd):
         return "?"
 
 
-_FOCUS_VALUE_PS = r"""
-Add-Type -AssemblyName UIAutomationClient
-$e = [System.Windows.Automation.AutomationElement]::FocusedElement
-$v = $null
-try { $v = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch {}
-if ($v -eq $null) { [Console]::Out.Write([char]1) } else { [Console]::Out.Write($v) }
-"""
-
-
 def _focused_value():
     """El texto del campo que tiene el foco (accesibilidad del sistema), o None si no se puede saber (no es un campo,
     es una contraseña, el programa no lo expone…)."""
     if not osys.WIN:
         return None
     try:
-        r = subprocess.run(osys.shell_argv(_FOCUS_VALUE_PS), capture_output=True, timeout=10, **osys.popen_kwargs())
-        out = r.stdout.decode("utf-8", "replace")
-        return None if r.returncode or out.startswith("\x01") else out
+        return json.loads(UIA.ask("valor", 10))
     except Exception:
         return None
 
 
-@tool("type_text", "control", "Escribe texto con el teclado en la ventana que tenga el foco y comprueba lo que llegó (si el foco "
-      "cambia a otra ventana, para y lo dice). Con paste=true lo pega por el portapapeles: mejor para textos largos.",
-      {"text": S("Texto a escribir"), "paste": B("Pegarlo con el portapapeles en vez de teclearlo (textos largos)")}, ["text"])
+@tool("type_text", "control", "Escribe texto con el teclado en la ventana que tenga el foco y comprueba que llegó.",
+      {"text": S("Texto a escribir"), "paste": B("Pegarlo por el portapapeles: mejor si es largo")}, ["text"])
 def type_text(a, ctx):
     _failsafe()
     _ui("key", *_here())
@@ -2901,35 +2969,64 @@ for _i in range(1, 13):
     VK["f%d" % _i] = 0x70 + _i - 1
 
 
+VK.update({"arrowup": 0x26, "arrowdown": 0x28, "arrowleft": 0x25, "arrowright": 0x27, "pgup": 0x21, "pgdn": 0x22, "ins": 0x2D, "cmd": 0x5B, "meta": 0x5B,
+           "intro": 0x0D, "prtsc": 0x2C, "plus": 0xBB, "minus": 0xBD, "menu": 0x5D})
+
+
 def _key(vk, up):
     fl = (0x2 if up else 0) | (0x1 if vk in EXT else 0)
     user32.keybd_event(vk, user32.MapVirtualKeyW(vk, 0), fl, 0)
 
 
-@tool("press_keys", "control", "Pulsa una tecla o combinación, ej. 'enter', 'ctrl+c', 'alt+tab', 'ctrl+shift+s'%s." %
-      (" ('cmd' es la tecla Comando: 'cmd+c' copia)" if osys.MAC else ", 'win'"), {"keys": S("Combinación separada por +")}, ["keys"])
+def _combo(s):
+    """«ctrl+shift+s» -> ["ctrl", "shift", "s"] («ctrl++» es Ctrl y la tecla +)."""
+    s = str(s).strip().lower().replace(" ", "")
+    parts = s.split("+")
+    if s.endswith("+"):
+        parts = s[:-1].rstrip("+").split("+") + ["+"] if len(s) > 1 else ["+"]
+    return [p for p in parts if p]
+
+
+@tool("press_keys", "control", "Pulsa una tecla o combinación, o varias seguidas separadas por comas: «enter», «ctrl+shift+s», «ctrl+a, delete»%s." %
+      (" («cmd» es la tecla Comando)" if osys.MAC else ", «win»"), {"keys": S("Teclas unidas con +; pulsaciones seguidas, separadas por comas"),
+                                                                  "repeat": I("Cuántas veces (por defecto 1)")}, ["keys"])
 def press_keys(a, ctx):
     _failsafe()
     _ui("key", *_here())
-    parts = str(a["keys"]).lower().replace(" ", "").split("+")
-    if not osys.WIN:
-        _px(PX.press_combo, parts)
-        time.sleep(0.3)
-        return "Teclas: " + a["keys"]
+    text = str(a["keys"]).strip()
+    steps = [_combo(p) for p in (text.split(",") if text.strip(", ") else [text]) if p.strip()]
+    if not steps:
+        raise ToolError("Falta la tecla, p. ej. «enter» o «ctrl+s».")
     codes = []
-    for part in parts:
-        if part in VK:
-            codes.append(VK[part])
-        elif len(part) == 1:
-            codes.append(user32.VkKeyScanW(ord(part)) & 0xFF)
-        else:
-            raise ToolError("Tecla desconocida: " + part)
-    for c in codes:
-        _key(c, False)
-    for c in reversed(codes):
-        _key(c, True)
-    time.sleep(0.3)
-    return "Teclas: " + a["keys"]
+    if osys.WIN:                                     # todas, antes de pulsar la primera: o se pulsan bien o ninguna
+        for parts in steps:
+            row = []
+            for part in parts:
+                if part in VK:
+                    row.append(VK[part])
+                    continue
+                k = user32.VkKeyScanW(ord(part)) if len(part) == 1 else -1
+                if k == -1 or k & 0xFFFF == 0xFFFF:
+                    raise ToolError("Tecla desconocida: «%s». Vale una letra o un número, y: %s. Para escribir texto usa type_text." % (
+                        part, ", ".join(n for n in VK if n not in ("control", "windows", "super", "return", "escape", "del"))))
+                row += [0x10] if k & 0x100 and 0x10 not in row else []          # «?» necesita Mayús
+                row.append(k & 0xFF)
+            codes.append(row)
+    n = min(100, max(1, whole(a.get("repeat")) or 1))
+    for _ in range(n):
+        for i, parts in enumerate(steps):
+            if ctx.stop.is_set():
+                break
+            if not osys.WIN:
+                _px(PX.press_combo, parts)
+            else:
+                for c in codes[i]:
+                    _key(c, False)
+                for c in reversed(codes[i]):
+                    _key(c, True)
+            time.sleep(0.05)
+    time.sleep(0.25)
+    return "Teclas: " + text + (" (%d veces)" % n if n > 1 else "")
 
 
 def _windows():
@@ -2953,7 +3050,13 @@ def _windows():
 @tool("list_windows", "control", "Lista los títulos de las ventanas abiertas.", {})
 def list_windows(a, ctx):
     # las de Jayth se marcan: están en la lista, pero las herramientas de ventanas no actúan sobre ellas
-    return "\n".join(t + (" (Jayth: esta ventana no se maneja a sí misma)" if _own_window(h) else "") for h, t in _windows()) or "Sin ventanas."
+    front = user32.GetForegroundWindow() if osys.WIN else None
+    rows = []
+    for h, t in _windows():
+        marks = ["al frente"] if front and h == front else ["minimizada"] if osys.WIN and user32.IsIconic(h) else []
+        marks += ["Jayth: esta ventana no se maneja a sí misma"] if _own_window(h) else []
+        rows.append(t + (" (%s)" % ", ".join(marks) if marks else ""))
+    return "\n".join(rows) or "Sin ventanas."
 
 
 @tool("focus_window", "control", "Trae al frente la primera ventana cuyo título contenga el texto dado.", {"title": S("Parte del título")}, ["title"])
@@ -2965,10 +3068,9 @@ def focus_window(a, ctx):
         _px(PX.focus, hwnd, t)
         time.sleep(0.4)
         return "Foco en: " + t + unsaved_note(t)
-    user32.ShowWindow(hwnd, 9)
-    _key(0x12, False), _key(0x12, True)
-    user32.SetForegroundWindow(hwnd)
-    time.sleep(0.4)
+    if not _to_front(hwnd):
+        raise ToolError("Windows no dejó traer «%s» al frente: ahora está delante «%s». Prueba con click_element (con window) o pide al usuario que la "
+                        "ponga él delante." % (t, _wtitle(user32.GetForegroundWindow())))
     return "Foco en: " + t + unsaved_note(t)
 
 
@@ -2977,7 +3079,8 @@ UI_ROLE = {"Button": "botón", "SplitButton": "botón", "Edit": "campo de texto"
            "CheckBox": "casilla", "RadioButton": "opción", "ComboBox": "lista desplegable", "ListItem": "elemento de lista",
            "MenuItem": "menú", "Hyperlink": "enlace", "TabItem": "pestaña", "TreeItem": "elemento del árbol", "Slider": "deslizador",
            "Spinner": "número", "DataItem": "celda"}
-# Windows: UI Automation desde PowerShell (viene con el sistema; nada que instalar)
+# Windows: UI Automation desde PowerShell (viene con el sistema; nada que instalar). Un solo proceso atiende todas las
+# consultas: arrancarlo y cargar las bibliotecas cuesta varios segundos, y antes se pagaban en cada lectura y en cada clic.
 _UIA_PS = r"""
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class JDpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }'
@@ -2986,41 +3089,145 @@ Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $A = [System.Windows.Automation.AutomationElement]
 $CT = [System.Windows.Automation.ControlType]
-$root = $A::FromHandle([IntPtr]::new(%(hwnd)d))
-$types = @(%(types)s) | ForEach-Object { New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, $CT::$_) }
+$VP = [System.Windows.Automation.ValuePattern]
+$TP = [System.Windows.Automation.TogglePattern]
+$types = @(%s) | ForEach-Object { New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, $CT::$_) }
 $cond = New-Object System.Windows.Automation.AndCondition(
   (New-Object System.Windows.Automation.PropertyCondition($A::IsOffscreenProperty, $false)),
   (New-Object System.Windows.Automation.OrCondition([System.Windows.Automation.Condition[]]$types)))
-$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-$out = New-Object System.Collections.ArrayList
-foreach ($e in $all) {
-  if ($out.Count -ge %(limit)d) { break }
-  try {
-    $c = $e.Current
-    $r = $c.BoundingRectangle
-    if ($r.IsEmpty -or $r.Width -lt 2 -or $r.Height -lt 2) { continue }
-    $v = ''
-    try { $v = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch {}
-    [void]$out.Add([ordered]@{t = $c.ControlType.ProgrammaticName.Substring(12); n = $c.Name; v = "$v"; x = [int]$r.X; y = [int]$r.Y;
-                              w = [int]$r.Width; h = [int]$r.Height; e = $c.IsEnabled})
-  } catch {}
+$cr = New-Object System.Windows.Automation.CacheRequest
+foreach ($p in $A::ControlTypeProperty, $A::NameProperty, $A::BoundingRectangleProperty, $A::IsEnabledProperty, $VP::ValueProperty, $TP::ToggleStateProperty) { $cr.Add($p) }
+$cr.Add($VP::Pattern); $cr.Add($TP::Pattern)
+function Leer($hwnd, $limit) {
+  $root = $A::FromHandle([IntPtr]::new($hwnd))
+  $on = $cr.Activate()                                   # todas las propiedades en una sola consulta
+  try { $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond) } finally { $on.Dispose() }
+  $out = New-Object System.Collections.ArrayList
+  foreach ($e in $all) {
+    if ($out.Count -ge $limit) { break }
+    try {
+      $c = $e.Cached
+      $r = $c.BoundingRectangle
+      if ($r.IsEmpty -or $r.Width -lt 2 -or $r.Height -lt 2) { continue }
+      $o = $null; $v = ''; $k = ''
+      if ($e.TryGetCachedPattern($VP::Pattern, [ref]$o)) { $v = $o.Cached.Value }
+      if ($e.TryGetCachedPattern($TP::Pattern, [ref]$o)) { $k = [int]$o.Cached.ToggleState }
+      [void]$out.Add([ordered]@{t = $c.ControlType.ProgrammaticName.Substring(12); n = $c.Name; v = "$v"; k = "$k"; x = [int]$r.X; y = [int]$r.Y;
+                                w = [int]$r.Width; h = [int]$r.Height; e = $c.IsEnabled})
+    } catch {}
+  }
+  ConvertTo-Json -InputObject @($out) -Compress -Depth 3
 }
-ConvertTo-Json -InputObject @($out) -Compress -Depth 3
+function Valor {
+  $e = $A::FocusedElement
+  if ($e.Current.IsPassword) { return 'null' }
+  try { ConvertTo-Json -Compress -InputObject ([string]$e.GetCurrentPattern($VP::Pattern).Current.Value) } catch { 'null' }
+}
+while ($true) {
+  $q = [Console]::In.ReadLine()
+  if ($q -eq $null) { break }
+  try { $p = $q.Split(' '); $r = if ($p[0] -eq 'leer') { Leer ([long]$p[1]) ([int]$p[2]) } else { Valor } }
+  catch { $r = '!' + ($_.Exception.GetBaseException().Message -replace '\s+', ' ') }
+  [Console]::Out.WriteLine($r); [Console]::Out.Flush()
+}
 """
 
 
-def _ui_read(hwnd, title, limit=150):
-    if not osys.WIN:
-        return _px(PX.ui_elements, hwnd, title, limit)
-    script = _UIA_PS % {"hwnd": int(hwnd), "limit": int(limit), "types": ",".join("'%s'" % t for t in UI_ROLE)}
+class _Uia:
+    """El proceso que consulta la accesibilidad de Windows. Se cierra solo si pasa un rato sin usarse, y con Jayth."""
+    IDLE = 300
+
+    def __init__(self):
+        self.lock, self.p, self.lines, self.last = threading.Lock(), None, None, 0.0
+
+    def _start(self):
+        import queue
+        self.p = p = subprocess.Popen(osys.shell_argv(_UIA_PS % ",".join("'%s'" % t for t in UI_ROLE)), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, **osys.popen_kwargs())
+        self.lines = lines = queue.Queue()
+
+        def reader():
+            with p.stdout:
+                for b in iter(p.stdout.readline, b""):
+                    lines.put(b.decode("utf-8", "replace").strip())
+            lines.put(None)
+
+        def watch():
+            while p.poll() is None:
+                time.sleep(20)
+                with self.lock:
+                    if time.time() - self.last > self.IDLE:
+                        self._stop(p)
+        threading.Thread(target=reader, daemon=True).start()
+        threading.Thread(target=watch, daemon=True).start()
+
+    def warm(self):
+        """Lo arranca sin esperar: si el agente está con las ventanas, lo siguiente suele ser leer una."""
+        with self.lock:
+            if osys.WIN and self.p is None:
+                self._start()
+                self.last = time.time()
+
+    def _stop(self, p):
+        try:
+            p.stdin.close()
+            p.kill()
+            p.wait(5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if self.p is p:
+            self.p = None
+
+    def ask(self, question, timeout):
+        """La respuesta a una consulta; TimeoutError si no llega a tiempo, RuntimeError si no se pudo."""
+        import queue
+        with self.lock:
+            if self.p is None or self.p.poll() is not None:
+                self._start()
+                timeout += 20                        # la primera vez carga las bibliotecas
+            p, self.last = self.p, time.time()
+            try:
+                p.stdin.write((question + "\n").encode("ascii"))
+                p.stdin.flush()
+                r = self.lines.get(timeout=timeout)
+            except queue.Empty:
+                self._stop(p)                        # si contestara tarde, su respuesta se tomaría por la de la siguiente
+                raise TimeoutError
+            except OSError as e:
+                self._stop(p)
+                raise RuntimeError(str(e))
+            self.last = time.time()
+        if r is None or r.startswith("!"):
+            raise RuntimeError((r or "!PowerShell no respondió")[1:])
+        return r
+
+
+UIA = _Uia()
+
+
+def _ui_compact(items):
+    """Sin lo que se repite: el texto suelto que ya es el nombre del botón, el enlace o la fila donde está (y los textos vacíos)."""
+    out = []
+    for it in items:
+        if it.get("t") == "Text":
+            name = " ".join(str(it.get("n") or "").split())
+            x, y = it["x"] + it["w"] / 2, it["y"] + it["h"] / 2
+            if not name or any(o.get("t") != "Text" and name in " ".join(str(o.get("n") or "").split())
+                               and o["x"] <= x <= o["x"] + o["w"] and o["y"] <= y <= o["y"] + o["h"] for o in out[-12:]):
+                continue
+        out.append(it)
+    return out
+
+
+def _ui_read(hwnd, title, limit=800):
+    if not osys.WIN:                                 # (aquí cada elemento es una consulta aparte: con más, tardaría demasiado)
+        return _ui_compact(_px(PX.ui_elements, hwnd, title, min(limit, 300)))
     try:
-        r = subprocess.run(osys.shell_argv(script), capture_output=True, timeout=40, **osys.popen_kwargs())
-    except subprocess.TimeoutExpired:
+        return _ui_compact(json.loads(UIA.ask("leer %d %d" % (int(hwnd), int(limit)), 40)))
+    except TimeoutError:
         raise ToolError("La ventana tarda demasiado en describir su interfaz. Si ves imágenes, usa screenshot y click con coordenadas; si no, el teclado (press_keys, type_text).")
-    out = r.stdout.decode("utf-8", "replace").strip()
-    if r.returncode != 0 or not out.startswith("["):
-        raise ToolError("No pude leer la interfaz de «%s»: %s" % (title, (r.stderr.decode("utf-8", "replace").strip() or out)[:300]))
-    return json.loads(out)
+    except (RuntimeError, ValueError) as e:
+        raise ToolError("No pude leer la interfaz de «%s»: %s" % (title, str(e)[:300]))
 
 
 def _unminimize(hwnd):
@@ -3091,21 +3298,29 @@ def _ui_line(k, it):
     name = " ".join(str(it.get("n") or "").split())[:80]
     val = " ".join(str(it.get("v") or "").split())[:80]
     return "%s%s%s%s%s" % (("[%d] " % k) if k else "", UI_ROLE.get(it.get("t"), it.get("t")), (" «%s»" % name) if name else "",
-                              (" = «%s»" % val) if val and val != name else "", "" if it.get("e", True) else " (desactivado)")
+                              (" = «%s»" % val) if val and val != name else "",
+                              (" (marcada)" if str(it.get("k")) == "1" and it.get("t") in ("CheckBox", "RadioButton", "Button") else "") +
+                              ("" if it.get("e", True) else " (desactivado)"))
 
 
-def _ui_text(title, items):
+def _ui_text(title, items, ctx=None):
     lines = ["Ventana «%s»: %d elementos (número · tipo · nombre%s):" % (title, len(items), " · valor" if any(i.get("v") for i in items) else "")]
+    left = room(ctx, 500)
     for k, it in enumerate(items, 1):
-        lines.append(_ui_line(k, it))
+        s = _ui_line(k, it)
+        left -= len(s) + 1
+        if left < 0:
+            lines.append("… y %d más: con filter ves solo los que contengan un texto o sean de un tipo (botón, campo…)." % (len(items) - k + 1))
+            break
+        lines.append(s)
     if not items:
         lines.append("(no expone elementos: si ves imágenes, usa screenshot y click con coordenadas; si no, el teclado: press_keys y type_text)")
     return "\n".join(lines)
 
 
-@tool("ui_elements", "control", "Lista los botones, menús, campos, casillas, enlaces y textos visibles de una ventana (accesibilidad del sistema), "
-      "numerados. Es la forma más fiable de usar un programa: luego click_element con el número. También sirve sin ver imágenes.",
-      {"window": S("Parte del título de la ventana"), "filter": S("Mostrar solo los que contengan este texto (opcional)")}, ["window"])
+@tool("ui_elements", "control", "Lista numerados los botones, menús, campos y textos a la vista en la ventana de un programa. Es la forma más fiable de "
+      "usarlo (después, click_element con el número) y sirve sin ver imágenes.",
+      {"window": S("Parte del título de la ventana"), "filter": S("Solo los que contengan este texto o sean de este tipo (botón, campo…)")}, ["window"])
 def ui_elements(a, ctx):
     hwnd, title = _win(str(a["window"]), ctx)
     restored = _unminimize(hwnd)                     # minimizada no expone nada: se restaura (sin quitar el foco a lo que haya delante)
@@ -3122,7 +3337,7 @@ def ui_elements(a, ctx):
                 "(«Guardar») o por tipo (botón, texto, menú…)." % (title, len(every), a["filter"])) + unsaved_note(title)
     ctx.ui = {"window": title, "hwnd": hwnd, "items": items, "all": every, "filter": f}
     _ui("look")
-    return _ui_text(title, items) + unsaved_note(title)
+    return _ui_text(title, items, ctx) + unsaved_note(title)
 
 
 def unsaved_note(title):
@@ -3135,11 +3350,10 @@ def unsaved_note(title):
             "(p. ej. ctrl+n) o crea el archivo con write_file." % title.strip())
 
 
-@tool("click_element", "control", "Hace clic en un elemento de la interfaz por su número de ui_elements (o por su nombre): trae la ventana al "
-      "frente y pulsa en su centro, sin adivinar coordenadas.",
-      {"index": I("Número del elemento en la última lista de ui_elements"), "name": S("O el nombre del elemento (p. ej. «Guardar»)"),
-       "window": S("Ventana (si se busca por nombre sin haber listado antes)"), "button": S("left (por defecto), right o middle"),
-       "double": B("Doble clic"), "keys": S("Teclas pulsadas durante el clic (opcional)")})
+@tool("click_element", "control", "Pulsa un elemento de un programa por su número de ui_elements o por su nombre, sin adivinar coordenadas, y dice qué cambió.",
+      {"index": I("Número en la última lista de ui_elements"), "name": S("O su nombre, p. ej. «Guardar»"),
+       "window": S("Ventana, si no la has listado antes"), "button": S("left (por defecto), right o middle"),
+       "double": B("Doble clic"), "keys": S("Teclas pulsadas durante el clic")})
 def click_element(a, ctx):
     _failsafe()
     ui = getattr(ctx, "ui", None)
@@ -3159,7 +3373,12 @@ def click_element(a, ctx):
         cand = [i for i in ui["items"] if " ".join(str(i.get("n") or "").split()).lower() == q] or \
                [i for i in ui["items"] if q in str(i.get("n") or "").lower()]
         if not cand:
-            raise ToolError("No encuentro «%s» en la ventana «%s». Vuelve a listar con ui_elements." % (a["name"], ui["window"]))
+            import difflib
+            names = list(dict.fromkeys(" ".join(str(i.get("n") or "").split())[:60] for i in ui["items"] if i.get("n")))
+            low = difflib.get_close_matches(q, [n.lower() for n in names], 5, 0.5)
+            near = [n for n in names if n.lower() in low]
+            raise ToolError("No encuentro «%s» en la ventana «%s».%s Vuelve a listar con ui_elements." % (
+                a["name"], ui["window"], " Lo más parecido: %s." % ", ".join("«%s»" % n for n in near) if near else ""))
         it = cand[0]
     else:
         raise ToolError("Indica index (número de ui_elements) o name.")
@@ -3203,7 +3422,7 @@ def _after_click(ui, ctx):
         gone = [old[i] for tag, i1, i2, j1, j2 in ops for i in range(i1, i2)]
         ctx.ui = dict(ui, items=new, all=full)
         if len(added) + len(gone) > 8:
-            return "\nLa ventana cambió; usa esta lista nueva:\n" + _ui_text(ui["window"], new)
+            return "\nLa ventana cambió; usa esta lista nueva:\n" + _ui_text(ui["window"], new, ctx)
         num = {id(q): k for k, q in enumerate(new, 1)}
         parts = (["aparecieron: " + "; ".join(_ui_line(num[id(q)], q) for q in added)] if added else []) + \
                 (["desaparecieron: " + "; ".join(_ui_line(None, p) for p in gone)] if gone else [])
@@ -3229,8 +3448,8 @@ def _after_click(ui, ctx):
 
 
 # ---------------------------------------------------------------- ventanas y portapapeles
-@tool("window_action", "control", "Maneja una ventana: maximize, minimize, restore, close (pide cerrarla como el botón X; el programa puede "
-      "preguntar si guardar), move o resize (en píxeles reales de la pantalla).",
+@tool("window_action", "control", "Maneja una ventana: la maximiza, minimiza, restaura, cierra (el programa puede preguntar si guardar), mueve o cambia de "
+      "tamaño (en píxeles reales de la pantalla).",
       {"window": S("Parte del título de la ventana"), "action": S("maximize, minimize, restore, close, move o resize"),
        "x": I("X (move)"), "y": I("Y (move)"), "width": I("Ancho (resize)"), "height": I("Alto (resize)")}, ["window", "action"])
 def window_action(a, ctx):
@@ -3337,65 +3556,68 @@ def _web(op, ctx, timeout=45, **args):
     b = BROWSER
     if b is None:
         raise ToolError("El navegador integrado no está disponible aquí. Usa web_fetch para leer páginas.")
+    args["room"] = room(ctx)
     try:
         return b.call(op, args, ctx.stop, timeout)
     except RuntimeError as e:
         raise ToolError(str(e))
 
 
-@tool("browser_open", "net", "Abre una página en el navegador integrado de Jayth (el usuario la ve a la vista) y devuelve su texto y lo que se "
-      "puede usar, numerado. Para webs que hay que usar, no solo leer: buscar dentro de un sitio, iniciar sesión, formularios, páginas con JavaScript.",
-      {"url": S("Dirección (o lo que quieras buscar)")}, ["url"])
+@tool("browser_open", "net", "Abre una página en el navegador de Jayth, que el usuario tiene a la vista, y devuelve su texto y lo que se puede usar, "
+      "numerado. Para webs que hay que usar y no solo leer: formularios, sesiones, páginas con JavaScript, tu propia web en un servidor local.",
+      {"url": S("Dirección, o lo que quieras buscar")}, ["url"])
 def browser_open(a, ctx):
-    url = str(a["url"])
-    if re.match(r"(?i)https?://|www\.", url) and not _is_local(url if "//" in url else "http://" + url) and offline():
-        raise ToolError("Sin conexión a internet: no se puede abrir %s. %s" % (url, OFFLINE_MSG))
+    url = str(a["url"]).strip()
+    if url.lower() != "about:blank":
+        if re.match(r"(?i)[a-z][a-z0-9+.-]*:|[\\/]|localhost\b|[^\s/]+\.[^\s/]+(?:/|$)", url):      # una dirección (solo http o https), no una búsqueda
+            url = web_url(url)
+        else:
+            url = "https://duckduckgo.com/?q=" + urllib.parse.quote(url)
+        if not _is_local(url) and offline():
+            raise ToolError("Sin conexión a internet: no se puede abrir %s. %s" % (url, OFFLINE_MSG))
     return _web("open", ctx, 60, url=url)
 
 
-@tool("browser_read", "net", "Lee la página abierta en el navegador integrado: what=all (resumen y lo que hay a la vista), text (todo el texto, por "
-      "partes con offset) o elements (todo lo que se puede usar, numerado; filter para buscar uno).",
-      {"what": S("all (por defecto), text o elements"), "filter": S("Solo elementos que contengan este texto (opcional)"),
-       "offset": I("Desde qué carácter del texto (opcional)")})
+@tool("browser_read", "net", "Lee la página abierta en el navegador de Jayth: all (resumen y lo que hay a la vista), text (todo el texto) o elements (todo lo "
+      "que se puede usar, numerado).",
+      {"what": S("all (por defecto), text o elements"), "filter": S("Con elements: solo los que contengan este texto"),
+       "offset": I("Seguir desde aquí (lo dice la lectura anterior)"), "wait_for": S("Esperar antes a que aparezca este texto (hasta 20 s)")})
 def browser_read(a, ctx):
-    return _web("read", ctx, what=a.get("what") or "all", filter=a.get("filter") or "", offset=a.get("offset") or 0)
+    return _web("read", ctx, what=a.get("what") or "all", filter=a.get("filter") or "", offset=whole(a.get("offset")) or 0, wait_for=a.get("wait_for") or "")
 
 
-@tool("browser_click", "net", "Pulsa un enlace, botón, casilla o pestaña de la página del navegador integrado por su número (de browser_open o "
-      "browser_read) o por su texto. Es un clic real; si se abre otra página devuelve su resumen y, si no, lo que cambió a la "
-      "vista (avisos, texto nuevo). Los números cambian cuando la página se redibuja: si das número y texto a la vez, solo pulsa "
-      "si ese número sigue siendo ese elemento.",
-      {"index": I("Número del elemento"), "text": S("El texto del enlace o botón (solo, o junto al número para comprobarlo)")})
+@tool("browser_click", "net", "Pulsa un enlace, botón, casilla o pestaña del navegador de Jayth por su número o por su texto, y devuelve lo que cambió. "
+      "Los números cambian cuando la página se redibuja: con número y texto a la vez, solo pulsa si siguen siendo el mismo elemento.",
+      {"index": I("Número del elemento"), "text": S("Texto del enlace o botón")})
 def browser_click(a, ctx):
     return _web("click", ctx, index=a.get("index"), text=a.get("text"))
 
 
-@tool("browser_type", "net", "Escribe en un campo de la página del navegador integrado (por número, o por su nombre en field) y, con submit=true, "
-      "pulsa Intro (buscar, enviar). En una lista desplegable elige la opción con ese texto; en un deslizador, pon el número. "
+@tool("browser_type", "net", "Escribe en un campo del navegador de Jayth, elige una opción de una lista o pone el valor de un deslizador. "
       "Las contraseñas las escribe el usuario.",
-      {"index": I("Número del campo"), "field": S("O el nombre del campo"), "text": S("Texto a escribir (o la opción de la lista)"),
-       "submit": B("Pulsar Intro al terminar"), "clear": B("Borrar lo que había antes (por defecto sí)")}, ["text"])
+      {"index": I("Número del campo"), "field": S("O el nombre del campo"), "text": S("Texto a escribir, u opción de la lista"),
+       "submit": B("Pulsar Intro al terminar (buscar, enviar)"), "clear": B("Borrar lo que había antes (por defecto sí)")}, ["text"])
 def browser_type(a, ctx):
-    return _web("type", ctx, index=a.get("index"), field=a.get("field"), text=str(a.get("text", "")), submit=bool(a.get("submit")),
+    return _web("type", ctx, index=a.get("index"), field=a.get("field"), text=str(a.get("text", "")), submit=truthy(a.get("submit")),
                 clear=a.get("clear", True) not in (False, "false", 0))
 
 
-@tool("browser_nav", "net", "En el navegador integrado: back, forward o reload; o desplaza la página: down, up, top, bottom.",
-      {"action": S("back, forward, reload, down, up, top o bottom")}, ["action"])
+@tool("browser_nav", "net", "En el navegador de Jayth: volver, avanzar, recargar, desplazar la página o pulsar una tecla (p. ej. Escape para cerrar un aviso).",
+      {"action": S("back, forward, reload, down, up, top, bottom o key"), "key": S("Con key: Escape, Enter, Tab, ArrowDown, PageDown…")}, ["action"])
 def browser_nav(a, ctx):
-    return _web("nav", ctx, action=str(a["action"]))
+    return _web("nav", ctx, action=str(a["action"]), key=str(a.get("key") or ""))
 
 
-@tool("browser_screenshot", "net", "Captura la página del navegador integrado para ver su diseño (el usuario también la ve). El panel "
-      "suele ser estrecho y muchas páginas muestran ahí su versión de móvil: con width eliges el ancho con el que se maqueta "
-      "(1280 para la versión de escritorio; la imagen se entrega como mucho a 1024 px de ancho). Con full_page=true captura "
-      "la página entera y no solo lo que se ve (hasta 8 pantallas: si no cabe, lo dice y con from_px pides el resto).",
-      {"width": I("Ancho en píxeles con el que se maqueta la página (opcional; p. ej. 1280 escritorio, 390 móvil)"),
-       "full_page": B("Capturar la página entera, de arriba abajo"),
-       "from_px": I("Con full_page: desde qué altura de la página (px) empezar, para capturar el resto de una página larga")})
+@tool("browser_screenshot", "net", "Captura la página del navegador de Jayth para ver su diseño. El panel suele ser estrecho y muchas páginas muestran ahí su "
+      "versión de móvil: con width eliges el ancho de la maqueta.",
+      {"width": I("Ancho de la maqueta en píxeles: 1280 escritorio, 390 móvil"), "full_page": B("La página entera, de arriba abajo"),
+       "from_px": I("Con full_page: desde qué altura (px) seguir en una página muy larga")})
 def browser_screenshot(a, ctx):
-    return _web("shot", ctx, 60, width=int(a.get("width") or 0), full_page=bool(a.get("full_page")),
-                from_px=max(0, int(a.get("from_px") or 0)))
+    r = _web("shot", ctx, 60, width=whole(a.get("width")) or 0, full_page=truthy(a.get("full_page")), from_px=max(0, whole(a.get("from_px")) or 0),
+             parts=pictures(ctx))
+    if len(r.get("images") or []) == 1:
+        r["image"] = r.pop("images")[0]
+    return r
 
 
 # ---------------------------------------------------------------- procesos en segundo plano
@@ -3490,7 +3712,9 @@ def _document(p, ctx, budget, start=0, pages=None):
     return "[%s%s]\n%s%s" % (name, where, r["text"].strip("\n") or "(sin texto)", tail), d, blind
 
 
-PAGE_PICTURES = 4             # páginas que se enseñan como imagen en una llamada (cada una ocupa lo que varias páginas de texto)
+def pictures(ctx):
+    """Cuántas imágenes de un resultado llegan al modelo (lo dice el agente según el modelo; si no lo ha dicho, dos)."""
+    return min(8, max(1, whole((ctx.extras or {}).get("images")) or 2))
 
 
 @tool("read_document", "read", "Lee un documento entero: Word, Excel (con fórmulas), PowerPoint, PDF (también escaneado), OpenDocument, EPUB o RTF. "
@@ -3514,14 +3738,15 @@ def read_document(a, ctx):
             idx = lectura.open_document(p).pick(pages)
         except RuntimeError as e:
             raise ToolError("%s: %s" % (os.path.basename(p), e))
-        text, todo = "[%s · páginas %s como imagen]" % (os.path.basename(p), ", ".join(str(i + 1) for i in idx[:PAGE_PICTURES])), idx[:PAGE_PICTURES]
+        todo = idx[:pictures(ctx)]
+        text = "[%s · páginas %s como imagen]" % (os.path.basename(p), ", ".join(str(i + 1) for i in todo))
         if len(idx) > len(todo):
             text += "\n...[sigue con pages=«%d-%d»]" % (idx[len(todo)] + 1, idx[-1] + 1)
     else:
         text, d, blind = _document(p, ctx, room(ctx), start, pages)
         if not blind:
             return text
-        todo = blind[:PAGE_PICTURES] if sees is not False else []
+        todo = blind[:pictures(ctx)] if sees is not False else []
         text += "\n[Las páginas %s son imágenes escaneadas y aquí no se pudo leer su texto. %s]" % (
             ", ".join(str(i + 1) for i in blind[:12]), lectura.ocr_help())
     folder = tempfile.mkdtemp(prefix="jayth_pdf_")
@@ -3539,13 +3764,11 @@ def read_document(a, ctx):
 
 
 @tool("create_document", "write",
-      "Crea un documento de oficina a partir de Markdown: Word (.docx), Excel (.xlsx), PowerPoint (.pptx) o PDF (.pdf); "
-      "el formato lo decide la extensión de 'path'. Markdown admitido: # títulos, párrafos con **negrita** y *cursiva*, "
-      "- viñetas, 1. listas, | tablas |, > citas, ```código```, ![pie](imagen.png) y <!-- salto de página -->. "
-      "Excel: cada tabla es una hoja (un ## antes de la tabla le pone nombre); números, 12 %, 45.000 € y fórmulas como =SUMA(B2:B9) "
-      "se guardan como tales. PowerPoint: cada # empieza una diapositiva con viñetas (y opcionalmente una tabla o una imagen).",
-      {"path": S("Ruta del archivo a crear, con extensión .docx, .xlsx, .pptx o .pdf"),
-       "content": S("Contenido en Markdown"), "title": S("Título del documento (opcional, para sus propiedades)")}, ["path", "content"])
+      "Crea un Word, Excel, PowerPoint o PDF a partir de Markdown: # títulos, **negrita**, *cursiva*, listas, | tablas |, > citas, ```código```, "
+      "![pie](imagen.png) y <!-- salto de página -->. En Excel cada tabla es una hoja (el ## anterior le da nombre) y los números, porcentajes, "
+      "importes y fórmulas (=SUMA(B2:B9)) quedan como tales. En PowerPoint cada # empieza una diapositiva.",
+      {"path": S("Archivo a crear: .docx, .xlsx, .pptx o .pdf"), "content": S("Contenido en Markdown"), "title": S("Título, para sus propiedades")},
+      ["path", "content"])
 def create_document(a, ctx):
     from . import office
     p = ctx.path(a["path"])
@@ -4168,12 +4391,11 @@ def _canvas_result(item, ctx, text):
 
 
 @tool("show_canvas", "agent",
-      "Muestra contenido en el lienzo, un panel grande junto a la conversación, en vez de pegarlo en el chat. Úsalo para "
-      "páginas o aplicaciones web completas (kind=html, con su CSS y JavaScript dentro), documentos largos (kind=markdown), "
-      "dibujos o diagramas (kind=svg) y programas completos (kind=code). Para cambiar lo que ya está, usa edit_canvas.",
-      {"title": S("Título corto del contenido"), "kind": S("html, markdown, svg o code"), "content": S("Contenido completo"),
-       "language": S("Lenguaje, solo para kind=code (python, javascript…)"),
-       "path": S("O un archivo ya hecho que mostrar (también Word, Excel, PowerPoint, PDF o imágenes)")}, ["title"])
+      "Muestra algo en el lienzo, un panel grande junto al chat, en vez de pegarlo en la respuesta: páginas y aplicaciones web enteras (html, con su CSS y "
+      "JavaScript dentro), documentos largos (markdown), dibujos (svg), programas (code) o un archivo. La página solo carga de internet bibliotecas de "
+      "los CDN habituales y fuentes; para conectarse a otro sitio, el usuario lo permite. Para cambiar lo que ya está, edit_canvas.",
+      {"title": S("Título corto"), "kind": S("html, markdown, svg o code"), "content": S("Contenido completo"),
+       "language": S("Con code: python, javascript…"), "path": S("O un archivo ya hecho (también Word, Excel, PowerPoint, PDF o imágenes)")}, ["title"])
 def show_canvas(a, ctx):
     content = str(a.get("content") or "")
     if a.get("path") and not content.strip() and os.path.splitext(str(a["path"]))[1].lower() in CANVAS_FILE_EXT:
@@ -4221,10 +4443,9 @@ def _canvas_missing(sid, title):
 
 
 @tool("edit_canvas", "agent",
-      "Cambia una parte de un contenido del lienzo sin reenviarlo entero: 'old' es el fragmento exacto de su última versión "
-      "(read_canvas la muestra) y 'new' su reemplazo.",
-      {"title": S("Título (por defecto, el último)"), "old": S("Texto exacto a reemplazar"),
-       "new": S("Texto nuevo"), "replace_all": B("Reemplazar todas las apariciones")}, ["old", "new"])
+      "Cambia una parte de lo que hay en el lienzo sin reenviarlo entero.",
+      {"title": S("Título (por defecto, el último)"), "old": S("Texto exacto que hay ahora (read_canvas lo muestra)"),
+       "new": S("Texto que lo sustituye"), "replace_all": B("Cambiar todas las apariciones")}, ["old", "new"])
 def edit_canvas(a, ctx):
     sid = (ctx.extras or {}).get("sid")
     it = canvas_find(sid, a.get("title"))
@@ -4244,8 +4465,8 @@ def edit_canvas(a, ctx):
 
 
 @tool("read_canvas", "read",
-      "Lee la última versión de un contenido del lienzo (también si la editó el usuario) y lista lo mostrado en la conversación.",
-      {"title": S("Título (por defecto, el último)")})
+      "Lee lo que hay en el lienzo, también si lo editó el usuario, con los errores de la página.",
+      {"title": S("Título (por defecto, el último)"), "offset": I("Línea desde la que seguir (lo dice la lectura anterior)")}, parallel=True)
 def read_canvas(a, ctx):
     sid = (ctx.extras or {}).get("sid")
     it = canvas_find(sid, a.get("title"))
@@ -4262,17 +4483,26 @@ def read_canvas(a, ctx):
         note = console_note(CANVAS.console_for(it["path"]))
         if note:
             tail = "\n\n[Consola de la página, la última vez que se mostró:%s]" % note + tail
-    return clip(head + _canvas_read(it["path"]) + tail, ctx.max_out)
+    lines, first = _canvas_read(it["path"]).split("\n"), max(1, whole(a.get("offset")) or 1)
+    if first > len(lines):
+        raise ToolError("«%s» tiene %d líneas: no hay línea %d." % (it["title"], len(lines), first))
+    left, n = room(ctx, len(head) + len(tail) + 120), first - 1
+    while n < len(lines) and left - len(lines[n]) > 0:        # líneas enteras: edit_canvas necesita el texto exacto
+        left -= len(lines[n]) + 1
+        n += 1
+    if n == first - 1:                                        # una sola línea enorme (HTML minificado)
+        return clip(head + lines[n] + tail, room(ctx))
+    more = "\n...[sigue: read_canvas con offset=%d; tiene %d líneas]" % (n + 1, len(lines)) if n < len(lines) else ""
+    return head + "\n".join(lines[first - 1:n]) + more + tail
 
 
 @tool("schedule_task", "agent",
-      "Programa una tarea para que Jayth la haga solo más adelante o de forma periódica (p. ej. «cada mañana resúmeme las noticias», "
-      "«el viernes a las 17:00 revisa esta carpeta»). El usuario debe aprobarla.",
-      {"name": S("Nombre corto de la tarea"), "prompt": S("Qué debe hacer, con todo el detalle necesario (se ejecutará sin esta conversación)"),
-       "frequency": S("once (una vez), daily (cada día), weekdays (lunes a viernes), weekly (cada semana) o interval (cada X minutos)"),
-       "time": S("Hora HH:MM en 24 h (no hace falta con interval)"), "date": S("Fecha AAAA-MM-DD, solo para once"),
-       "weekdays": {"type": "array", "items": {"type": "integer"}, "description": "Días para weekly: 0=lunes … 6=domingo"},
-       "every_minutes": I("Minutos entre ejecuciones, solo para interval (mínimo 5)")}, ["name", "prompt", "frequency"])
+      "Programa una tarea para que Jayth la haga solo más adelante o cada cierto tiempo («cada mañana resúmeme las noticias»). El usuario la aprueba.",
+      {"name": S("Nombre corto"), "prompt": S("Qué debe hacer, con todo el detalle: no verá esta conversación"),
+       "frequency": S("once (una vez), daily, weekdays (lunes a viernes), weekly o interval (cada X minutos)"),
+       "time": S("Hora HH:MM, de 24 h"), "date": S("Con once: AAAA-MM-DD"),
+       "weekdays": {"type": "array", "items": {"type": "integer"}, "description": "Con weekly: 0=lunes … 6=domingo"},
+       "every_minutes": I("Con interval: minutos (mínimo 5)")}, ["name", "prompt", "frequency"])
 def schedule_task(a, ctx):
     from . import schedule as SC
     kind = str(a.get("frequency") or "daily").lower().strip()
@@ -4293,7 +4523,7 @@ def schedule_task(a, ctx):
     return "Tarea «%s» programada: %s. Próxima vez: %s. (Se ejecuta mientras Jayth esté abierto.)" % (t["name"], SC.describe(t).lower(), SC.when_text(t["next"]))
 
 
-@tool("list_tasks", "agent", "Lista las tareas programadas del usuario con su próxima ejecución.", {})
+@tool("list_tasks", "agent", "Lista las tareas programadas del usuario con su próxima ejecución.", {}, parallel=True)
 def list_tasks(a, ctx):
     from . import schedule as SC
     ts = SC.all_tasks()
@@ -4336,43 +4566,34 @@ def ask_user(a, ctx):
 
 
 @tool("undo_changes", "write",
-      "Deshace tus últimos cambios de archivos de esta conversación (write_file, edit_file, multi_edit, replace_in_files, "
-      "move_path, delete_path, create_document): devuelve los archivos a como estaban antes de esa acción. Sin parámetros "
-      "deshace la última acción tuya que cambió archivos; con count, las últimas N, de la más reciente hacia atrás. Úsalo "
-      "cuando un cambio salió mal y es más seguro volver atrás que arreglarlo a mano. No deshace comandos ejecutados.",
-      {"count": I("Cuántas acciones deshacer (por defecto 1)")})
+      "Deshace tus últimas acciones que cambiaron archivos en esta conversación (crear, editar, mover, borrar) y los deja como estaban. Para cuando es más "
+      "seguro volver atrás que arreglarlo a mano. No deshace comandos.",
+      {"count": I("Cuántas acciones, de la más reciente hacia atrás (por defecto 1)")})
 def undo_changes(a, ctx):
     return "(lo gestiona el agente)"
 
 
 @tool("delegate", "agent",
-      "Encarga una subtarea a un ayudante: otra copia de ti, con la memoria en blanco, que trabaja por su cuenta y te devuelve solo "
-      "su informe. Úsalo cuando haya que leer o buscar mucho y solo te importe la conclusión (explorar un proyecto grande, localizar "
-      "dónde se usa algo, comparar documentación, investigar un tema) o para una parte del trabajo bien delimitada (escribir las "
-      "pruebas de un módulo, aplicar un cambio mecánico en una carpeta), para no llenar tu conversación con todo el detalle. No lo "
-      "uses para algo que resuelves con una o dos acciones. El ayudante no ve esta conversación ni puede preguntar al usuario: dale "
-      "en 'task' todo el contexto, qué debe hacer, dónde y qué quieres que te devuelva. Tú decides hasta dónde llega con 'mode' y "
-      "'paths' y respondes de lo que haga: dale solo el permiso que la subtarea necesite; al volver verás qué archivos cambió: "
-      "revísalos antes de darlos por buenos y, si no te convencen, deshazlos con undo_changes. Lo que necesite permiso del usuario "
-      "se le niega y te lo dice en su informe, para que lo hagas tú.",
-      {"task": S("La subtarea completa, con su contexto y lo que debe devolver"), "title": S("Nombre corto de la subtarea (lo ve el usuario)"),
-       "mode": S("Qué puede hacer: read (por defecto: leer, buscar y consultar la web), edit (además crear y cambiar archivos) o full "
-                 "(además ejecutar comandos)"),
+      "Encarga una subtarea a un ayudante, otra copia de ti con la memoria en blanco, que trabaja por su cuenta y te devuelve solo su informe. Para lo que "
+      "obliga a leer o buscar mucho y solo te importa la conclusión (explorar un proyecto, investigar un tema), o para una parte bien delimitada del trabajo; "
+      "no para lo que resuelves con una o dos acciones. No ve esta conversación ni puede preguntar: ponle en task todo el contexto. Respondes de lo que "
+      "haga: dale solo el permiso que necesite y revisa los archivos que cambie (undo_changes los deshace). Lo que pida permiso del usuario se le niega y "
+      "te lo dice en su informe.",
+      {"task": S("Qué debe hacer, dónde, con qué contexto y qué quieres que te devuelva"), "title": S("Nombre corto (lo ve el usuario)"),
+       "mode": S("read (por defecto: leer, buscar y consultar la web), edit (además, crear y cambiar archivos) o full (además, ejecutar comandos)"),
        "paths": {"type": "array", "items": {"type": "string"},
-                 "description": "Con edit o full: carpetas o archivos que puede cambiar con sus herramientas de archivos (por defecto, "
-                                "toda la carpeta de trabajo). No limita los comandos de mode=full, que pueden escribir en cualquier "
-                                "sitio: si importa, usa edit"}},
+                 "description": "Con edit o full: lo único que puede cambiar con sus herramientas de archivos (por defecto, la carpeta de trabajo). "
+                                "Los comandos de full no están limitados"}},
       ["task"])
 def delegate(a, ctx):
     return "(lo gestiona el agente)"
 
 
 @tool("connect_service", "agent",
-      "Propone al usuario conectar un servicio externo con su propia cuenta cuando lo pida o la tarea lo necesite: higgsfield "
-      "(imágenes y vídeo con IA en la nube; gasta sus créditos), gmail, drive (Google Drive), calendar (Google Calendar), notion, "
-      "canva, linear, atlassian (Jira y Confluence) o huggingface. En el chat aparece un botón «Conectar» y el usuario inicia sesión "
-      "él mismo en la página del servicio; tú nunca ves su contraseña. No lo propongas si la tarea se puede hacer bien en el equipo.",
-      {"service": S("Id del servicio (higgsfield, gmail, drive, calendar, notion, canva, linear, atlassian, huggingface)"),
+      "Propone al usuario conectar un servicio con su cuenta, cuando lo pida o la tarea no se pueda hacer bien en el equipo. Le aparece un botón «Conectar» y "
+      "entra él mismo: tú no ves su contraseña.",
+      {"service": S("higgsfield (imágenes y vídeo con IA; gasta sus créditos), gmail, drive, calendar, notion, canva, linear, atlassian (Jira y Confluence) o "
+                    "huggingface"),
        "reason": S("Para qué lo necesitas, en una frase (la ve el usuario)")}, ["service"])
 def connect_service(a, ctx):
     from . import conectores as CN
@@ -4409,11 +4630,9 @@ def search_knowledge(a, ctx):
                             for i, h in enumerate(hits)), ctx.max_out)
 
 
-@tool("jayth_guide", "agent", "Guía de Jayth, la app en la que trabajas: qué hace cada parte, dónde está cada botón, menú o ajuste, "
-      "cómo se hace algo en Jayth y datos de esta instalación (versión, modelo activo, carpetas, atajos, permisos). Consúltala "
-      "antes de responder cualquier pregunta sobre Jayth. Sin tema devuelve el índice; varios temas a la vez separados por «;», "
-      "o «todo» para la guía entera en una sola consulta.",
-      {"topic": S("Tema o pregunta, p. ej. «cambiar el idioma», «dónde se guardan los modelos», «deshacer cambios»")})
+@tool("jayth_guide", "agent", "Guía de Jayth, la app en la que trabajas: qué hace cada parte, dónde está cada botón o ajuste, cómo se hace algo y datos de esta "
+      "instalación. Consúltala antes de responder cualquier pregunta sobre Jayth.",
+      {"topic": S("Tema o pregunta («cambiar el idioma»); varios, separados por «;»; «todo» para la guía entera; vacío, el índice")}, parallel=True)
 def jayth_guide(a, ctx):
     from . import guide
     return guide.answer(str(a.get("topic") or ""))
@@ -4427,13 +4646,13 @@ def remember(a, ctx):
     return "Guardado en la memoria."
 
 
-@tool("list_memory", "agent", "Lista lo que tienes guardado en la memoria sobre el usuario (lo que guardaste con remember).", {})
+@tool("list_memory", "agent", "Lista lo que guardaste sobre el usuario con remember.", {}, parallel=True)
 def list_memory(a, ctx):
     from . import harness
     return harness.memory_text() or "La memoria está vacía."
 
 
-@tool("forget", "agent", "Borra de la memoria un dato que el usuario ya no quiere que recuerdes (p. ej. si dice «olvida que uso pnpm»).",
+@tool("forget", "agent", "Borra de la memoria un dato que el usuario ya no quiere que recuerdes.",
       {"text": S("Palabras del dato a olvidar")}, ["text"])
 def forget(a, ctx):
     from . import harness

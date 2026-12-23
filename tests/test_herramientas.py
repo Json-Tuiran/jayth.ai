@@ -43,6 +43,11 @@ class Base(unittest.TestCase):
         r = t["fn"](args, self.ctx)
         return r["text"] if isinstance(r, dict) else r
 
+    def cambia(self, objeto, nombre, valor):
+        antes = getattr(objeto, nombre)
+        setattr(objeto, nombre, valor)
+        self.addCleanup(setattr, objeto, nombre, antes)
+
     def falla(self, nombre, **args):
         with self.assertRaises(T.ToolError) as e:
             self.usa(nombre, **args)
@@ -565,6 +570,117 @@ class ComandosSinTope(Base):
         finally:
             harness.bg_stop(pid, gentle=False)
         self.assertIn(pid, self.falla("command_output", id="bg_nada"))
+
+
+class ALaPrimera(Base):
+    """El modelo acierta con los nombres que trae aprendidos, y lo que no cabe se puede seguir leyendo."""
+
+    def test_esquemas_completos(self):
+        for n, t in T.TOOLS.items():
+            p = t["parameters"]["properties"]
+            self.assertTrue(t["description"].strip(), n)
+            self.assertLessEqual(set(t["parameters"].get("required") or []), set(p), n)
+            for k, v in p.items():
+                self.assertIn("type", v, (n, k))
+                self.assertTrue(v.get("description"), (n, k))
+
+    def test_nombres_de_otras_herramientas(self):
+        for n, dado, quiere in (("search_files", {"pattern": "x", "output_mode": "count", "head_limit": 5, "include": "*.py"},
+                                 {"mode": "count", "max_results": 5, "glob": "*.py"}),
+                                ("read_file", {"files": ["a", "b"]}, {"paths": ["a", "b"]}), ("press_keys", {"key": "enter"}, {"keys": "enter"}),
+                                ("read_document", {"file_path": "a.pdf", "page": "3"}, {"path": "a.pdf", "pages": "3"}),
+                                ("web_fetch", {"url": "x", "offset": 9}, {"start": 9}), ("browser_read", {"until": "Listo"}, {"wait_for": "Listo"}),
+                                ("focus_window", {"window": "Notas"}, {"title": "Notas"}), ("cancel_task", {"id": "1"}, {"task": "1"}),
+                                ("command_output", {"bash_id": "bg_1", "pid": "bg_1"}, {"id": "bg_1"})):
+            args, faltan, _ = T.normalize_args(T.TOOLS[n], dado)
+            self.assertFalse(faltan, (n, faltan))
+            self.assertEqual({k: args.get(k) for k in quiere}, quiere, n)
+
+    def test_reemplazo_que_no_se_podria_deshacer(self):
+        self.cambia(T, "REPLACE_MAX", 2)
+        for i in range(3):
+            self.pon("src/a%d.txt" % i, "uno")
+        self.assertIn("src (3)", self.falla("replace_in_files", pattern="uno", replacement="dos"))
+        self.assertEqual(self.lee("src/a0.txt"), b"uno")
+        self.assertIn("3 archivos", self.usa("replace_in_files", pattern="uno", replacement="dos", preview=True))
+
+    def test_lienzo_largo_por_partes(self):
+        texto = "\n".join("<p>línea %d</p>" % i for i in range(900))
+        self.ctx.extras["sid"] = "prueba_lienzo"
+        self.usa("show_canvas", title="Larga", kind="html", content=texto)
+        self.ctx.max_out = 4000
+        todo, n = [], 1
+        while n:
+            t = self.usa("read_canvas", offset=n)
+            self.assertLessEqual(len(t), 4000)
+            todo += re.findall(r"<p>línea \d+</p>", t)
+            m = re.search(r"offset=(\d+)", t)
+            n = int(m.group(1)) if m else 0
+        self.assertEqual("\n".join(todo), texto)
+
+    def test_navegador_direccion_o_busqueda(self):
+        pedido = []
+
+        class Puente:
+            def call(self, op, args, stop=None, timeout=0):
+                pedido.append((op, args))
+                return {"text": "ok", "images": [b"x"]} if op == "shot" else "ok"
+        self.cambia(T, "BROWSER", Puente())
+        self.cambia(T, "offline", lambda: False)
+        for dado, va in (("localhost:3000", "http://localhost:3000"), ("example.com/a b", "https://example.com/a%20b"), ("about:blank", "about:blank"),
+                         ("zapatos rojos", "https://duckduckgo.com/?q=zapatos%20rojos"), ("settings", "https://duckduckgo.com/?q=settings")):
+            self.usa("browser_open", url=dado)
+            self.assertEqual(pedido[-1][1]["url"], va)
+        self.ctx.max_out = 50000
+        self.usa("browser_read", what="text")
+        self.assertEqual(pedido[-1][1]["room"], 50000)              # a un modelo grande no se le recorta la página
+        self.assertEqual(T.TOOLS["browser_screenshot"]["fn"]({}, self.ctx)["image"], b"x")
+
+
+class ControlDelEquipo(Base):
+    """Sin tocar la pantalla: el ratón, el teclado y las ventanas están simulados."""
+
+    def setUp(self):
+        super().setUp()
+        for n, v in (("_failsafe", lambda: None), ("_ui", lambda *a: None), ("_here", lambda: (5, 5))):
+            self.cambia(T, n, v)
+
+    def test_teclas(self):
+        self.assertEqual(T._combo("Ctrl + Shift + S"), ["ctrl", "shift", "s"])
+        self.assertEqual(T._combo("ctrl++"), ["ctrl", "+"])
+        self.assertEqual(T._combo("+"), ["+"])
+        if not osys.WIN:
+            return
+        pulsadas = []
+        self.cambia(T, "_key", lambda vk, up: pulsadas.append((vk, up)))
+        self.usa("press_keys", keys="ctrl+a, delete", repeat=2)
+        self.assertEqual([vk for vk, up in pulsadas if not up], [0x11, 0x41, 0x2E] * 2)
+        del pulsadas[:]
+        self.assertIn("Tecla desconocida", self.falla("press_keys", keys="ctrl+a, inventada"))
+        self.assertEqual(pulsadas, [])                              # si una no vale, no se pulsa ninguna
+
+    def test_segunda_pantalla(self):
+        self.cambia(T, "_desk", lambda: (-1920, 0, 3286, 1080))      # otra pantalla a la izquierda de la principal
+        self.cambia(T, "screen_size", lambda: (1366, 768))
+        self.ctx.scale, self.ctx.origin = 2.0, (-1920, 0)
+        self.assertEqual(T._real(self.ctx, 100, 50), (-1720, 100))
+        self.assertEqual(T._zone(self.ctx, "0,0,100,100"), (-1920, 0, 200, 200))
+        self.assertEqual(T._real(self.ctx, 99999, 99999), (1363, 1077))
+
+    def test_interfaz_sin_repetir(self):
+        def e(t, n, x=0, y=0, w=100, h=20):
+            return {"t": t, "n": n, "v": "", "x": x, "y": y, "w": w, "h": h, "e": True}
+        r = T._ui_compact([e("Button", "Guardar"), e("Text", "Guardar", 10, 5, 50, 10), e("Text", ""), e("Text", "Guardar", 300, 300), e("Edit", "")])
+        self.assertEqual([(i["t"], i["n"]) for i in r], [("Button", "Guardar"), ("Text", "Guardar"), ("Edit", "")])
+        self.ctx.max_out = 2000
+        t = T._ui_text("V", [e("Button", "Botón %d" % i) for i in range(500)], self.ctx)
+        self.assertLessEqual(len(t), 2000)
+        self.assertRegex(t, r"y \d+ más: con filter")
+
+    def test_esperar_una_ventana(self):
+        veces = []
+        self.cambia(T, "_find_window", lambda q: (1, "Notas - prueba") if len(veces) > 1 else (veces.append(1), None))
+        self.assertIn("Notas - prueba", self.usa("wait", seconds=20, window="notas"))
 
 
 if __name__ == "__main__":
