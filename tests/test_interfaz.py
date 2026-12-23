@@ -93,8 +93,9 @@ SEGOE = os.path.join(os.environ.get("WINDIR", ""), "Fonts", "segoeui.ttf")
 def montada(p):
     """Espera a que la conversación esté entera en pantalla (se monta a trozos: con el equipo cargado, en varias vueltas)."""
     vueltas(2)
-    vueltas(hasta=lambda: p._loading is None)
-    p.pump()
+    for _ in range(3):                      # (al ponerse al día puede volver a montarla: tras regenerar, por ejemplo)
+        vueltas(hasta=lambda: p._loading is None, tope=10.0)
+        p.pump()
 
 
 class NoPerderLoEscrito(unittest.TestCase):
@@ -201,7 +202,7 @@ class NoPerderLoEscrito(unittest.TestCase):
         self.p.open_session(b.id)
         a.leftover = ["esto no lo vio"]              # terminó mientras mirabas B
         self.p.open_session(a.id)
-        self.p.pump()
+        montada(self.p)
         self.assertEqual(self.p.input.toPlainText(), "esto no lo vio")
 
     def test_ajustes_no_apaga_el_chat_temporal(self):
@@ -717,11 +718,14 @@ class Asistente(unittest.TestCase):
 
 
 class Ajustes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):                                              # (una vez: aplicar el tema repinta todo lo abierto)
+        cls.addClassCleanup(theme.apply, APP, "light", 100)           # la ventana de las demás pruebas está en claro
+        theme.apply(APP, "dark", 100)
+
     def setUp(self):
         from jayth import settings_ui as S
         self.S = S
-        self.addCleanup(theme.apply, APP, "light", 100)               # la ventana de las demás pruebas está en claro
-        theme.apply(APP, "dark", 100)
         x = mock.patch.object(core, "_HW", [{"cpu": "x", "cores": 4, "ram": 8 << 30, "vram": 0, "gpus": [], "engine": {}}])
         x.start()
         self.addCleanup(x.stop)
@@ -752,6 +756,7 @@ class Ajustes(unittest.TestCase):
         from PySide6.QtGui import QFontDatabase
         for f in ("segoeui.ttf", "segoeuib.ttf", "seguisb.ttf"):
             QFontDatabase.addApplicationFont(os.path.join(os.path.dirname(SEGOE), f))
+        self.addCleanup(theme.apply, APP, "dark", 100)
         theme.apply(APP, "light", 130)
         self.addCleanup(theme.apply, APP, "dark", 100)
         d = self._abrir()
