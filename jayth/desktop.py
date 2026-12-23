@@ -501,7 +501,9 @@ class ChatPanel(QWidget):
             hi = sb.maximum()
             if self.stick and not self.waiting:
                 sb.setValue(hi)
-            if hi != last and n < 14:
+            box = self.scroll.widget()                   # en una conversación corta la barra no se mueve, pero aún puede estar
+            tight = box.height() < box.minimumSizeHint().height()          # apretada en el hueco: se vería recortada
+            if (hi != last or tight) and n < 14:
                 return QTimer.singleShot(35, lambda: self._settle(load, n + 1, hi))
             self._unveil()
             self.scroll.viewport().update()

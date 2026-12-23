@@ -1078,6 +1078,29 @@ def libro(ruta, *hojas):
                 '<row r="%d">%s</row>' % (r, "".join(celda(r, c, v) for c, v in enumerate(f))) for r, f in enumerate(filas, 1) if f)))
 
 
+class Apertura(unittest.TestCase):
+    def test_no_se_ensena_mientras_sigue_apretada(self):
+        from PySide6.QtCore import QSize
+        w = ventana()
+        s = charla("Corta")
+        w.chat.open_session(s.id)
+        montada(w.chat)
+        p, caja = w.chat, mock.Mock()
+        caja.height.return_value = 100
+        caja.minimumSizeHint.return_value = QSize(50, 400)
+        hi = p.scroll.verticalScrollBar().maximum()
+        with mock.patch.object(p.scroll, "widget", return_value=caja), mock.patch.object(p, "_unveil") as ensena:
+            p._settle(p._load, 1, hi)
+            self.assertFalse(ensena.called)
+            caja.height.return_value = 400
+            p._settle(p._load, 1, hi)
+            self.assertTrue(ensena.called)
+            ensena.reset_mock()
+            caja.height.return_value = 100
+            p._settle(p._load, 14, hi)                        # pero sin quedarse esperando para siempre
+            self.assertTrue(ensena.called)
+
+
 class Paginas(unittest.TestCase):
     def test_una_pagina_corta_no_ensena_barra_por_culpa_de_las_largas(self):
         from PySide6.QtWidgets import QLabel, QStackedWidget
