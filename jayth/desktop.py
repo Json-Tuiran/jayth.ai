@@ -4411,7 +4411,10 @@ class Main(QMainWindow):
                 st = core.LLM_MGR.status()
             except Exception as e:
                 st = {"state": "off", "error": str(e)}
-            self.sig.status.emit(st)
+            try:
+                self.sig.status.emit(st)
+            except RuntimeError:                         # Jayth se cerró mientras se preguntaba
+                pass
         threading.Thread(target=work, daemon=True).start()
 
     def check_engine(self):
