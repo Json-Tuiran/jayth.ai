@@ -355,6 +355,18 @@ class Conversaciones(Ajustes):
         self.assertNotIn("Cortado", core.attachments_text([p], 10 ** 6))
 
 
+    def test_la_limpieza_no_toca_las_copias_de_una_conversacion_que_no_cargo(self):
+        s = self.nueva([{"t": "user", "text": "uno"}])
+        a = escribe(os.path.join(carpeta(), "a.txt"), "v1")
+        H.snapshot(s.id, "c1", [a])
+        viejo = time.time() - 10 * 86400
+        os.utime(os.path.join(H.CK_DIR, s.id), (viejo, viejo))
+        with mock.patch.dict(core.SESSIONS, clear=True), mock.patch.object(core.time, "sleep"), mock.patch.object(consumo, "prune") as gasto:
+            core._housekeeping()
+        self.assertTrue(H.has_snapshot(s.id, "c1"))
+        self.assertTrue(gasto.called)
+
+
 class AjustesGuardados(unittest.TestCase):
     def ajustes(self, guardado=None):
         d = carpeta()
@@ -636,6 +648,54 @@ class Arnes(ConModelo):
         self.assertLess(time.time() - t, 4)
 
 
+    def test_mcp_lento_se_puede_parar(self):
+        srv, avisos, para = H.MCPServer("lento", "nada"), [], threading.Event()
+        with mock.patch.object(srv, "_send", avisos.append), mock.patch.object(srv, "alive", lambda: True):
+            threading.Timer(0.2, para.set).start()
+            t = time.time()
+            with self.assertRaises(H.MCPError):
+                srv.call("x", {}, stop=para)
+        self.assertLess(time.time() - t, 5)
+        self.assertEqual(avisos[-1]["method"], "notifications/cancelled")          # y al conector se le dice que lo deje
+
+    def test_pautas_de_todos_los_grupos_tambien_por_api(self):
+        cfg = dict(core.SET.snapshot(), llm_mode="external", external_url="https://api.anthropic.com/v1", external_model="claude-opus-5-6", _ctx_real=1_000_000,
+                   web_access=True, tools_mode="auto")
+        texto = A.system_prompt(cfg, A.volatile_parts(cfg))
+        for h in ("generate_speech", "create_video", "schedule_task"):
+            self.assertIn(h, texto)
+
+    def test_las_instrucciones_no_cambian_dentro_de_una_conversacion(self):
+        srv = self.servidor(rutas=PROPS)
+        s, _ev = self.corre("hola")
+        s, _ev = self.corre("sigue", sesion=s)
+        a, b = srv.pedidos[0], srv.pedidos[1]
+        self.assertEqual(a["messages"], b["messages"][:len(a["messages"])])          # el motor reutiliza todo lo que ya leyó
+        self.assertEqual(json.dumps(a["tools"]), json.dumps(b["tools"]))
+
+    def test_las_normas_del_proyecto_crecen_con_el_modelo(self):
+        d = carpeta()
+        escribe(os.path.join(d, "AGENTS.md"), "regla del proyecto\n" * 700 + "NUNCA uses npm.")
+        srv = self.servidor(rutas=PROPS, workspace=d)
+        s, _ev = self.corre("hola")
+        self.assertTrue("NUNCA uses npm." in srv.pedidos[0]["messages"][0]["content"])       # 13 KB: con 131072 de contexto caben
+        pequeno = self.servidor(rutas={"/v1/models": {"data": [{"id": "m", "max_model_len": 16384}]}}, workspace=d)
+        s, _ev = self.corre("sigue", sesion=s)
+        texto = pequeno.pedidos[0]["messages"][0]["content"]
+        self.assertFalse("NUNCA uses npm." in texto)                                         # otro modelo, más pequeño: se ajustan…
+        self.assertTrue("léelo desde ahí" in texto)                                         # …y se dice dónde está el resto
+        self.assertFalse("actualizadas" in json.dumps(pequeno.pedidos[0]["messages"], ensure_ascii=False))
+
+    def test_el_chat_sale_por_el_proxy_del_sistema(self):
+        with mock.patch.object(API.urllib.request, "getproxies", lambda: {"https": "http://proxy.empresa:3128", "http": "http://proxy.empresa:3128"}), \
+                mock.patch.object(API.urllib.request, "proxy_bypass", lambda h: False):
+            con, _p, _v = API.connection("https://api.anthropic.com/v1")
+            self.assertEqual(con.host, "proxy.empresa")
+            for casa in ("http://127.0.0.1:8080/v1", "http://192.168.1.20:8080/v1", "http://localhost:11434/v1"):
+                con, _p, _v = API.connection(casa)
+                self.assertNotEqual(con.host, "proxy.empresa", casa)
+
+
 class Permisos(ConModelo):
     def test_comandos_seguros(self):
         seguros = ["git status", "npm test"]
@@ -792,8 +852,8 @@ class Modelos(Ajustes):
             with mock.patch.object(ajuste, "engine_caps", lambda exe: {"moe": hay}):
                 got = core.LLM()._moe_cache(cfg, core.active_model(cfg))
             if sale is None:
-                self.assertEqual(got[0], "--moe-cache-mib")
-                self.assertGreater(int(got[1]), 500)
+                self.assertIn("--cpu-moe", got)
+                self.assertGreater(int(got[got.index("--moe-cache-mib") + 1]), 500)
             else:
                 self.assertEqual(got, sale, (hay, caps, tam))
 
@@ -925,6 +985,12 @@ class Consumo(unittest.TestCase):
             self.assertEqual(len(consumo._all()), 3)
             consumo.prune()
             self.assertEqual(len(consumo._all()), 2)
+            ayer = time.time() - 86400 * 1.5
+            with open(f, "a", encoding="utf-8") as h:
+                for t, s, usd in ((ayer, "a", 5), (time.time(), "a", 1.5), (time.time(), "b", 0.25)):
+                    h.write(json.dumps({"t": t, "s": s, "usd": usd, "i": 10, "o": 1}) + "\n")
+            self.assertEqual(consumo.today(), 1.75)                   # lo que mira el aviso de gasto en cada paso
+            self.assertEqual((consumo.session_total("a")["usd"], consumo.session_total("a")["n"], consumo.session_total("")["n"]), (6.5, 2, 0))
 
 
 if __name__ == "__main__":
