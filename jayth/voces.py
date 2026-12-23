@@ -329,9 +329,9 @@ def remove_user_voice(vid):
 AUDIO_EXT = ("wav", "mp3", "m4a", "aac", "ogg", "opus", "flac", "wma", "amr", "mp4", "mov", "m4v", "3gp", "webm", "mkv", "avi")
 
 
-def _decode_qt(src, dest, rate=24000, max_s=60.0):
-    """Cualquier audio o vídeo (MP4 del teléfono, M4A, OGG…) → WAV mono de 24 kHz con el decodificador de Qt, que ya
-    va dentro de Jayth: no hace falta instalar nada. Se queda con el primer minuto."""
+def _decode_qt(src, dest, rate=24000, max_s=60.0, ch=1):
+    """Cualquier audio o vídeo (MP4, M4A, OGG…) → WAV de `rate` Hz y `ch` canales con el decodificador de Qt, que ya va
+    dentro de Jayth: no hace falta instalar nada. Se queda con los primeros `max_s` segundos."""
     import wave
     from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer, QUrl
     from PySide6.QtMultimedia import QAudioDecoder, QAudioFormat
@@ -340,12 +340,12 @@ def _decode_qt(src, dest, rate=24000, max_s=60.0):
     dec = QAudioDecoder()
     fmt = QAudioFormat()
     fmt.setSampleRate(rate)
-    fmt.setChannelCount(1)
+    fmt.setChannelCount(ch)
     fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
     dec.setAudioFormat(fmt)
     dec.setSource(QUrl.fromLocalFile(src))
     loop, out, info, err = QEventLoop(), [], {}, []
-    limit = int(max_s * rate * 2)
+    limit, got = int(max_s * rate * 2), [0, 0]             # recibido: ahora, y la última vez que se miró
 
     def ready():
         while dec.bufferAvailable():
@@ -353,7 +353,8 @@ def _decode_qt(src, dest, rate=24000, max_s=60.0):
             f = b.format()
             info.update(rate=f.sampleRate(), ch=f.channelCount(), sf=f.sampleFormat())
             out.append(bytes(b.constData()))
-            if sum(len(x) for x in out) >= limit * max(1, info["ch"]):
+            got[0] += len(out[-1])
+            if got[0] >= limit * max(1, info["ch"]):
                 dec.stop()
                 loop.quit()
     dec.bufferReady.connect(ready)
@@ -361,10 +362,14 @@ def _decode_qt(src, dest, rate=24000, max_s=60.0):
     dec.error.connect(lambda e: (err.append(dec.errorString()), loop.quit()))
     if not os.path.isfile(src):
         raise RuntimeError(tr("no existe el archivo"))
-    watch = QTimer(interval=15000)                       # 15 s sin recibir audio: el archivo no tiene (o no se lee)
-    watch.timeout.connect(lambda: loop.quit() if not out else None)
+    watch = QTimer(interval=15000)                       # 15 s sin recibir nada: el archivo no tiene audio (o no se lee)
+
+    def alive():
+        if got[0] == got[1]:
+            loop.quit()
+        got[1] = got[0]
+    watch.timeout.connect(alive)
     watch.start()
-    QTimer.singleShot(120000, loop.quit)
     dec.start()
     loop.exec()
     watch.stop()
