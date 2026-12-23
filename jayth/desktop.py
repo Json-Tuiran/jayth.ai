@@ -2182,7 +2182,9 @@ class ChatPanel(QWidget):
     def _prepare_dictation(self, looked=False):
         from . import voice
         if getattr(self.main, "_voice_setup", False):
-            return self.main.toast(tr("El dictado se está preparando; te aviso cuando esté listo."), icon_name="est_info")
+            pct = self.main._voice_setup.get("pct")
+            return self.main.toast(tr("El dictado se está preparando (%d %%); te aviso cuando esté listo.") % pct if pct else
+                                   tr("El dictado se está preparando; te aviso cuando esté listo."), icon_name="est_info")
         if not core._HW and not looked:      # mirar el equipo puede tardar: la ventana no espera
             return run_bg(core._hardware, lambda _r: self._prepare_dictation(True))
         if QMessageBox.question(self, tr("Preparar el dictado"),
@@ -2190,16 +2192,18 @@ class ChatPanel(QWidget):
                                    "Funciona en tu equipo, sin enviar tu voz a ningún sitio.\n\n¿Prepararlo ahora?") % (APP_NAME, self._dictation_size())) \
                 != QMessageBox.StandardButton.Yes:
             return
-        self.main._voice_setup = True
+        job = self.main._voice_setup = {"pct": 0, "stop": threading.Event()}
         self.main.toast(tr("Preparando el dictado en segundo plano (unos minutos)…"), icon_name="est_info", ms=9000)
 
         def done(r):
-            self.main._voice_setup = False
+            self.main._voice_setup = None
+            if job["stop"].is_set():
+                return
             if isinstance(r, Exception):
                 return self.main.toast(tr("No se pudo preparar el dictado: %s") % str(r)[:200], icon_name="est_aviso", color=C["warn"])
             self.main.toast(tr("Dictado listo: pulsa el micrófono y habla."), icon_name="ui_check", color=C["ok"], ms=9000)
         model = core.SET.snapshot().get("voice_model") or "auto"
-        run_bg(lambda: voice.ensure_stt(model=model), done)
+        run_bg(lambda: voice.ensure_stt(lambda d, t, _ph="": job.update(pct=int(100 * d / t) if t else 0), job["stop"], model), done)
 
     def _sync_send(self):
         has = bool(self.input.toPlainText().strip() or self.pending_imgs or self.pending_files)
@@ -4750,6 +4754,8 @@ class Main(QMainWindow):
         if busy and QMessageBox.question(self, tr("Salir"), tr("El agente está trabajando. ¿Detenerlo y salir?")) != QMessageBox.StandardButton.Yes:
             self._quitting = False
             return e.ignore()
+        if getattr(self, "_voice_setup", None):
+            self._voice_setup["stop"].set()        # la descarga del dictado: lo bajado se conserva
         self.code.term.stop()
         self.hide()                                  # guardar lo leído puede tardar unos segundos: sin ventana a la vista
         core.shutdown()

@@ -872,6 +872,7 @@
  "El de la interfaz (recomendado)": "The interface language (recommended)",
  "El dictado aún no está preparado.": "Dictation isn't set up yet.",
  "El dictado funciona en tu equipo, con Whisper. Cuanto más grande el modelo, más preciso y más lento; «Automática» elige según tu procesador y tu memoria. El modelo elegido se descarga la primera vez que lo uses.": "Dictation runs on your computer, with Whisper. The bigger the model, the more accurate and the slower; “Automatic” picks one based on your processor and memory. The chosen model is downloaded the first time you use it.",
+ "El dictado se está preparando (%d %%); te aviso cuando esté listo.": "Dictation is being set up (%d %%); I'll let you know when it's ready.",
  "El dictado se está preparando; te aviso cuando esté listo.": "Dictation is being set up; I'll let you know when it's ready.",
  "El disco está lleno: lo último de «%s» aún no se ha guardado. Libera espacio y se guardará solo.": "The disk is full: the latest part of “%s” hasn't been saved yet. Free up some space and it will be saved on its own.",
  "El entorno está en uso: inténtalo de nuevo cuando Jayth no esté dictando ni leyendo.": "The environment is in use: try again when Jayth isn't dictating or reading aloud.",

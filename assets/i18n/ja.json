@@ -872,6 +872,7 @@
  "El de la interfaz (recomendado)": "インターフェースの言語（おすすめ）",
  "El dictado aún no está preparado.": "音声入力の準備がまだできていません。",
  "El dictado funciona en tu equipo, con Whisper. Cuanto más grande el modelo, más preciso y más lento; «Automática» elige según tu procesador y tu memoria. El modelo elegido se descarga la primera vez que lo uses.": "音声入力は Whisper を使ってお使いの PC 上で動作します。モデルが大きいほど正確になりますが、遅くなります。「自動」はプロセッサーとメモリに合わせて選びます。選んだモデルは初回の使用時にダウンロードされます。",
+ "El dictado se está preparando (%d %%); te aviso cuando esté listo.": "音声入力を準備中です（%d %%）。準備ができたらお知らせします。",
  "El dictado se está preparando; te aviso cuando esté listo.": "音声入力を準備中です。準備ができたらお知らせします。",
  "El disco está lleno: lo último de «%s» aún no se ha guardado. Libera espacio y se guardará solo.": "ディスクがいっぱいです。「%s」の最新部分はまだ保存されていません。空き容量を作ると自動的に保存されます。",
  "El entorno está en uso: inténtalo de nuevo cuando Jayth no esté dictando ni leyendo.": "この環境は使用中です。Jayth が音声入力や読み上げをしていないときにもう一度お試しください。",

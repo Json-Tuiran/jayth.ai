@@ -89,7 +89,8 @@ Each link downloads the latest version for that system. All versions and their n
 - **Agent harness:** tools chosen for the task, parallel read actions, helpers for subtasks, loop detection, context summaries
   when it fills up and repair of malformed calls. Limits are derived from each model.
 - **Projects:** reads `AGENTS.md`, `JAYTH.md` and `CLAUDE.md`, and remembers your preferences. Add `SKILL.md` skills and MCP connectors.
-- **Always up to date:** Jayth, its engines and its models update in the background, and roll back if something fails.
+- **Always up to date:** Jayth updates in the background; its engines and models, on their own or when you say so, with a way back if
+  something fails.
 
 </details>
 

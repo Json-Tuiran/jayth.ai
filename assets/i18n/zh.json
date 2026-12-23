@@ -872,6 +872,7 @@
  "El de la interfaz (recomendado)": "与界面相同（推荐）",
  "El dictado aún no está preparado.": "听写尚未准备好。",
  "El dictado funciona en tu equipo, con Whisper. Cuanto más grande el modelo, más preciso y más lento; «Automática» elige según tu procesador y tu memoria. El modelo elegido se descarga la primera vez que lo uses.": "听写在你的电脑上运行，使用 Whisper。模型越大越准确，也越慢；“自动”会根据你的处理器和内存选择。所选模型会在首次使用时下载。",
+ "El dictado se está preparando (%d %%); te aviso cuando esté listo.": "正在准备听写（%d %%）；准备好后我会通知你。",
  "El dictado se está preparando; te aviso cuando esté listo.": "正在准备听写；准备好后我会通知你。",
  "El disco está lleno: lo último de «%s» aún no se ha guardado. Libera espacio y se guardará solo.": "磁盘已满：“%s”的最新内容尚未保存。腾出空间后会自动保存。",
  "El entorno está en uso: inténtalo de nuevo cuando Jayth no esté dictando ni leyendo.": "该环境正在使用中：请在 Jayth 没有听写或朗读时重试。",

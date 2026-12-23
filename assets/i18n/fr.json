@@ -872,6 +872,7 @@
  "El de la interfaz (recomendado)": "Celle de l'interface (recommandé)",
  "El dictado aún no está preparado.": "La dictée n'est pas encore prête.",
  "El dictado funciona en tu equipo, con Whisper. Cuanto más grande el modelo, más preciso y más lento; «Automática» elige según tu procesador y tu memoria. El modelo elegido se descarga la primera vez que lo uses.": "La dictée fonctionne sur votre ordinateur, avec Whisper. Plus le modèle est grand, plus il est précis et lent ; « Automatique » choisit selon votre processeur et votre mémoire. Le modèle choisi est téléchargé la première fois que vous l'utilisez.",
+ "El dictado se está preparando (%d %%); te aviso cuando esté listo.": "La dictée est en cours de préparation (%d %%) ; je vous préviens quand elle sera prête.",
  "El dictado se está preparando; te aviso cuando esté listo.": "La dictée est en cours de préparation ; je vous préviens quand elle sera prête.",
  "El disco está lleno: lo último de «%s» aún no se ha guardado. Libera espacio y se guardará solo.": "Le disque est plein : la dernière partie de « %s » n'est pas encore enregistrée. Libérez de l'espace et elle le sera toute seule.",
  "El entorno está en uso: inténtalo de nuevo cuando Jayth no esté dictando ni leyendo.": "L'environnement est en cours d'utilisation : réessayez quand Jayth ne dicte pas et ne lit pas.",
