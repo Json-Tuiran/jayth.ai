@@ -351,7 +351,6 @@ def verify_install(expected):
         import importlib
         for m in ("PySide6.QtWidgets", "PySide6.QtNetwork", "jayth.core", "jayth.agent", "jayth.tools", "jayth.desktop"):
             importlib.import_module(m)
-        from . import i18n
         for f in (paths.ICON, os.path.join(paths.ASSETS, "i18n", "en.json")):
             if not os.path.isfile(f):
                 return 4

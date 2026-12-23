@@ -10,7 +10,7 @@
    sesión allí y autoriza; el servicio vuelve a http://127.0.0.1:<puerto>/callback, donde Jayth escucha un momento.
 4. Se canjea el código por los permisos (tokens), que se guardan cifrados en la bóveda y se renuevan solos.
 Jayth nunca ve la contraseña del usuario."""
-import os, re, json, time, base64, hashlib, secrets, threading, webbrowser
+import re, json, time, base64, hashlib, secrets, threading, webbrowser
 import urllib.request, urllib.parse, urllib.error
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from . import APP_NAME, __version__, boveda

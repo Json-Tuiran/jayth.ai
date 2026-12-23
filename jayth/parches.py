@@ -24,7 +24,7 @@ de siempre.
 
 Este módulo no depende de Qt ni del resto de Jayth: también lo usa la publicación (python -m jayth.parches …).
 """
-import os, re, sys, json, time, shutil, hashlib, zipfile
+import os, re, sys, json, shutil, hashlib, zipfile
 
 FORMAT = 1
 SKIP_TOP = ("unins", "portable.txt", "userdata")     # del instalador o datos del modo portátil: no son del programa

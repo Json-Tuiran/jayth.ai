@@ -8,9 +8,8 @@
 En los dos casos la persona ve exactamente qué se envía antes de hacerlo; nada sale del equipo sin su clic.
 Los errores inesperados de Jayth se guardan en el equipo y se ofrece enviarlos (nunca se mandan solos)."""
 import os, re, sys, json, time, platform, traceback, webbrowser, urllib.parse, urllib.request
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QCheckBox, QButtonGroup,
+from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QCheckBox, QButtonGroup,
                                QPushButton, QMessageBox)
 from . import APP_NAME, __version__, core, paths, osys
 from .theme import C, icon

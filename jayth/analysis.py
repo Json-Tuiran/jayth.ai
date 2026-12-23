@@ -8,7 +8,7 @@ El agente escribe un script; Jayth lo ejecuta en la carpeta de trabajo con un Py
   3) si no, prepara una sola vez un Python aislado con uv (no toca el sistema; ~250 MB).
 Las figuras que el script deja abiertas (o muestra con plt.show()) se guardan como PNG y vuelven a la conversación.
 """
-import os, sys, json, time, shutil, subprocess, tempfile, threading
+import os, sys, time, shutil, subprocess, tempfile, threading
 from . import paths, osys
 from .i18n import tr
 

@@ -4,7 +4,7 @@
 no cabe en una respuesta se pueda seguir leyendo. Sin red, sin ventanas y sin modelos.
 
     python -m unittest tests.test_herramientas -v"""
-import os, shutil, sys, tempfile, threading, unittest
+import os, re, shutil, sys, tempfile, threading, unittest
 
 HOME = os.environ.get("JAYTH_HOME") or tempfile.mkdtemp(prefix="jayth_herramientas_")
 os.environ["JAYTH_HOME"] = HOME
@@ -380,6 +380,191 @@ class LienzoSinRedLibre(Base):
         self.assertIn("api.example", nota)
         self.assertIn("x is not defined", nota)
         self.assertNotIn("Failed to fetch", nota)
+
+
+class DocumentosEnteros(Base):
+    """Un documento se lee tal como es (cada dato en su columna, fechas como fechas) y, si no cabe, se dice cómo seguir."""
+
+    def paquete(self, nombre, partes):
+        import zipfile
+        p = os.path.join(self.d, nombre)
+        with zipfile.ZipFile(p, "w") as z:
+            for k, v in partes.items():
+                z.writestr(k, v)
+        return p
+
+    def test_excel_creado_por_jayth(self):
+        self.usa("create_document", path="ventas.xlsx", content="## Enero\n\n| Producto | Unidades | Precio |\n| --- | --- | --- |\n"
+                 "| Café Ñandú | 3 | 2,50 € |\n| Té |  | 1,10 € |\n| Total | =SUMA(B2:B3) | |\n")
+        t = self.usa("read_document", path="ventas.xlsx")
+        self.assertIn("«Enero»", t)
+        self.assertIn("Café Ñandú\t3\t2.5", t)
+        self.assertIn("Té\t\t1.1", t)                       # la celda vacía sigue ocupando su columna
+        self.assertIn("=SUM(B2:B3)", t)
+
+    def test_excel_fechas_huecos_y_hoja_pedida(self):
+        ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+        hoja = '<worksheet %s><sheetData><row r="3"><c r="B3" s="1"><v>46023</v></c><c r="D3" t="inlineStr"><is><t>dato</t></is></c></row></sheetData></worksheet>' % ns
+        self.paquete("f.xlsx", {
+            "xl/workbook.xml": '<workbook %s xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
+                               '<sheet name="Uno" sheetId="1" r:id="a"/><sheet name="Dos" sheetId="2" r:id="b"/></sheets></workbook>' % ns,
+            "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                                          '<Relationship Id="a" Target="worksheets/x.xml"/><Relationship Id="b" Target="worksheets/y.xml"/></Relationships>',
+            "xl/styles.xml": '<styleSheet %s><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>' % ns,
+            "xl/worksheets/x.xml": hoja, "xl/worksheets/y.xml": hoja.replace("dato", "segundo")})
+        t = self.usa("read_document", path="f.xlsx", pages="Dos")
+        self.assertIn("segundo", t)
+        self.assertNotIn("dato", t)
+        self.assertIn("2026-01-01\t\tsegundo", t)
+
+    def test_word_largo_se_lee_entero_a_trozos(self):
+        md = "# Informe\n\n" + "\n\n".join("Párrafo número %d con su texto." % i for i in range(900)) + "\n\n| A | B |\n| --- | --- |\n| 1 | fin |\n"
+        self.usa("create_document", path="i.docx", content=md)
+        self.ctx.max_out = 6000
+        t, todo, veces = self.usa("read_document", path="i.docx"), "", 0
+        while True:
+            veces += 1
+            self.assertLessEqual(len(t), 6000)
+            m = re.search(r"start=(\d+)", t[-120:])
+            todo += t
+            if not m:
+                break
+            t = self.usa("read_document", path="i.docx", start=int(m.group(1)))
+        self.assertGreater(veces, 3)
+        for i in range(900):
+            self.assertIn("número %d con" % i, todo)
+        self.assertIn("| 1 | fin |", todo)
+        self.assertIn("ya lo has leído entero", self.falla("read_document", path="i.docx", start=10 ** 7))
+
+    def test_harness_avisa_del_corte(self):
+        """El camino antiguo (adjuntos, conocimiento) ya no recorta en silencio."""
+        from jayth import harness
+        self.usa("create_document", path="i.docx", content="\n\n".join("Línea %d" % i for i in range(3000)))
+        t = harness.read_document(os.path.join(self.d, "i.docx"), 5000)
+        self.assertLessEqual(len(t), 5300)
+        self.assertIn("read_document con start=", t)
+
+    def test_notas_de_powerpoint_y_opendocument(self):
+        self.usa("create_document", path="p.pptx", content="# Primera\n- uno\n\n# Segunda\n- dos\n")
+        t = self.usa("read_document", path="p.pptx", pages="2")
+        self.assertIn("dos", t)
+        self.assertNotIn("uno", t)
+        self.paquete("n.odt", {"content.xml": '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+                               'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:h text:outline-level="1">Título</text:h>'
+                               '<text:p>Año <text:span>nuevo</text:span></text:p></office:text></office:body></office:document-content>'})
+        t = self.usa("read_document", path="n.odt")
+        self.assertIn("Título", t)
+        self.assertIn("Año nuevo", t)
+
+    def test_varios_a_la_vez_con_read_file(self):
+        self.usa("create_document", path="i.docx", content="Texto del informe")
+        self.pon("a.txt", "hola")
+        t = self.usa("read_file", paths=["a.txt", "i.docx"])
+        self.assertIn("hola", t)
+        self.assertIn("Texto del informe", t)
+
+
+class WebYDescargas(Base):
+    """Contra un servidor de este equipo: solo http(s), sin cortes mudos y sin archivos a medias."""
+
+    @classmethod
+    def setUpClass(cls):
+        import http.server
+        cls.veces = veces = {}
+
+        class S(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                p = self.path
+                veces[p] = veces.get(p, 0) + 1
+                code, tipo, cuerpo, largo = 200, "text/plain", b"", None
+                if p == "/latin":
+                    tipo, cuerpo = "text/html", "<html><head><meta charset=iso-8859-1></head><body>año y café</body></html>".encode("latin-1")
+                elif p == "/largo":
+                    cuerpo = "".join("línea %05d\n" % i for i in range(3000)).encode()
+                elif p == "/saturado" and veces[p] == 1:
+                    code, cuerpo = 503, b"espera"
+                elif p == "/saturado":
+                    cuerpo = b"al fin"
+                elif p == "/cortado.zip":
+                    cuerpo, largo = b"x" * 1000, 5000
+                elif p == "/bueno":
+                    cuerpo = b"PK" * 50
+                self.send_response(code)
+                self.send_header("Content-Type", tipo)
+                self.send_header("Content-Length", str(largo or len(cuerpo)))
+                self.send_header("Retry-After", "0")
+                if p == "/bueno":
+                    self.send_header("Content-Disposition", 'attachment; filename="..\\..\\mal:o.zip"')
+                self.end_headers()
+                self.wfile.write(cuerpo)
+
+            def log_message(self, *a):
+                pass
+        cls.s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), S)
+        threading.Thread(target=cls.s.serve_forever, daemon=True).start()
+        cls.url = "127.0.0.1:%d" % cls.s.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.s.shutdown()
+        cls.s.server_close()
+
+    def test_solo_direcciones_web(self):
+        dentro = self.pon("secreto.txt", "nada")
+        for n in ("web_fetch", "download_file"):
+            for url in ("file:///" + dentro.replace("\\", "/"), dentro, "\\\\servidor\\c$\\x", "ftp://a.example/x", "javascript:alert(1)", "", "http://"):
+                e = self.falla(n, url=url)
+                self.assertTrue("archivo del equipo" in e or "http o https" in e or "no es una dirección" in e, (url, e))
+
+    def test_leer_paginas(self):
+        self.assertIn("año y café", self.usa("web_fetch", url=self.url + "/latin"))
+        self.assertIn("al fin", self.usa("web_fetch", url=self.url + "/saturado"))
+        self.ctx.max_out = 5000
+        t = self.usa("web_fetch", url=self.url + "/largo")
+        self.assertLessEqual(len(t), 5000)
+        n = int(re.search(r"start=(\d+)", t).group(1))
+        sigue = self.usa("web_fetch", url=self.url + "/largo", start=n)
+        ultima = t.split("\n...[")[0].rstrip().split("\n")[-1]
+        self.assertIn("línea %05d" % (int(ultima.split()[1]) + 1), sigue)
+        self.assertEqual(self.veces["/largo"], 1)                 # seguir leyendo no vuelve a descargar
+
+    def test_descarga_entera_o_nada(self):
+        self.assertIn("se cortó", self.falla("download_file", url=self.url + "/cortado.zip"))
+        self.assertEqual(os.listdir(os.path.join(self.d, "descargas")), [])
+        t = self.usa("download_file", url=self.url + "/bueno")
+        self.assertIn("SHA-256", t)
+        self.assertEqual(os.listdir(os.path.join(self.d, "descargas")), ["mal_o.zip"])       # el nombre del servidor no elige la carpeta
+
+
+class ComandosSinTope(Base):
+    def orden(self, codigo):
+        self.pon("prueba.py", codigo)
+        return ('& "%s" prueba.py' if osys.WIN else '"%s" prueba.py') % sys.executable
+
+    def test_salida_larga_entera_en_un_archivo(self):
+        self.ctx.max_out = 3000
+        t = self.usa("run_command", cmd=self.orden("for i in range(4000): print(i)"))
+        self.assertLessEqual(len(t), 3400)
+        self.assertIn("código de salida 0", t)
+        with open(re.search(r"está en (.+?): ", t).group(1), encoding="utf-8") as f:
+            self.assertIn("\n2017\n", f.read())
+
+    def test_tiempo_agotado_dice_que_hacer(self):
+        t = self.usa("run_command", command=self.orden("import time; time.sleep(30)"), timeout=1)
+        self.assertIn("background=true", t)
+
+    def test_esperar_a_que_un_servidor_este_listo(self):
+        from jayth import harness
+        t = self.usa("run_command", background=True, command=self.orden(
+            "import time\nprint('arranca', flush=True)\ntime.sleep(2.5)\nprint('listo', flush=True)\ntime.sleep(60)"))
+        self.assertIn("arranca", t)
+        pid = re.search(r"bg_\w+", t).group(0)
+        try:
+            self.assertIn("listo", self.usa("command_output", id=pid, wait=20, until="listo"))
+            self.assertIn("sigue en marcha", self.usa("command_output", id=pid, wait=1))
+        finally:
+            harness.bg_stop(pid, gentle=False)
+        self.assertIn(pid, self.falla("command_output", id="bg_nada"))
 
 
 if __name__ == "__main__":

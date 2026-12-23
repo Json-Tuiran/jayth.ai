@@ -15,7 +15,7 @@ import os, re, json, math, time, threading, urllib.parse
 from PySide6.QtCore import Qt, QObject, Signal, QTimer, QUrl, QPointF, QRectF, QEvent, QStandardPaths, QBuffer, QByteArray, QIODevice
 from PySide6.QtGui import QPainter, QColor, QPen, QBrush, QRadialGradient, QPainterPath, QMouseEvent, QKeyEvent
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QLabel, QApplication, QFrame
-from . import paths, osys
+from . import paths
 from .theme import C, icon
 from .canvas import web_view_class, _tb
 from .i18n import tr

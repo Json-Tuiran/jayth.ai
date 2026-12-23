@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Herramientas que el agente puede usar. Biblioteca estandar de Python; el control del PC usa la API de Windows
 directamente y, en macOS y Linux, mss + pynput (ver control_posix)."""
-import os, re, sys, json, time, html, struct, zlib, ctypes, subprocess, threading, fnmatch, base64
+import os, re, sys, json, time, html, struct, zlib, ctypes, hashlib, shutil, tempfile, subprocess, threading, base64
 import urllib.request, urllib.parse, urllib.error
+from collections import OrderedDict, deque
 from . import osys
 from .i18n import tr
-from .permisos import DANGER_KINDS, danger_kind, is_dangerous, is_private as _private, private_filter   # noqa: F401 (los usa agent.py)
+from .permisos import DANGER_KINDS, danger_kind, is_dangerous, is_private as _private, opens_program, private_filter   # noqa: F401 (y agent.py)
 if osys.WIN:
     from ctypes import wintypes
 else:
@@ -435,7 +436,7 @@ def _read_one(path, off, lim, budget, ctx, char=0):
         raise missing(p, ctx)
     ext = os.path.splitext(p)[1].lower()
     if ext in DOC_EXTS:                                    # Word, Excel, PDF…: su texto, no sus bytes
-        return read_document({"path": p}, ctx)
+        return _document(p, ctx, budget)[0]
     if ext in IMAGE_EXTS:
         raise ToolError("%s es una imagen: mírala con view_image." % os.path.basename(p))
     return "\n".join(_numbered(p, off, lim, budget, char))
@@ -597,7 +598,6 @@ def write_bytes_safe(path, raw):
                 if ctypes.windll.kernel32.ReplaceFileW(ctypes.c_wchar_p(path), ctypes.c_wchar_p(tmp), None, 2, None, None):
                     return
             else:
-                import shutil
                 shutil.copymode(path, tmp)
                 try:
                     st = os.stat(path)
@@ -947,7 +947,6 @@ def move_path(a, ctx):
     if os.path.exists(dst):
         raise ToolError("Ya existe el destino: " + dst)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    import shutil
     shutil.move(src, dst)
     return "Movido %s -> %s" % (src, dst)
 
@@ -1079,7 +1078,7 @@ def _human(n):
         n /= 1024
 
 
-DOC_EXTS = (".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm", ".pdf")
+DOC_EXTS = (".docx", ".docm", ".dotx", ".xlsx", ".xlsm", ".xltx", ".pptx", ".pptm", ".ppsx", ".odt", ".ods", ".odp", ".pdf", ".epub", ".rtf")
 
 
 class _Skip(Exception):
@@ -1109,6 +1108,14 @@ def _text_of(fp):
         if b"\0" in head and head[:2] not in (b"\xff\xfe", b"\xfe\xff") and not _utf16_guess(head):
             raise _Skip("binarios")                 # imagen, ejecutable…: no hace falta leerlo entero
         return head + f.read()
+
+
+def _regex(s, flags=0):
+    """Una expresión regular; si no lo es de verdad («main(» o «C:\\x»), el texto tal cual."""
+    try:
+        return re.compile(s, flags)
+    except re.error:
+        return re.compile(re.escape(s), flags)
 
 
 def _hits_in(raw, rx, plain):
@@ -1179,7 +1186,6 @@ def _skipped_note(skipped, short):
 def _ripgrep(pattern, base, ignore_case, limit):
     """Los archivos de `base` que contienen el patrón según ripgrep, si está instalado: descarta miles de archivos en un
     instante y los resultados los saca igual el código de abajo. None si no está, no entiende el patrón o tarda."""
-    import shutil
     exe = shutil.which("rg")
     if not exe or not pattern.isascii():               # con tildes: ripgrep no las encuentra en los archivos ANSI
         return None
@@ -1396,7 +1402,6 @@ def same_python_pip(cmd):
     """«pip install x» -> «python -m pip install x». Con varios Python instalados, «pip» y «python» pueden ser distintos y el
     paquete quedaba donde «python» no lo ve (visto con Gemma 4 12B: pip instaló ursina en Python 3.13 y «python main.py»
     usó Python 3.10: ModuleNotFoundError justo después de instalarlo). Devuelve (comando, nota para el modelo)."""
-    import shutil
     if not _PIP.search(cmd):
         return cmd, ""
     py = "python" if shutil.which("python") else ("python3" if shutil.which("python3") else "")
@@ -1600,37 +1605,53 @@ def decode_output(raw):
     return "\n".join(out)
 
 
-@tool("run_command", "exec", "Ejecuta un comando de la terminal del sistema (%s) en la carpeta de trabajo y devuelve su salida. "
-      "Para scripts: `python archivo.py`. Con background=true lo deja corriendo (servidores, vigilantes) y devuelve un id "
-      "para command_output/stop_command.%s" % (osys.shell_label(), " La salida ya trae también los errores (stderr), en su sitio: "
-                                                "no añadas 2>&1. No existen &&, || ni el operador ?: (usa ; e if). El código de salida "
-                                                "es el de la última orden: puede haber errores antes aunque sea 0." if osys.WIN else ""),
-      {"command": S("Comando o script de %s" % osys.shell_label()), "timeout": I("Segundos máximos (por defecto 60, máx. 900)"), "cwd": S("Carpeta donde ejecutar (opcional)"),
-       "background": B("Dejarlo corriendo en segundo plano")}, ["command"])
+# órdenes que suelen pasar del minuto: sin un tiempo pedido, se les da más en vez de cortarlas a medias (una instalación a medias
+# deja el proyecto peor que antes) y gastar otro paso en repetirlas
+_SLOW = re.compile(r"\b(?:(?:npm|pnpm|yarn|bun)\s+(?:i|ci|install|add|run|test|build|exec)|npx|pip3?\s+install|uv\s+(?:sync|pip|add|run)|poetry|conda|pytest|unittest|tox|"
+                   r"cargo\s+(?:build|test|run|install)|go\s+(?:build|test|install)|dotnet|mvn|gradlew?|make|cmake|ninja|msbuild|docker(?:-compose)?\s+(?:compose|build|pull|up|run)|"
+                   r"git\s+(?:clone|lfs)|winget|choco|brew|apt(?:-get)?|playwright|ffmpeg|manage\.py\s+test|pyinstaller|composer|bundle)\b", re.I)
+OUT_HEAD, OUT_TAIL = 2_000_000, 8_000_000         # de una salida interminable (un bucle que escribe sin parar) se guarda el principio y el final
+
+
+@tool("run_command", "exec", "Ejecuta un comando de la terminal (%s) en la carpeta de trabajo y devuelve su salida%s"
+      " Con background=true lo deja corriendo (servidores, vigilantes) y devuelve un id para command_output y stop_command." % (
+          osys.shell_label(), ", errores incluidos: no añadas 2>&1. No existen &&, || ni ?: (usa ; e if). El código de salida es el de la última "
+                              "orden: puede haber errores antes aunque sea 0." if osys.WIN else "."),
+      {"command": S("Comando o script de %s" % osys.shell_label()), "timeout": I("Segundos máximos (por defecto 60; más en instalar, compilar y probar; hasta 3600)"),
+       "cwd": S("Carpeta donde ejecutar"), "background": B("Dejarlo corriendo en segundo plano")}, ["command"])
 def run_command(a, ctx):
     cmd = str(a["command"])
     first = re.match(r"\s*([A-Za-z]+_\w+)", cmd)
     if first and first.group(1) in TOOLS:            # «open_target "calc.exe"» en la terminal: solo daría un error
-        import shutil
         if not shutil.which(first.group(1)):
             raise ToolError("«%s» es una de tus herramientas, no un comando de la terminal: llámala directamente como "
                             "herramienta." % first.group(1))
-    timeout = min(max(int(a.get("timeout") or (ctx.extras or {}).get("command_timeout") or 60), 1), 900)
+    usual = whole((ctx.extras or {}).get("command_timeout")) or 60
+    timeout = min(max(whole(a.get("timeout")) or (max(usual, 600) if _SLOW.search(cmd) else usual), 1), 3600)
     cwd = ctx.path(a["cwd"]) if a.get("cwd") else ctx.workspace
     os.makedirs(cwd, exist_ok=True)
     cmd, pip_note = same_python_pip(ps_lookup(cmd))
     if a.get("background"):
         from . import harness
         pid = harness.bg_start(cmd, cwd)
-        time.sleep(2.5)
-        return "Iniciado en segundo plano con id %s.\n%s" % (pid, harness.bg_output(pid, 30))
+        bg_wait(pid, ctx, 4, quiet=1.0)
+        return "Iniciado en segundo plano con id %s.\n%s" % (pid, clip(harness.bg_output(pid, 60), room(ctx, 100)))
     p = subprocess.Popen(osys.shell_argv(cmd, report_exit=True, wrap=True), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, env=cmd_env(), **osys.popen_kwargs())
-    chunks = []
+    chunks, tail, size, lost = [], deque(), [0, 0], [0]
 
     def reader():
-        for b in iter(lambda: p.stdout.read(4096), b""):
-            chunks.append(b)
+        for b in iter(lambda: p.stdout.read1(65536), b""):
+            if size[0] < OUT_HEAD:
+                chunks.append(b)
+                size[0] += len(b)
+                continue
+            tail.append(b)
+            size[1] += len(b)
+            while size[1] > OUT_TAIL:
+                n = len(tail.popleft())
+                size[1] -= n
+                lost[0] += n
     th = threading.Thread(target=reader, daemon=True)
     th.start()
     t0, why = time.time(), None
@@ -1645,7 +1666,10 @@ def run_command(a, ctx):
     if why:
         _kill_tree(p.pid)
     th.join(2)
-    out = decode_output(b"".join(chunks))
+    if not th.is_alive():
+        p.stdout.close()
+    gap = ("\n...[la salida era enorme: aquí faltan %s]...\n" % _human(lost[0])).encode("utf-8") if lost[0] else b""
+    out = decode_output(b"".join(chunks) + gap + b"".join(tail))
     last = None                                  # código del último programa, según la propia terminal (Windows)
     m = re.search(r"(?m)^%s(-?\d*)[ \t]*\r?\n?" % re.escape(osys.EXIT_MARK), out)
     if m:                                        # (los errores de PowerShell llegan después de la marca: no es la última línea)
@@ -1657,12 +1681,15 @@ def run_command(a, ctx):
     # menos tokens = el modelo local lee la salida antes
     out = re.sub(r"\n{3,}", "\n\n", "\n".join(l.rstrip() for l in out.splitlines()))
     where = ""
-    if len(out) > ctx.max_out:                   # no cabe: queda entera en un archivo, para leer lo que falte
+    most = room(ctx)
+    if len(out) > most:                          # no cabe: queda entera en un archivo, para leer lo que falte
         full = spill(out)
-        where = ("la salida entera (%d líneas) está en %s: léela por partes con read_file" % (out.count("\n") + 1, full)) if full else ""
-    out = clip(out, ctx.max_out, where) + pip_hint(out, cmd) + net_hint(out) + (("\n" + pip_note) if pip_note else "")
+        where = ("la salida entera (%d líneas) está en %s: búscale lo que te interese con search_files o léela por partes con read_file" % (
+            out.count("\n") + 1, full)) if full else ""
+    out = clip(out, most, where) + pip_hint(out, cmd) + net_hint(out) + (("\n" + pip_note) if pip_note else "")
     if why:
-        return (out + "\n" if out else "(sin salida hasta ese momento)\n") + "[Proceso terminado junto con los que abrió: %s]" % why
+        more = (". Si es normal que tarde más, repítelo con un timeout mayor (hasta 3600) o con background=true" if why.startswith("tiempo") else "")
+        return (out + "\n" if out else "(sin salida hasta ese momento)\n") + "[Proceso terminado junto con los que abrió: %s%s]" % (why, more)
     code = p.returncode
     if osys.WIN and code == 0 and "FullyQualifiedErrorId" in out:     # errores a mitad que el código final no refleja
         out += "\n[Hubo errores de PowerShell aunque el código final sea 0: revisa la salida]"
@@ -1672,24 +1699,26 @@ def run_command(a, ctx):
 
 
 @tool("run_python", "exec",
-      "Ejecuta un script de Python para analizar datos o hacer cálculos y gráficos. Tiene pandas (pd), numpy y matplotlib. "
-      "Lee los archivos de la carpeta de trabajo (pd.read_csv, pd.read_excel…), imprime con print() lo que quieras ver "
-      "y dibuja con matplotlib: cada figura se muestra al usuario en la conversación (no hace falta plt.show ni guardar). "
-      "Para dejar un gráfico como archivo usa plt.savefig('nombre.png'). Se ejecuta en la carpeta de trabajo y puede importar "
-      "sus módulos. Cada llamada empieza de cero: no recuerda variables ni datos de llamadas anteriores (vuelve a cargarlos).",
-      {"code": S("Código Python completo"), "timeout": I("Segundos máximos (por defecto 120, máx. 900)")}, ["code"])
+      "Ejecuta Python para analizar datos, calcular o dibujar, con pandas (pd), numpy y matplotlib, en la carpeta de trabajo. "
+      "Solo se ve lo que imprimas con print(). Cada figura de matplotlib se muestra al usuario sola (sin plt.show); para guardarla, "
+      "plt.savefig('nombre.png'). Cada llamada empieza de cero: no recuerda variables de las anteriores.",
+      {"code": S("Código Python completo"), "timeout": I("Segundos máximos (por defecto 120, hasta 3600)")}, ["code"])
 def run_python(a, ctx):
     from . import analysis
     code = str(a.get("code") or "")
     if not code.strip():
         raise ToolError("Falta el código.")
-    timeout = min(max(int(a.get("timeout") or 120), 5), 900)
+    timeout = min(max(whole(a.get("timeout")) or 120, 5), 3600)
     try:
         out, figs, note, status, ok = analysis.run_code(code, ctx.workspace, ctx.stop, timeout)
     except RuntimeError as e:
         raise ToolError("No se pudo preparar Python para el análisis: %s" % e)
     out = re.sub(r"\n{3,}", "\n\n", "\n".join(l.rstrip() for l in out.splitlines()))
-    text = note + (clip(out, ctx.max_out) or "(sin salida de texto)")
+    most, where = room(ctx, len(note) + 200), ""
+    if len(out) > most:
+        full = spill(out, "python")
+        where = "la salida entera está en %s: léela por partes con read_file" % full if full else ""
+    text = note + (clip(out, most, where) or "(sin salida de texto)")
     if figs:
         text += "\n[%s al usuario]" % ("1 gráfico mostrado" if len(figs) == 1 else "%d gráficos mostrados" % len(figs))
     if status:
@@ -1867,28 +1896,69 @@ def net_hint(out):
     return ""
 
 
-def _http_get(url, timeout=20, data=None, max_bytes=2_500_000):
-    req = urllib.request.Request(url, data=data, headers=UA)
+def web_url(url):
+    """La dirección lista para pedirla, o un error que diga qué hacer. Solo http(s): «file:///» leería archivos del equipo sin pasar
+    por sus permisos. Admite lo que se escribe a mano: sin «https://», con eñes o con espacios."""
+    url = str(url or "").strip().strip("<>\"'`").strip()
+    m = re.match(r"([a-z][a-z0-9+.-]*):(?!\d+(?:/|$))", url, re.I)
+    scheme = m.group(1).lower() if m else ""
+    if scheme == "file" or len(scheme) == 1 or url.startswith(("\\\\", "/")):
+        raise ToolError("«%s» es un archivo del equipo, no una dirección web. Léelo con read_file o read_document; para ver una página, show_canvas "
+                        "con path. Si hace falta un servidor: run_command «python -m http.server 8000» con background=true en su carpeta y "
+                        "abre http://127.0.0.1:8000." % url[:200])
+    if scheme and scheme not in ("http", "https"):
+        raise ToolError("Solo se pueden abrir direcciones http o https: «%s» no lo es." % url[:200])
+    if not scheme:
+        url = ("http://" if re.match(r"(?i)(localhost|127\.|0\.0\.0\.0|\[::1\]|192\.168\.|10\.)", url) else "https://") + url
     try:
-        r = urllib.request.urlopen(req, timeout=timeout)
-    except urllib.error.HTTPError as e:     # el servidor respondio, pero con error: eso le sirve al modelo
-        body = ""
+        u = urllib.parse.urlsplit(url)
+        host, port = u.hostname or "", u.port
+        host = host if host.isascii() else host.encode("idna").decode("ascii")
+        if not host or re.search(r"\s", host):
+            raise ValueError
+    except (ValueError, UnicodeError):
+        raise ToolError("«%s» no es una dirección web válida." % url[:200])
+    user = u.netloc.rpartition("@")[0]
+    net = (user + "@" if user else "") + ("[%s]" % host if ":" in host else host) + (":%d" % port if port else "")
+    q = lambda s: urllib.parse.quote(s, safe="%/:=&?~+!$,;'@()*[]|")
+    return urllib.parse.urlunsplit((u.scheme.lower(), net, q(u.path), q(u.query), u.fragment))
+
+
+def _open_url(url, timeout=20, headers=None, data=None):
+    """La respuesta de una dirección, con un segundo intento si el servidor está saturado o tarda. Los errores enseñan qué hacer."""
+    for again in (True, False):
         try:
-            body = html_to_text(e.read(4000).decode("utf-8", "replace"))[:600]
-        except Exception:
-            pass
-        raise ToolError("El servidor respondió HTTP %d (%s) en %s%s" % (e.code, e.reason, url, ("\n" + body) if body else ""))
-    except Exception as e:
-        reason = getattr(e, "reason", e)
-        if _is_local(url):
-            raise ToolError("No responde %s: %s. ¿Está en marcha el servidor? (revisa command_output si lo lanzaste en segundo plano)" % (url, reason))
-        if offline():
-            raise ToolError("Sin conexión a internet: no se pudo abrir %s. %s" % (url, OFFLINE_MSG))
-        raise ToolError("No se pudo acceder a %s (hay internet: revisa la dirección o prueba otra fuente): %s" % (url, reason))
-    raw = r.read(max_bytes)
-    ctype = r.headers.get("Content-Type", "")
-    m = re.search(r"charset=([\w-]+)", ctype)
-    return raw, ctype, (m.group(1) if m else "utf-8"), r.geturl()
+            return urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers or UA), timeout=timeout)
+        except urllib.error.HTTPError as e:     # el servidor respondió, pero con error: eso le sirve al modelo
+            if again and e.code in (429, 502, 503, 504):
+                time.sleep(min(whole(e.headers.get("Retry-After")) or 2, 6))
+                continue
+            body = ""
+            try:
+                body = html_to_text(e.read(4000).decode("utf-8", "replace"))[:600]
+            except Exception:
+                pass
+            tip = {401: " Pide iniciar sesión.", 403: " Rechaza los accesos automáticos: prueba con browser_open u otra fuente.",
+                   404: " Esa página no existe: busca la dirección correcta con web_search.", 429: " Demasiadas peticiones seguidas: espera o usa otra fuente."}
+            raise ToolError("El servidor respondió HTTP %d (%s) en %s.%s%s" % (e.code, e.reason, url, tip.get(e.code, ""), ("\n" + body) if body else ""))
+        except Exception as e:
+            reason = getattr(e, "reason", e)
+            if again and "timed out" in str(reason) and not _is_local(url):
+                continue
+            if _is_local(url):
+                raise ToolError("No responde %s: %s. ¿Está en marcha el servidor? (revisa command_output si lo lanzaste en segundo plano)" % (url, reason))
+            if offline():
+                raise ToolError("Sin conexión a internet: no se pudo abrir %s. %s" % (url, OFFLINE_MSG))
+            raise ToolError("No se pudo acceder a %s (hay internet: revisa la dirección o prueba otra fuente): %s" % (url, reason))
+
+
+def _http_get(url, timeout=20, data=None, max_bytes=12_000_000):
+    with _open_url(url, timeout, data=data) as r:
+        raw = r.read(max_bytes)
+        ctype = r.headers.get("Content-Type", "")
+        m = re.search(r"charset=[\"']?([\w-]+)", ctype) or re.search(rb"<meta[^>]+charset=[\"']?([\w-]+)", raw[:3000], re.I)
+        cs = m.group(1) if m else "utf-8"               # (muchas webs antiguas lo dicen solo dentro de la página)
+        return raw, ctype, cs if isinstance(cs, str) else cs.decode("ascii", "replace"), r.geturl()
 
 
 def _is_local(url):
@@ -1896,50 +1966,81 @@ def _is_local(url):
     return host in ("localhost", "::1", "0.0.0.0") or host.startswith("127.") or host.endswith((".localhost", ".test", ".local"))
 
 
-@tool("web_fetch", "net", "Descarga una página web y devuelve su texto principal (sin menús) y, al final, sus enlaces principales "
-      "(para seguir leyendo otra página, llama de nuevo con esa dirección). Si sale cortada, vuelve a llamarla "
-      "con start para seguir leyendo. Con raw=true devuelve el código HTML tal cual (útil para revisar tu propia web). "
-      "Funciona también con servidores locales (http://127.0.0.1:puerto).",
-      {"url": S("URL completa"), "max_chars": I("Máximo de caracteres (por defecto 6000)"),
-       "start": I("Desde qué carácter seguir leyendo (para páginas largas)"), "raw": B("Devolver el HTML sin procesar")}, ["url"])
-def web_fetch(a, ctx):
-    url = str(a["url"]).strip()
-    if not re.match(r"(?i)https?://", url):
-        url = ("http://" if re.match(r"(?i)(localhost|127\.|0\.0\.0\.0)", url) else "https://") + url
-    raw, ctype, cs, final = _http_get(url)
-    if not re.search(r"text|json|xml|html|javascript", ctype, re.I):
-        return "Contenido no textual (%s, %d bytes). Usa download_file para guardarlo." % (ctype, len(raw))
+_PAGES = OrderedDict()          # lo leído hace poco: seguir por «start» no vuelve a descargar (ni cambia el texto a media lectura)
+_DOC_TYPES = {"application/pdf": ".pdf", "application/epub+zip": ".epub", "application/rtf": ".rtf",
+              "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+              "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx"}
+
+
+def _web_text(url, as_html, links=20):
+    """(texto, dirección final, autor y fecha) de una dirección: páginas, texto, JSON o documentos (PDF, Word…)."""
+    raw, ctype, cs, final = _http_get(url, max_bytes=40_000_000)
+    kind = ctype.split(";")[0].strip().lower()
+    ext = _DOC_TYPES.get(kind) or (os.path.splitext(urllib.parse.urlparse(final).path)[1].lower() if kind in ("", "application/octet-stream") else "")
+    if raw[:5] == b"%PDF-":
+        ext = ".pdf"
+    if ext in DOC_EXTS:
+        from . import lectura
+        fd, tmp = tempfile.mkstemp(suffix=ext, prefix="jayth_web_")
+        try:
+            with os.fdopen(fd, "wb") as h:
+                h.write(raw)
+            return lectura.full_text(tmp), final, ""
+        except RuntimeError as e:
+            raise ToolError("%s: %s" % (final, e))
+        finally:
+            os.remove(tmp)
+    if (ctype and not re.search(r"text|json|xml|html|javascript|yaml|csv", kind)) or b"\0" in raw[:2000]:
+        raise ToolError("%s no es una página ni un texto (%s, %s). %s" % (
+            final, kind or "tipo desconocido", _human(len(raw)),
+            "Descárgala con download_file y mírala con view_image." if kind.startswith("image/") else "Usa download_file para guardarlo."))
     try:
         txt = raw.decode(cs, errors="replace")
     except LookupError:
         txt = raw.decode("utf-8", errors="replace")
-    is_html = "html" in ctype.lower() or txt.lstrip()[:15].lower().startswith(("<!doctype", "<html"))
     credits = ""
-    if is_html and not a.get("raw"):
-        try:
-            credits = page_credits(txt) if not _is_local(final) else ""
-        except Exception:
-            credits = ""
+    if ("html" in kind or txt.lstrip()[:15].lower().startswith(("<!doctype", "<html"))) and not as_html:
         # webs de internet: solo el contenido principal y sus enlaces; tu propia web en local: todo (botones, formularios…)
         if _is_local(final):
-            txt = html_to_text(txt)
-        else:
-            body = main_html(txt)
-            links = page_links(body, final)
-            txt = _flatten(body, True) + ("\n\nEnlaces de la página:\n" + "\n".join(links) if links else "")
-    # nunca más de lo que cabe en una respuesta: si no, el recorte general quitaría un trozo del medio sin decir cuál
-    mx = min(max(500, int(a.get("max_chars") or 6000)), max(500, int(getattr(ctx, "max_out", MAX_OUT)) - 400))
-    start = max(0, int(a.get("start") or 0))
-    end = min(len(txt), start + mx)
+            return html_to_text(txt), final, ""
+        try:
+            credits = page_credits(txt)
+        except Exception:
+            pass
+        body = main_html(txt)
+        links = page_links(body, final, links)
+        txt = _flatten(body, True) + ("\n\nEnlaces de la página:\n" + "\n".join(links) if links else "")
+    return txt, final, credits
+
+
+@tool("web_fetch", "net", "Lee una página web (su texto principal y sus enlaces), un texto, un JSON o un PDF de internet o de un servidor local. "
+      "Si no cabe, dice con qué start seguir.",
+      {"url": S("Dirección"), "start": I("Desde qué carácter seguir leyendo"), "raw": B("El HTML tal cual (para revisar tu propia web)"),
+       "max_chars": I("Máximo de caracteres (por defecto, los que quepan)")}, ["url"], parallel=True)
+def web_fetch(a, ctx):
+    url, as_html, start = web_url(a["url"]), truthy(a.get("raw")), max(0, whole(a.get("start")) or 0)
+    got = _PAGES.get((url, as_html)) if start else None
+    if got is None or time.time() - got[0] > 900:
+        got = (time.time(),) + _web_text(url, as_html, 20 if room(ctx) <= 12000 else 60)
+        _PAGES[(url, as_html)] = got
+        while len(_PAGES) > 8:
+            _PAGES.popitem(last=False)
+    _, txt, final, credits = got
+    most = room(ctx, 400)                    # nunca más de lo que cabe: el recorte general quitaría un trozo del medio
+    most = min(most, max(500, whole(a.get("max_chars")) or most))
+    if start and start >= len(txt):
+        raise ToolError("La página termina en el carácter %d: ya la has leído entera." % len(txt))
+    end = min(len(txt), start + most)
     if end < len(txt):                       # el corte, entre palabras (mejor aún, entre líneas), no a mitad de una
-        cut = max(txt.rfind("\n", start + mx * 3 // 4, end), txt.rfind(" ", start + mx * 9 // 10, end))
+        cut = txt.rfind("\n", start + most * 3 // 4, end)
+        cut = cut if cut > 0 else txt.rfind(" ", start + most * 9 // 10, end)
         if cut > start:
             end = cut + 1
-    part = txt[start:end]
     rest = len(txt) - end
     head = "[%s · %d caracteres%s%s]\n" % (final, len(txt), (" · desde el %d" % start) if start else "", credits)
-    tail = ("\n...[quedan %d caracteres: llama de nuevo con start=%d para seguir]" % (rest, end)) if rest > 0 else ""
-    return head + part + tail
+    return head + (txt[start:end] or "(página sin texto: puede que lo ponga su JavaScript; prueba con browser_open)") + (
+        ("\n...[quedan %d caracteres: llama de nuevo con start=%d para seguir]" % (rest, end)) if rest > 0 else "")
 
 
 def _search_brave(q, mx, key):
@@ -2028,6 +2129,7 @@ def _search_bing(q, mx):
 
 
 _DDG_PAUSE = [0.0]          # si DuckDuckGo pide captcha, se deja descansar un rato (y se usa Bing)
+_SEARCH_LOCK = threading.Lock()      # el navegador oculto tiene una sola página: dos búsquedas a la vez se pisarían
 SEARCHER = None             # búsquedas con el motor del navegador integrado, sin mostrarlo (lo pone la ventana)
 
 
@@ -2049,7 +2151,8 @@ def _search_browser(engine, q, mx, ctx):
     s = SEARCHER
     if s is None:
         return None
-    res = s.search(engine, q, getattr(ctx, "stop", None))
+    with _SEARCH_LOCK:
+        res = s.search(engine, q, getattr(ctx, "stop", None))
     if res is None:
         return None
     out = []
@@ -2066,12 +2169,11 @@ def _search_browser(engine, q, mx, ctx):
     return "\n".join(out)
 
 
-@tool("web_search", "net", "Busca en la web y devuelve títulos, enlaces y resúmenes (requiere internet). Con site, solo en ese "
-      "sitio (p. ej. docs.python.org).",
-      {"query": S("Texto de búsqueda"), "max_results": I("Resultados (por defecto 6)"),
-       "site": S("Buscar solo en este dominio, p. ej. docs.python.org (opcional)")}, ["query"])
+@tool("web_search", "net", "Busca en internet y devuelve títulos, enlaces y resúmenes; después lee con web_fetch lo que interese.",
+      {"query": S("Texto de búsqueda"), "max_results": I("Resultados (por defecto 6, hasta 20)"),
+       "site": S("Solo en este dominio, p. ej. docs.python.org")}, ["query"], parallel=True)
 def web_search(a, ctx):
-    mx = int(a.get("max_results") or 6)
+    mx = min(20, max(1, whole(a.get("max_results")) or 6))
     q = str(a["query"])
     site = re.sub(r"^(https?://)?(www\.)?", "", str(a.get("site") or "").strip()).split("/")[0]
     if site and "site:" not in q:
@@ -2115,32 +2217,67 @@ def web_search(a, ctx):
             "web_fetch una página que conozcas o vuelve a buscar en unos minutos.]\n" % "; ".join(errors)) + (wiki or "Sin resultados en Wikipedia.")
 
 
-@tool("download_file", "net", "Descarga un archivo de internet a disco.",
-      {"url": S("URL del archivo"), "dest": S("Ruta destino (por defecto carpeta 'descargas' de trabajo)")}, ["url"])
+def _download_name(url, headers):
+    """Con qué nombre se guarda: el que dice el servidor o el de la dirección, sin nada que no valga en un nombre de archivo."""
+    cd = headers.get("Content-Disposition") or ""
+    m = re.search(r"filename\*\s*=\s*([\w-]*)'[^']*'([^;]+)", cd, re.I)
+    if m:
+        try:
+            name = urllib.parse.unquote(m.group(2).strip(), encoding=m.group(1) or "utf-8", errors="replace")
+        except LookupError:
+            name = urllib.parse.unquote(m.group(2).strip())
+    else:
+        m = re.search(r'filename\s*=\s*"?([^";]+)', cd, re.I)
+        name = m.group(1) if m else urllib.parse.unquote(urllib.parse.urlparse(url).path)
+    name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", re.split(r"[\\/]", name)[-1]).strip(" .")[-120:]
+    return name if name and not re.match(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\.|$)", name) else "descarga.bin"
+
+
+@tool("download_file", "net", "Descarga un archivo de internet al disco.",
+      {"url": S("URL del archivo"), "dest": S("Archivo o carpeta de destino (por defecto, la carpeta «descargas» de trabajo)")}, ["url"])
 def download_file(a, ctx):
-    url = a["url"]
-    name = os.path.basename(urllib.parse.urlparse(url).path) or "descarga.bin"
-    dest = ctx.path(a.get("dest") or os.path.join("descargas", name))
-    if os.path.isdir(dest):
-        dest = os.path.join(dest, name)
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    try:
-        r = urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30)
-    except Exception as e:
-        if not _is_local(url) and offline():
-            raise ToolError("Sin conexión a internet: no se pudo descargar %s. %s" % (url, OFFLINE_MSG))
-        raise ToolError("No se pudo descargar (hay internet: revisa la dirección): %s" % e)
-    total = 0
-    with open(dest, "wb") as f:
-        while True:
-            if ctx.stop.is_set():
-                raise ToolError("Descarga cancelada")
-            b = r.read(1 << 20)
-            if not b:
-                break
-            f.write(b)
-            total += len(b)
-    return "Descargado %s (%s)" % (dest, _human(total))
+    url = web_url(a["url"])
+    with _open_url(url, 30) as r:
+        name = _download_name(r.geturl(), r.headers)
+        want = str(a.get("dest") or "")
+        dest = ctx.path(want or "descargas")
+        if not want or os.path.isdir(dest) or want.endswith(("/", "\\")):
+            dest = os.path.join(dest, name)
+            base, ext = os.path.splitext(dest)
+            n = 2
+            while not want and os.path.exists(dest):         # sin destino pedido no se pisa una descarga anterior
+                dest, n = "%s (%d)%s" % (base, n, ext), n + 1
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        size, total, sha, tmp = whole(r.headers.get("Content-Length")) or 0, 0, hashlib.sha256(), dest + ".parte"
+        try:                                                 # a un lado y, al terminar, a su sitio: nunca queda un archivo a medias con el nombre bueno
+            with open(tmp, "wb") as f:
+                while True:
+                    if ctx.stop.is_set():
+                        raise ToolError("Descarga cancelada: no se guardó nada.")
+                    b = r.read(1 << 20)
+                    if not b:
+                        break
+                    f.write(b)
+                    sha.update(b)
+                    total += len(b)
+                    if ctx.call_id:
+                        PROGRESS[ctx.call_id] = {"text": "%s%s" % (_human(total), " / " + _human(size) if size else "")}
+            if size and total < size:
+                raise ToolError("La descarga se cortó: llegaron %s de %s y no se guardó nada. Vuelve a intentarlo." % (_human(total), _human(size)))
+            os.replace(tmp, dest)
+        except OSError as e:
+            raise ToolError("La descarga falló a mitad (%s) y no se guardó nada. Vuelve a intentarlo." % (e.strerror or e))
+        finally:
+            PROGRESS.pop(ctx.call_id, None)
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        kind = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    ext, note = os.path.splitext(dest)[1].lower(), ""
+    if kind == "text/html" and ext not in (".html", ".htm", ".php", ".aspx", ""):
+        note = "\nOjo: el servidor mandó una página web, no un %s (quizá pide iniciar sesión o el enlace no es el directo). Ábrela con read_file." % ext
+    elif opens_program(dest) or ext in (".zip", ".7z", ".gz", ".xz", ".rar", ".iso"):
+        note = "\nSHA-256: %s (compáralo con el que publique su autor antes de usarlo)" % sha.hexdigest()
+    return "Descargado %s (%s)%s" % (dest, _human(total), note)
 
 
 # ---------------------------------------------------------------- control del ordenador (ctypes)
@@ -3262,17 +3399,56 @@ def browser_screenshot(a, ctx):
 
 
 # ---------------------------------------------------------------- procesos en segundo plano
-@tool("command_output", "read", "Muestra la salida reciente de un comando lanzado con background=true.",
-      {"id": S("Id devuelto por run_command (bg_…)"), "lines": I("Últimas líneas (por defecto 60)")}, ["id"])
+def bg_wait(pid, ctx, seconds, until=None, quiet=0.0):
+    """Espera hasta `seconds` a que un proceso en segundo plano termine, a que su salida cumpla `until` (expresión regular) o, con
+    `quiet`, a que lleve ese rato callado tras haber dicho algo. Devuelve True si se cumplió."""
+    from . import harness
+    r = harness.BG.get(pid)
+    end, seen, since = time.time() + seconds, -1, time.time()
+    while r and time.time() < end and not ctx.stop.is_set():
+        lines = list(r["lines"])
+        if until and any(until.search(l) for l in lines):
+            return True
+        if r["proc"].poll() is not None:
+            time.sleep(0.2)                                # lo último que escribió aún puede estar llegando
+            return not until or any(until.search(l) for l in list(r["lines"]))
+        if len(lines) != seen:
+            seen, since = len(lines), time.time()
+        elif quiet and seen and time.time() - since >= quiet:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _bg_id(a):
+    """El proceso pedido; si el id no existe, el mensaje dice cuáles hay."""
+    from . import harness
+    pid = str(a.get("id") or "").strip()
+    if pid not in harness.BG and not pid and len(harness.BG) == 1:
+        pid = next(iter(harness.BG))
+    if pid not in harness.BG:
+        raise ToolError("No hay ningún proceso en segundo plano con id «%s». %s" % (pid, "Hay estos:\n" + list_commands({}, None) if harness.BG else "No hay ninguno."))
+    return pid
+
+
+@tool("command_output", "read", "Salida reciente de un comando lanzado con background=true. Puede esperar a que diga algo o a que termine.",
+      {"id": S("Id devuelto por run_command (bg_…)"), "lines": I("Últimas líneas (por defecto 60)"),
+       "wait": I("Esperar hasta estos segundos a que termine (o a until)"), "until": S("Con wait: seguir en cuanto salga este texto, p. ej. «listening»")},
+      ["id"], parallel=True)
 def command_output(a, ctx):
     from . import harness
-    out = harness.bg_output(str(a["id"]), int(a.get("lines") or 60))
-    if out is None:
-        raise ToolError("No hay ningún proceso en segundo plano con id %s." % a["id"])
-    return clip(out, ctx.max_out)
+    pid, note = _bg_id(a), ""
+    wait_s = min(max(whole(a.get("wait")) or (30 if a.get("until") else 0), 0), 600)
+    if wait_s:
+        rx = _regex(str(a["until"]), re.I) if a.get("until") else None
+        if not bg_wait(pid, ctx, wait_s, rx):
+            note = "\n[Tras %d s %s]" % (wait_s, "no ha salido «%s»" % a["until"] if rx else "sigue en marcha")
+    out = harness.bg_output(pid, max(1, whole(a.get("lines")) or 60))
+    most = room(ctx, 200)
+    return (out if len(out) <= most else out[:out.find("\n") + 1] + "...\n" + out[-most:].split("\n", 1)[-1]) + note     # lo último es lo que importa
 
 
-@tool("list_commands", "read", "Lista los comandos lanzados con background=true: id, si siguen en marcha y cuánto llevan.", {})
+@tool("list_commands", "read", "Lista los comandos lanzados con background=true: id, si siguen en marcha y cuánto llevan.", {}, parallel=True)
 def list_commands(a, ctx):
     from . import harness
     rows = []
@@ -3283,31 +3459,83 @@ def list_commands(a, ctx):
     return "\n".join(rows) or "No hay comandos en segundo plano en esta sesión de Jayth."
 
 
-@tool("stop_command", "exec", "Detiene un comando lanzado en segundo plano. Primero se lo pide con orden (como Ctrl+C, para "
-      "que cierre sus archivos y conexiones) y, si en unos segundos no termina, lo cierra a la fuerza junto con los procesos "
-      "que abrió. El resultado dice cómo terminó.",
+@tool("stop_command", "exec", "Detiene un comando en segundo plano y los procesos que abrió: con orden (Ctrl+C) y, si no termina, a la fuerza.",
       {"id": S("Id del proceso (bg_…)")}, ["id"])
 def stop_command(a, ctx):
     from . import harness
-    how = harness.bg_stop(str(a["id"]))
-    if not how:
-        raise ToolError("No hay ningún proceso con id %s." % a["id"])
+    pid = _bg_id(a)
+    how = harness.bg_stop(pid)
     return {"ended": "%s ya había terminado por su cuenta.", "clean": "Detenido %s: terminó con orden al pedírselo (Ctrl+C).",
-            "forced": "Detenido %s a la fuerza: no terminó al pedírselo con Ctrl+C (puede haber dejado archivos temporales sin cerrar)."}[how] % a["id"]
+            "forced": "Detenido %s a la fuerza: no terminó al pedírselo con Ctrl+C (puede haber dejado archivos temporales sin cerrar)."}[how] % pid
 
 
 # ---------------------------------------------------------------- documentos e imagenes del disco
-@tool("read_document", "read", "Extrae el texto de documentos Word (.docx), Excel (.xlsx), PowerPoint (.pptx) o PDF.",
-      {"path": S("Ruta del documento")}, ["path"])
+def _document(p, ctx, budget, start=0, pages=None):
+    """(texto con su cabecera y cómo seguir, documento, [páginas escaneadas que se quedaron sin leer])."""
+    from . import lectura
+    try:
+        d = lectura.open_document(p)
+        r = d.read(max(1000, budget - 300), start, pages, stop=ctx.stop)
+    except RuntimeError as e:
+        raise ToolError("%s: %s" % (os.path.basename(p), e))
+    name = os.path.basename(p)
+    if start and not r["text"]:
+        raise ToolError("%s termina antes del carácter %d: ya lo has leído entero." % (name, start))
+    where = ""
+    if d.units and r["first"] is not None:
+        where = " · %d %s, aquí %s" % (d.n, d.units if d.n > 1 else d.unit, "la %d" % (r["first"] + 1) if r["first"] == r["last"] else "de la %d a la %d" % (
+            r["first"] + 1, r["last"] + 1)) if d.n > 1 else " · 1 %s" % d.unit
+    blind = [i for i in getattr(d, "scanned", []) if r["first"] is not None and r["first"] <= i <= r["last"]]
+    tail = "\n...[sigue: llama a read_document con start=%d%s]" % (r["next"], " y pages=«%s»" % pages if pages else "") if r["next"] is not None else ""
+    return "[%s%s]\n%s%s" % (name, where, r["text"].strip("\n") or "(sin texto)", tail), d, blind
+
+
+PAGE_PICTURES = 4             # páginas que se enseñan como imagen en una llamada (cada una ocupa lo que varias páginas de texto)
+
+
+@tool("read_document", "read", "Lee un documento entero: Word, Excel (con fórmulas), PowerPoint, PDF (también escaneado), OpenDocument, EPUB o RTF. "
+      "Si no cabe, dice por dónde seguir.",
+      {"path": S("Ruta del documento"), "pages": S("Solo estas páginas, hojas o diapositivas: «1-5,8», o el nombre de la hoja"),
+       "start": I("Seguir desde aquí (el número que dio la lectura anterior)"), "images": B("Ver las páginas de un PDF como imágenes: figuras, firmas, letra a mano")},
+      ["path"], parallel=True)
 def read_document(a, ctx):
-    from . import harness
+    from . import lectura
     p = ctx.path(a["path"])
     if not os.path.isfile(p):
         raise missing(p, ctx)
+    start, pages, sees = max(0, whole(a.get("start")) or 0), a.get("pages"), (ctx.extras or {}).get("vision")
+    look = truthy(a.get("images"))
+    if look and not p.lower().endswith(".pdf"):
+        raise ToolError("images solo sirve con PDF. Léelo sin images; para ver cómo queda, muéstralo con show_canvas.")
+    if look and sees is False:
+        raise ToolError("El modelo activo no ve imágenes: léelo sin images (los PDF escaneados también se leen).")
+    if look:
+        try:
+            idx = lectura.open_document(p).pick(pages)
+        except RuntimeError as e:
+            raise ToolError("%s: %s" % (os.path.basename(p), e))
+        text, todo = "[%s · páginas %s como imagen]" % (os.path.basename(p), ", ".join(str(i + 1) for i in idx[:PAGE_PICTURES])), idx[:PAGE_PICTURES]
+        if len(idx) > len(todo):
+            text += "\n...[sigue con pages=«%d-%d»]" % (idx[len(todo)] + 1, idx[-1] + 1)
+    else:
+        text, d, blind = _document(p, ctx, room(ctx), start, pages)
+        if not blind:
+            return text
+        todo = blind[:PAGE_PICTURES] if sees is not False else []
+        text += "\n[Las páginas %s son imágenes escaneadas y aquí no se pudo leer su texto. %s]" % (
+            ", ".join(str(i + 1) for i in blind[:12]), lectura.ocr_help())
+    folder = tempfile.mkdtemp(prefix="jayth_pdf_")
     try:
-        return clip(harness.read_document(p), ctx.max_out) or "(documento sin texto)"
-    except RuntimeError as e:
-        raise ToolError(str(e))
+        pics = []
+        for _, f in lectura.page_images(p, todo, 130, folder, ctx.stop):
+            with open(f, "rb") as h:
+                pics.append(h.read())
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    if look and not pics:
+        raise ToolError("Aquí no se pueden dibujar las páginas del PDF. Léelo sin images.")
+    return {"text": text + ("\n[Te adjunto como imagen las páginas %s]" % ", ".join(str(i + 1) for i in todo[:len(pics)]) if pics else ""),
+            "images": pics} if pics else text
 
 
 @tool("create_document", "write",
@@ -3343,21 +3571,32 @@ def create_document(a, ctx):
         "Reemplazado" if existed else "Creado", kind, p, _human(os.path.getsize(p)), detail)
 
 
-@tool("view_image", "read", "Abre una imagen del disco (png, jpg, webp…) para verla (requiere un modelo con visión).",
-      {"path": S("Ruta de la imagen")}, ["path"])
+@tool("view_image", "read", "Mira una imagen del disco (png, jpg, webp, bmp, svg…). Si el modelo no ve imágenes, devuelve el texto que haya en ella.",
+      {"path": S("Ruta de la imagen")}, ["path"], parallel=True)
 def view_image(a, ctx):
     p = ctx.path(a["path"])
     if not os.path.isfile(p):
-        raise ToolError("No existe la imagen: " + p)
-    if os.path.getsize(p) > 12_000_000:
-        raise ToolError("La imagen es demasiado grande (más de 12 MB).")
+        raise missing(p, ctx)
+    name, size = os.path.basename(p), os.path.getsize(p)
+    if os.path.splitext(p)[1].lower() == ".pdf":
+        return read_document({"path": p, "images": True}, ctx)
+    if (ctx.extras or {}).get("vision") is False:
+        from . import lectura
+        got = lectura.ocr_images([p], ctx.stop)
+        if got and got[0]:
+            return "[%s · texto leído de la imagen, porque el modelo activo no ve imágenes]\n%s" % (name, got[0])
+        raise ToolError("El modelo activo no ve imágenes y en %s no se ha encontrado texto. %s" % (name, lectura.ocr_help() if not got else ""))
     with open(p, "rb") as f:
         data = f.read()
-    if not image_mime(data):                 # bmp, tiff, ico, svg…: los modelos solo admiten png, jpg, gif y webp
-        data = to_png(data)
+    big = len(data) > VIEW_MAX or _too_wide(data)
+    if big or not image_mime(data):                          # enorme, o bmp, tiff, ico, svg…: los modelos solo admiten png, jpg, gif y webp
+        data = to_png(data, 2576 if big else 0)
         if not data:
-            raise ToolError("No puedo abrir %s como imagen (formatos admitidos: png, jpg, gif, webp, bmp, tiff, ico, svg)." % os.path.basename(p))
-    return {"text": "Imagen %s (%d KB)" % (os.path.basename(p), os.path.getsize(p) // 1024), "image": data}
+            raise ToolError("No puedo abrir %s como imagen (formatos admitidos: png, jpg, gif, webp, bmp, tiff, ico, svg)." % name)
+    return {"text": "Imagen %s (%s)" % (name, _human(size)), "image": data}
+
+
+VIEW_MAX = 4_500_000          # más pesada se reduce: varios servicios rechazan la petición entera con una imagen de 5 MB o más
 
 
 def image_mime(data, name=None):
@@ -3378,21 +3617,48 @@ def image_mime(data, name=None):
     return {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}.get(ext, "image/png")
 
 
-def to_png(data):
-    """Convierte a PNG una imagen en otro formato (b'' si no se puede leer)."""
+def to_png(data, most=0):
+    """Convierte a PNG una imagen en otro formato (b'' si no se puede leer). Con `most`, reducida a ese lado como mucho; si aun así pesa
+    demasiado (una foto), en JPG."""
     try:
-        from PySide6.QtGui import QImage
-        from PySide6.QtCore import QBuffer, QByteArray, QIODevice
-        img = QImage.fromData(data)
+        from PySide6.QtGui import QImageReader
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
+        src = QBuffer()
+        src.setData(QByteArray(data))
+        src.open(QIODevice.ReadOnly)
+        r = QImageReader(src)
+        r.setDecideFormatFromContent(True)
+        r.setAutoTransform(True)
+        size = r.size()
+        if most and size.isValid() and max(size.width(), size.height()) > most:
+            r.setScaledSize(size.scaled(most, most, Qt.KeepAspectRatio))
+        img = r.read()
         if img.isNull():
             return b""
-        ba = QByteArray()
-        buf = QBuffer(ba)
-        buf.open(QIODevice.WriteOnly)
-        img.save(buf, "PNG")
+        for kind, quality in (("PNG", -1), ("JPG", 88)):
+            ba = QByteArray()
+            buf = QBuffer(ba)
+            buf.open(QIODevice.WriteOnly)
+            img.save(buf, kind, quality)
+            if not most or len(ba) <= VIEW_MAX:
+                break
         return bytes(ba)
     except Exception:
         return b""
+
+
+def _too_wide(data):
+    """¿Tiene algún lado de más de 7.800 píxeles? (varios servicios no admiten más de 8.000)"""
+    try:
+        from PySide6.QtGui import QImageReader
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+        b = QBuffer()
+        b.setData(QByteArray(data))
+        b.open(QIODevice.ReadOnly)
+        s = QImageReader(b).size()
+        return s.isValid() and max(s.width(), s.height()) > 7800
+    except Exception:
+        return False
 
 
 @tool("generate_image", "write",
@@ -3645,7 +3911,6 @@ def generate_music(a, ctx):
        "path": S("Archivo .mp4 donde guardarlo (opcional; por defecto en la carpeta «videos» de la carpeta de trabajo)")},
       ["scenes"])
 def create_video(a, ctx):
-    import tempfile, shutil
     from . import video as VID, core
     cfg = core.SET.snapshot()
     raw = a.get("scenes") or []

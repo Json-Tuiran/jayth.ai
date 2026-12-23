@@ -340,75 +340,11 @@ def bg_stop_all():
         bg_stop(pid, gentle=False)         # al cerrar Jayth no se espera a nadie
 
 
-# ---------------------------------------------------------------- documentos (Word, Excel, PowerPoint, PDF)
-def _xml_text(data, para_tag):
-    t = re.sub(r"</%s>" % para_tag, "\n", data)
-    t = re.sub(r"<w:tab/>|<a:tab/>", "\t", t)
-    t = re.sub(r"<[^>]+>", "", t)
-    return html.unescape(t)
-
-
-def _docx_tables(x):
-    """Las tablas de un documento de Word como filas «| a | b |» (si no, cada celda saldría en su línea y no se vería
-    qué va con qué)."""
-    def table(m):
-        rows = []
-        for tr in re.findall(r"<w:tr\b.*?</w:tr>", m.group(0), re.S):
-            cells = [" ".join(re.sub(r"<[^>]+>", " ", re.sub(r"</w:p>", " ", tc)).split()).replace("|", "/")
-                     for tc in re.findall(r"<w:tc\b.*?</w:tc>", tr, re.S)]
-            rows.append("| " + " | ".join(cells) + " |")
-            if len(rows) == 1:
-                rows.append("|" + " --- |" * len(cells))
-        return "<w:p>" + "\n".join(rows) + "</w:p>"
-    return re.sub(r"<w:tbl>.*?</w:tbl>", table, x, flags=re.S)
-
-
-def read_document(path, limit=60000):
-    ext = os.path.splitext(path)[1].lower()
-    if ext in (".docx", ".docm"):
-        with zipfile.ZipFile(path) as z:
-            return _xml_text(_docx_tables(z.read("word/document.xml").decode("utf-8", "replace")), "w:p")[:limit]
-    if ext in (".pptx",):
-        with zipfile.ZipFile(path) as z:
-            slides = sorted((n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)), key=lambda n: int(re.findall(r"\d+", n)[-1]))
-            return "\n\n".join("--- Diapositiva %d ---\n%s" % (i + 1, _xml_text(z.read(n).decode("utf-8", "replace"), "a:p").strip())
-                               for i, n in enumerate(slides))[:limit]
-    if ext in (".xlsx", ".xlsm"):
-        with zipfile.ZipFile(path) as z:
-            shared = []
-            if "xl/sharedStrings.xml" in z.namelist():
-                shared = [html.unescape(re.sub(r"<[^>]+>", "", si)) for si in re.findall(r"<si>(.*?)</si>", z.read("xl/sharedStrings.xml").decode("utf-8", "replace"), re.S)]
-            out = []
-            for n in sorted(x for x in z.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", x)):
-                out.append("--- Hoja %s ---" % re.findall(r"\d+", n)[-1])
-                for row in re.findall(r"<row[^>]*>(.*?)</row>", z.read(n).decode("utf-8", "replace"), re.S):
-                    cells = []
-                    for attrs, val in re.findall(r"<c([^>]*)>(?:.*?<v>(.*?)</v>)?.*?</c>", row, re.S):
-                        if 't="s"' in attrs and val.isdigit() and int(val) < len(shared):
-                            val = shared[int(val)]
-                        cells.append(html.unescape(val or ""))
-                    out.append("\t".join(cells))
-                    if sum(len(x) for x in out) > limit:
-                        return "\n".join(out)[:limit]
-            return "\n".join(out)[:limit]
-    if ext == ".pdf":
-        try:
-            from pypdf import PdfReader
-        except ImportError:
-            raise RuntimeError("Para leer PDF hace falta el paquete pypdf (pip install pypdf).")
-        r = PdfReader(path)
-        return "\n\n".join("--- Página %d ---\n%s" % (i + 1, (p.extract_text() or "").strip()) for i, p in enumerate(r.pages))[:limit]
-    # según lo que es de verdad: texto → read_file; binario → mirar sus bytes (read_file también lo rechazaría)
-    try:
-        with open(path, "rb") as f:
-            binary = b"\0" in f.read(4096)
-    except OSError:
-        binary = False
-    if binary:
-        raise RuntimeError("Formato no soportado: %s, y es un archivo binario (read_file tampoco lo lee). Para ver sus primeros "
-                           "bytes usa run_command (%s); si es de un programa concreto, ábrelo con él (open_target)." % (
-                               ext or "sin extensión", "Format-Hex -Path 'archivo' | Select-Object -First 8" if osys.WIN else "xxd archivo | head"))
-    raise RuntimeError("Formato no soportado: %s. Parece texto: léelo con read_file." % (ext or "sin extensión"))
+# ---------------------------------------------------------------- documentos (Word, Excel, PowerPoint, PDF…)
+def read_document(path, limit=60000, start=0):
+    """Texto de un documento, desde `start` y hasta `limit` caracteres; si queda más, lo dice al final. Ver lectura.py."""
+    from . import lectura
+    return lectura.read_document(path, limit, start)
 
 
 # ---------------------------------------------------------------- conectores MCP (Model Context Protocol, transporte stdio)
