@@ -83,6 +83,9 @@ def charla(titulo, *mensajes):
     return s
 
 
+SEGOE = os.path.join(os.environ.get("WINDIR", ""), "Fonts", "segoeui.ttf")
+
+
 def montada(p):
     """Espera a que la conversación esté entera en pantalla (se monta a trozos: con el equipo cargado, en varias vueltas)."""
     vueltas(2)
@@ -675,6 +678,130 @@ class Asistente(unittest.TestCase):
         self.assertIs(S.code(d), S.CODE_NEW)
         open(os.path.join(d, "a.py"), "w").close()
         self.assertIs(S.code(d), S.CODE_HERE)
+
+
+class Ajustes(unittest.TestCase):
+    def setUp(self):
+        from jayth import settings_ui as S
+        self.S = S
+        theme.apply(APP, "dark", 100)
+        x = mock.patch.object(core, "_HW", [{"cpu": "x", "cores": 4, "ram": 8 << 30, "vram": 0, "gpus": [], "engine": {}}])
+        x.start()
+        self.addCleanup(x.stop)
+
+    def _abrir(self, page="General", w=1000, h=700):
+        d = self.S.SettingsDialog(None, page)
+        self.addCleanup(d.deleteLater)
+        d.resize(w, h)
+        d.show()
+        vueltas(3)
+        return d
+
+    def _fila(self, key):
+        return {it.data(0x0100): i for i, it in ((i, self.d.nav.item(i)) for i in range(self.d.nav.count()))}[key]
+
+    def test_cada_pagina_se_monta_al_entrar_y_el_buscador_las_encuentra(self):
+        d = self.d = self._abrir()
+        self.assertEqual(sum(b is None for b in d.builders), 1, "al abrir solo se monta la que se ve")
+        d.find.setText("semilla")                            # está en Generación, que no se ha visitado
+        vueltas(hasta=lambda: not any(d.builders), tope=60)
+        self.assertEqual(d.nav.currentItem().data(0x0100), "Generación")
+        self.assertTrue(d.nav.item(self._fila("Música")).isHidden())
+        d.find.clear()
+        self.assertFalse(d.nav.item(self._fila("Música")).isHidden())
+
+    @unittest.skipUnless(os.path.isfile(SEGOE), "sin la letra de la aplicación los anchos no son los de verdad")
+    def test_no_se_corta_nada_con_la_letra_muy_grande(self):
+        from PySide6.QtGui import QFontDatabase
+        for f in ("segoeui.ttf", "segoeuib.ttf", "seguisb.ttf"):
+            QFontDatabase.addApplicationFont(os.path.join(os.path.dirname(SEGOE), f))
+        theme.apply(APP, "light", 130)
+        self.addCleanup(theme.apply, APP, "dark", 100)
+        d = self._abrir()
+        for i in range(d.nav.count()):
+            d.nav.setCurrentRow(i)
+            vueltas(4)
+            sc = d.pages.currentWidget()
+            self.assertLessEqual(sc.widget().minimumSizeHint().width(), sc.viewport().width(), d.nav.item(i).text())
+
+    def test_la_rueda_baja_la_pagina(self):
+        from PySide6.QtCore import QPoint, QPointF
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QComboBox, QSpinBox
+        d = self._abrir("Rendimiento", h=500)
+        sc = d.pages.currentWidget()
+
+        def girar(w):
+            sc.ensureWidgetVisible(w)
+            vueltas(1)
+            QTest.wheelEvent(d.windowHandle(), QPointF(w.mapTo(d, QPoint(8, 8))), QPoint(0, -120))
+            vueltas(1)
+        lista = next(c for c in sc.findChildren(QComboBox) if c.count() > 3)
+        num = next(s for s in sc.findChildren(QSpinBox) if s.value() > s.minimum())
+        antes, n, bar = lista.currentIndex(), num.value(), sc.verticalScrollBar()
+        for w in (lista, num):
+            sc.ensureWidgetVisible(w)
+            y = bar.value()
+            girar(w)
+            self.assertGreater(bar.value(), y, "la página baja")
+        self.assertEqual((lista.currentIndex(), num.value()), (antes, n))
+        QTest.mouseClick(num.findChild(self.S.QLineEdit), Qt.LeftButton)     # quien pulsa en el número sí puede usar la rueda
+        num.setFocus()
+        girar(num)
+        self.assertEqual(num.value(), n - 1)
+
+    def test_voz_sin_voces_no_ensena_botones_ni_huecos(self):
+        d = self._abrir("Voz")
+        self.assertFalse(d.vpanel.list.isVisible())
+        self.assertFalse(d.vpanel.b_use.isVisible() or d.vpanel.b_del_voice.isVisible())
+        card = d.vpanel.r_model.parent()
+        lineas = [s for _r, _i, s in card.rows if s is not None and s.isVisible()]
+        vistas = [r for r, _i, _s in card.rows if r.isVisible()]
+        self.assertEqual(len(lineas), len(vistas) - 1, "una línea entre cada dos filas que se ven")
+        core.SET.update({"tts_voice": "system"})
+        self.addCleanup(core.SET.update, {"tts_voice": "auto"})
+        d._tts_show()
+        vueltas(3)
+        self.assertFalse(d.vpanel.r_mine.isVisible())
+        self.assertEqual([r for r, i, _s in card.rows if r.isVisible() and self.S._hidden(i)], [])
+
+    def test_los_topes_se_pueden_dejar_en_automatico(self):
+        """Cuando el agente los calcula (0 de fábrica), el ajuste dice «automático»."""
+        with mock.patch.dict(core.DEFAULTS, {"max_steps": 0, "max_tokens": 0}):
+            core.SET.update({"max_steps": 0})
+            self.addCleanup(core.SET.update, {"max_steps": 30})
+            d = self._abrir("Agente y permisos")
+            box = next(s for s in d.pages.currentWidget().findChildren(self.S.QSpinBox) if s.accessibleName() == "Máximo de pasos por tarea")
+            self.assertEqual(box.text(), "automático")
+
+    def test_compartir_el_modelo(self):
+        info = {"on": True, "urls": ["http://192.168.1.5:8080/v1"], "key": "clave-larga", "why": ""}
+        d = self._abrir("Rendimiento")
+        self.assertIsNone(d.share_box if not hasattr(core, "share_info") else None)
+        with mock.patch.object(core, "share_info", return_value=info, create=True), \
+                mock.patch.dict(core.DEFAULTS, {"share_model": False}), mock.patch.dict(core.SET.v, {"share_model": True}):
+            d = self._abrir("Rendimiento")
+            self.assertIn("192.168.1.5", d.share_lbl.text())
+            self.assertNotIn("clave-larga", d.share_lbl.text())
+            self.assertFalse(d.share_box.isHidden())
+
+    def test_volver_a_la_version_anterior_no_para_la_ventana(self):
+        import threading
+        from jayth import componentes as CP
+        espera = threading.Event()
+        c = {"id": "motor", "name": "llama.cpp", "kind": "engine", "version": "b2", "size": 0, "prev": [{"version": "b1", "path": tempfile.gettempdir()}]}
+        with mock.patch.object(CP, "components", return_value=[c]), mock.patch.object(CP, "dir_size", return_value=5), \
+                mock.patch.object(CP, "rollback", side_effect=lambda *_a: (espera.wait(10), "Vuelves a b1")[1]):
+            d = self._abrir("Actualizaciones")
+            p = d.comp_panel
+            vueltas(hasta=lambda: p.rows)
+            t = time.time()
+            p._rollback(c, c["prev"][0])
+            self.assertLess(time.time() - t, 2)
+            self.assertIn("b1", p.state.text())
+            espera.set()
+            vueltas(hasta=lambda: not p.checking)
+            vueltas(5)
 
 
 if __name__ == "__main__":

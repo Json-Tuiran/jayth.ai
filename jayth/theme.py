@@ -6,7 +6,7 @@ tooltips propios y el pulido de ventanas emergentes (esquinas redondeadas y somb
 import os, re, ctypes
 from PySide6.QtCore import Qt, QRectF, QObject, QEvent
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QPalette, QGuiApplication, QImage, QTransform
-from PySide6.QtWidgets import QProxyStyle, QStyle, QWidget
+from PySide6.QtWidgets import QProxyStyle, QStyle, QWidget, QComboBox, QAbstractSpinBox, QLineEdit
 from . import paths, osys
 from . import i18n as _i18n
 
@@ -289,9 +289,38 @@ def rounded(w, small=False):
         pass
 
 
+def _calm_wheel(obj, t, e):
+    """Girar la rueda para bajar la página cambiaba el ajuste que quedara debajo del ratón. Las listas desplegables ya no
+    cambian con la rueda (se eligen abriéndolas) y los números, solo después de pulsar en ellos; si no, baja la página.
+    Devuelve True si la rueda no es para ese control."""
+    if t == QEvent.Polish:
+        if isinstance(obj, (QComboBox, QAbstractSpinBox)) and obj.focusPolicy() == Qt.WheelFocus:
+            obj.setFocusPolicy(Qt.StrongFocus)           # tampoco se quedan con el teclado al pasar la rueda por encima
+            box = obj.findChild(QLineEdit) if isinstance(obj, QAbstractSpinBox) else None
+            if box is not None:                          # el número, separado del borde (la hoja de estilos no llega hasta él)
+                box.setTextMargins(8, 0, 0, 0)
+    elif t == QEvent.MouseButtonPress:
+        spin = obj if isinstance(obj, QAbstractSpinBox) else obj.parent() if isinstance(obj, QLineEdit) else None
+        if isinstance(spin, QAbstractSpinBox):
+            spin._clicked = True
+    elif t == QEvent.FocusOut:
+        if isinstance(obj, QAbstractSpinBox):
+            obj._clicked = False
+    elif isinstance(obj, QComboBox) or (isinstance(obj, QAbstractSpinBox) and not (obj.hasFocus() and getattr(obj, "_clicked", False))):
+        e.ignore()                                       # sin aceptar, Qt se lo da al de detrás: la página
+        return True
+    return False
+
+
+_WHEEL = (QEvent.Wheel, QEvent.Polish, QEvent.MouseButtonPress, QEvent.FocusOut)
+
+
 class _Polisher(QObject):
     def eventFilter(self, obj, e):
-        if e.type() == QEvent.Show and isinstance(obj, QWidget) and obj.isWindow():
+        t = e.type()
+        if t in _WHEEL:
+            return _calm_wheel(obj, t, e)
+        if t == QEvent.Show and isinstance(obj, QWidget) and obj.isWindow():
             cls = obj.metaObject().className()
             if cls in ("QMenu", "QComboBoxPrivateContainer"):
                 rounded(obj)

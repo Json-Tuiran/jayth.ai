@@ -9,6 +9,7 @@ from . import APP_NAME, conectores as CN, harness
 from .i18n import tr
 from .theme import C
 from .wizard import btn, lbl
+from .widgets import Columns, buttons, run_dialog
 
 
 class ServiceTile(QFrame):
@@ -44,17 +45,12 @@ class ServiceTile(QFrame):
             v.addWidget(lbl(tr("Para qué: %s") % reason))
         self.state = lbl("")
         v.addWidget(self.state)
-        row = QHBoxLayout()
-        row.setSpacing(8)
         self.b_setup = btn(tr("Configurar Google…"), "primary", self.setup_google)
         self.b_connect = btn(tr("Conectar"), "primary", self.start, "hub_conectar")
         self.b_cancel = btn(tr("Cancelar"), None, lambda: CN.cancel(self.cid))
         self.b_go = btn(tr("Continuar"), "primary", self._go)
         self.b_off = btn(tr("Desconectar"), None, self.stop_service)
-        for b in (self.b_setup, self.b_connect, self.b_cancel, self.b_go, self.b_off):
-            row.addWidget(b)
-        row.addStretch(1)
-        v.addLayout(row)
+        v.addLayout(buttons(self.b_setup, self.b_connect, self.b_cancel, self.b_go, self.b_off))
         self.timer = QTimer(self, interval=400, timeout=self.refresh)
         self._was = None
         self.refresh()
@@ -118,7 +114,7 @@ class ServiceTile(QFrame):
             self.changed.emit()
 
     def setup_google(self):
-        if GoogleClientDialog(self).exec():
+        if run_dialog(GoogleClientDialog(self)):
             self.refresh()
 
     def _go(self):
@@ -186,19 +182,13 @@ class GoogleClientDialog(QDialog):
 
 
 def services_grid(parent_refresh=None):
-    """Fichas de todos los servicios en dos columnas (para Ajustes)."""
-    w = QWidget()
-    g = QGridLayout(w)
-    g.setContentsMargins(0, 0, 0, 0)
-    g.setSpacing(10)
+    """Fichas de todos los servicios en dos columnas, o en una si no caben (para Ajustes)."""
     tiles = []
-    for i, c in enumerate(CN.CATALOG):
+    for c in CN.CATALOG:
         t = ServiceTile(c["id"])
         if parent_refresh:
             t.changed.connect(parent_refresh)
-        g.addWidget(t, i // 2, i % 2)
         tiles.append(t)
-    g.setColumnStretch(0, 1)
-    g.setColumnStretch(1, 1)
+    w = Columns(tiles, hspace=10, vspace=10, least=250)
     w.tiles = tiles
     return w

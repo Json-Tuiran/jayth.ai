@@ -2,11 +2,11 @@
 la hay, cómo se actualiza (en general o ese en concreto), volver a la versión anterior y liberar espacio."""
 import time
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QMessageBox
+from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QLabel, QMessageBox
 from . import core, i18n, componentes as CP, provision as P
 from .i18n import tr
 from .wizard import btn, lbl, run_bg
-from .widgets import ElideCombo
+from .widgets import ElideCombo, SettingRow, buttons
 
 MODE_TXT = (("", tr("Como el general")), ("auto", tr("Automático")), ("avisar", tr("Avisarme")), ("manual", tr("Solo cuando lo pida")))
 
@@ -15,6 +15,15 @@ def _when(ts):
     if not ts:
         return tr("nunca")
     return time.strftime("%d/%m/%Y %H:%M", time.localtime(ts))
+
+
+def _measured(comps):
+    """Añade a cada componente lo que ocupan sus versiones anteriores (en el mismo hilo que los lee: medir carpetas tarda)."""
+    for c in comps:
+        if c.get("prev"):
+            c["freed"] = sum(CP.dir_size(p["path"]) for p in c["prev"]) if c["kind"] != "model" else \
+                sum(CP._size(c["area"], CP._by_id(c["area"])[p["id"]]) for p in c["prev"] if p["id"] in CP._by_id(c["area"]))
+    return comps
 
 
 class UpdatesPanel:
@@ -41,7 +50,7 @@ class UpdatesPanel:
     # ---- datos
     def refresh(self):
         """Vuelve a leer lo instalado (sin internet) y conserva lo último que se supo de versiones nuevas."""
-        run_bg(CP.components, self._got)
+        run_bg(lambda: _measured(CP.components()), self._got)
 
     def check(self):
         if self.checking:
@@ -49,7 +58,7 @@ class UpdatesPanel:
         self.checking = True
         self.b_check.setEnabled(False)
         self.state.setText(tr("Buscando versiones nuevas…"))
-        run_bg(CP.check, self._checked)
+        run_bg(lambda: _measured(CP.check()), self._checked)
 
     def _checked(self, r):
         self.checking = False
@@ -88,14 +97,10 @@ class UpdatesPanel:
             self.box.addWidget(self._row(c))
 
     def _row(self, c):
-        from .settings_ui import _Row
-        box = _Row()
-        box.setProperty("setRow", True)
+        box = SettingRow()
         bl = QVBoxLayout(box)
         bl.setContentsMargins(0, 11, 0, 11)
         bl.setSpacing(6)
-        top = QHBoxLayout()
-        top.setSpacing(18)
         texts = QVBoxLayout()
         texts.setSpacing(2)
         name = QLabel(c["name"])
@@ -129,7 +134,6 @@ class UpdatesPanel:
             pv.setObjectName("setHelp")
             pv.setWordWrap(True)
             texts.addWidget(pv)
-        top.addLayout(texts, 1)
         mode = ElideCombo()
         for d, t in MODE_TXT:
             if c["kind"] == "text" and d == "auto":
@@ -139,11 +143,9 @@ class UpdatesPanel:
         mode.setFixedWidth(210)
         mode.setToolTip(tr("Cómo se actualiza este componente"))
         mode.currentIndexChanged.connect(lambda _, cid=c["id"], w=mode: self._set_mode(cid, w.currentData()))
-        if not c.get("own"):
-            top.addWidget(mode, 0, Qt.AlignTop | Qt.AlignRight)
-        bl.addLayout(top)
-        acts = QHBoxLayout()
-        acts.setSpacing(8)
+        mode.setAccessibleName(tr("Cómo se actualiza este componente"))
+        bl.addLayout(box.put(texts, None if c.get("own") else mode, Qt.AlignTop))
+        acts = buttons()
         busy = CP.STATE.get("id") == c["id"] or any(q["id"] == c["id"] for q in CP.STATE.get("queue", []))
         if up and c["kind"] == "text":
             acts.addWidget(btn(tr("Ver %s") % up["version"], cb=lambda r=up.get("repo"): self._open_text(r), ico="ia_controlador"))
@@ -156,16 +158,13 @@ class UpdatesPanel:
             b = btn(tr("Volver a %s") % (p0["version"] or "?"), cb=lambda cc=c, p=p0: self._rollback(cc, p), ico="app_restaurar")
             b.setEnabled(not busy)
             acts.addWidget(b)
-            freed = sum(CP.dir_size(p["path"]) for p in c["prev"] if c["kind"] != "model") if c["kind"] != "model" else \
-                sum(CP._size(c["area"], CP._by_id(c["area"])[p["id"]]) for p in c["prev"] if p["id"] in CP._by_id(c["area"]))
-            b = btn(tr("Borrar las anteriores (%s)") % P.fmt_bytes(freed), "danger", lambda cc=c: self._purge(cc), "acc_eliminar")
+            b = btn(tr("Borrar las anteriores (%s)") % P.fmt_bytes(c.get("freed") or 0), "danger", lambda cc=c: self._purge(cc), "acc_eliminar")
             b.setEnabled(not busy)
             acts.addWidget(b)
         prog = lbl("", "muted")
         prog.setVisible(busy)
         acts.addWidget(prog)
-        acts.addStretch(1)
-        if acts.count() > 2 or busy:
+        if acts.count() > 1 or busy:
             bl.addLayout(acts)
         box.cid, box.prog = c["id"], prog
         self.rows.append(box)
@@ -200,12 +199,24 @@ class UpdatesPanel:
         self._render()
 
     def _rollback(self, c, p):
-        try:
-            msg = CP.rollback(c, p["id"] if c["kind"] == "model" else p["version"])
-        except Exception as e:
-            return QMessageBox.warning(self.dlg, tr("Volver a la versión anterior"), str(e))
-        self.state.setText(msg)
-        self.refresh()
+        if self.checking:
+            return
+        self.checking = True                             # (mover carpetas y esperar a que acabe otra tarea puede tardar)
+        self.b_check.setEnabled(False)
+        self.box.parentWidget().setEnabled(False)
+        self.state.setText(tr("Volviendo a %s…") % (p["version"] or "?"))
+
+        def done(r):
+            self.checking = False
+            self.b_check.setEnabled(True)
+            self.box.parentWidget().setEnabled(True)
+            if isinstance(r, Exception):
+                self.state.setText("")
+                QMessageBox.warning(self.dlg, tr("Volver a la versión anterior"), str(r))
+            else:
+                self.state.setText(r or "")
+            self.refresh()
+        run_bg(lambda: CP.rollback(c, p["id"] if c["kind"] == "model" else p["version"]), done)
 
     def _purge(self, c):
         names = ", ".join(p["version"] or "?" for p in c["prev"])

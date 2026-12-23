@@ -88,12 +88,15 @@ def anuncio(cfg):
 
 def pequeno(cfg):
     """¿Es un modelo pequeño, para el que un encargo de muchos pasos sería demasiado?"""
-    try:
-        from . import capacidad
-        return bool(capacidad.perfil(cfg)["small"])
-    except Exception:                            # (sin ese cálculo: por el tamaño del archivo)
-        m = core.active_model(cfg) or {}
-        return cfg.get("llm_mode") != "external" and 0 < int(m.get("size") or 0) < 4 * 1024 ** 3
+    external = cfg.get("llm_mode") == "external"
+    if external or core._HW:                     # (si no, habría que detectar el equipo antes de enseñar la ventana)
+        try:
+            from . import capacidad
+            return bool(capacidad.perfil(cfg)["small"])
+        except Exception:
+            pass
+    m = core.active_model(cfg) or {}             # por el tamaño del archivo
+    return not external and 0 < int(m.get("size") or 0) < 4 * 1024 ** 3
 
 
 def chat(cfg):

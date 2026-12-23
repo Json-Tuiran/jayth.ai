@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Ventana de Ajustes con secciones (los cambios se guardan al instante)."""
 import os, re, sys, json, time, subprocess, threading, webbrowser, urllib.request, datetime
-from PySide6.QtCore import Qt, QTimer, QSize, QLocale
+from PySide6.QtCore import Qt, QTimer, QSize, QLocale, QEvent
 from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QPushButton, QListWidget, QListWidgetItem,
                                QStackedWidget, QScrollArea, QCheckBox, QSpinBox, QDoubleSpinBox, QComboBox, QLineEdit, QPlainTextEdit,
@@ -12,7 +12,7 @@ from .i18n import tr
 from . import theme
 from .theme import C, icon, pix
 from .wizard import open_wizard, ModelsDialog, btn, lbl, browse_row, run_bg, ok_to_cut, where_runs, where_url
-from .widgets import Switch, ElideCombo, Columns, name_with_help
+from .widgets import Switch, ElideCombo, Columns, SettingRow, buttons, name_with_help, narrow, run_dialog
 import shutil
 from html import escape as html_escape
 
@@ -104,8 +104,8 @@ def export_conversations(folder):
 
 def unused_images():
     used = set()
-    for s in core.SESSIONS.values():
-        for e in s.events:
+    for s in list(core.SESSIONS.values()):
+        for e in list(s.events):
             used.update(e.get("images") or [])
             if e.get("image"):
                 used.add(e["image"])
@@ -127,7 +127,8 @@ def local_commit():
 # una frase bajo el título de cada página (por su nombre interno)
 SUBTITLES = {
     "General": tr("Idioma, aspecto de la ventana y cómo se abre %s.") % APP_NAME,
-    "Personalización": tr("Cómo te llama, cómo responde, la voz y lo que recuerda de ti."),
+    "Personalización": tr("Cómo te llama, cómo responde y lo que recuerda de ti."),
+    "Voz": tr("Con qué voz lee las respuestas, tus propias voces y el dictado."),
     "Modelos": tr("El modelo que usa el agente y de dónde lo obtiene."),
     "Generación": tr("Cómo escribe el modelo: cuánto piensa, cuánta creatividad y qué longitud."),
     "Rendimiento": tr("Velocidad y memoria del motor en este equipo."),
@@ -144,6 +145,55 @@ SUBTITLES = {
 }
 
 
+def _hidden(w):
+    """¿Se escondió a propósito? (Un control recién creado también dice estar oculto hasta que se enseña la ventana.)"""
+    return w.isHidden() and w.testAttribute(Qt.WA_WState_ExplicitShowHide)
+
+
+class _Card(QFrame):
+    """La tarjeta de una sección: una línea fina entre las filas que se ven. Lo que se esconde no deja hueco ni línea, y sin nada
+    a la vista tampoco se ve la tarjeta ni su título (las filas de Azure sin elegir dejaban una barra gruesa vacía)."""
+
+    def __init__(self, title=()):
+        super().__init__()
+        self.setObjectName("setCard")
+        self.title, self.rows = title, []
+        self.v = QVBoxLayout(self)
+        self.v.setContentsMargins(16, 4, 16, 4)
+        self.v.setSpacing(0)
+
+    def add(self, row, inside=None):
+        """row: la fila; inside: lo que lleva dentro, si es ese el que se esconde y se enseña."""
+        sep = None
+        if self.rows:
+            sep = QFrame()
+            sep.setObjectName("setSep")
+            self.v.addWidget(sep)
+        self.v.addWidget(row)
+        self.rows.append((row, inside or row, sep))
+        (inside or row).installEventFilter(self)
+        self.sync()
+
+    def eventFilter(self, o, e):
+        if e.type() in (QEvent.ShowToParent, QEvent.HideToParent):
+            self.sync()
+        return False
+
+    def sync(self):
+        seen = False
+        for row, inside, sep in self.rows:
+            on = not _hidden(inside)
+            if row is not inside:
+                row.setVisible(on)
+            if sep is not None:
+                sep.setVisible(on and seen)
+            seen = seen or on
+        if self.parent() is not None:
+            for w in (self,) + tuple(self.title):
+                if _hidden(w) == seen:
+                    w.setVisible(seen)
+
+
 class Page:
     """Contenido de una página de Ajustes. Ofrece lo que usan las páginas de un QVBoxLayout (addWidget, addLayout,
     addSpacing, addStretch), pero lo agrupa: lo que se añade va a la tarjeta de la sección en curso, con una línea fina
@@ -151,69 +201,62 @@ class Page:
 
     def __init__(self, layout):
         self.root = layout
-        self.card, self.n = None, 0
+        self.card, self.title = None, ()
 
-    def section(self, text):
-        self.card, self.n = None, 0
+    def section(self, text, help=""):
+        """help: la explicación, recogida tras un «?» junto al título."""
         t = QLabel(text)
         t.setObjectName("setSection")
-        self.root.addSpacing(12)
-        self.root.addWidget(t)
-        self.root.addSpacing(2)
+        head = QWidget()
+        hv = QVBoxLayout(head)
+        hv.setContentsMargins(0, 12, 0, 2)
+        hv.setSpacing(2)
+        if help:
+            h = QLabel(help)
+            h.setObjectName("setHelp")
+            h.setWordWrap(True)
+            h.setContentsMargins(8, 0, 8, 2)
+            hv.addLayout(name_with_help(t, h))
+            hv.addWidget(h)
+        else:
+            hv.addWidget(t)
+        self.root.addWidget(head)
+        self.card, self.title = None, (head,)
 
-    def _next(self):
+    def _next(self, row, inside=None):
         if self.card is None:
-            fr = QFrame()
-            fr.setObjectName("setCard")
-            self.card = QVBoxLayout(fr)
-            self.card.setContentsMargins(16, 4, 16, 4)
-            self.card.setSpacing(0)
-            self.root.addWidget(fr)
-            self.n = 0
-        elif self.n:
-            sep = QFrame()
-            sep.setObjectName("setSep")
-            self.card.addWidget(sep)
-        self.n += 1
-        return self.card
+            self.card = _Card(self.title)
+            self.root.addWidget(self.card)
+        self.card.add(row, inside)
 
     def addWidget(self, w, *a):
-        if w.objectName() == "noteBox" and not self.n:          # un recuadro propio al empezar: él es la tarjeta
+        if w.objectName() == "noteBox" and self.card is None:          # un recuadro propio al empezar: él es la tarjeta
             w.setObjectName("setCard")
             self.root.addWidget(w, *a)
-            self.card, self.n = None, 0
             return
         if w.property("setRow"):
-            return self._next().addWidget(w, *a)
+            return self._next(w)
         holder = QWidget()                                       # el resto, con el mismo aire que una fila
         hl = QVBoxLayout(holder)
         hl.setContentsMargins(0, 10, 0, 10)
         hl.addWidget(w, *a)
-        self._next().addWidget(holder)
+        self._next(holder, w)
 
     def addLayout(self, lay, *a):
         holder = QWidget()
         hl = QVBoxLayout(holder)
         hl.setContentsMargins(0, 10, 0, 10)
         hl.addLayout(lay, *a)
-        self._next().addWidget(holder)
+        self._next(holder)
 
     def addSpacing(self, n):
-        (self.card or self.root).addSpacing(n)
+        (self.card.v if self.card is not None else self.root).addSpacing(n)
 
     def addStretch(self, n=0):
         self.root.addStretch(n)
 
 
-class _Row(QWidget):
-    """Fila de una opción: nombre y explicación a la izquierda, el control a la derecha. Un clic en la fila de un
-    interruptor lo cambia (no hace falta acertar en él)."""
-    switch = None
-
-    def mouseReleaseEvent(self, e):
-        if self.switch is not None and e.button() == Qt.LeftButton and self.switch.isEnabled():
-            self.switch.toggle()
-        super().mouseReleaseEvent(e)
+_Row = SettingRow                       # (la usan también los paneles de voz y de actualizaciones)
 
 
 def leaves(cfg):
@@ -300,13 +343,18 @@ class SettingsDialog(QDialog):
         foot.setContentsMargins(32, 10, 20, 12)
         self.saved = QLabel(tr("Los cambios se guardan automáticamente."))
         self.saved.setObjectName("faint")
+        self._quiet = QTimer(self, singleShot=True, interval=1500,
+                             timeout=lambda: self.saved.setText(tr("Los cambios se guardan automáticamente.")))
         foot.addWidget(self.saved, 1)
         foot.addWidget(btn(tr("Cerrar"), "primary", self.accept))
         rv.addWidget(fw)
         root.addWidget(right, 1)
-        # key: nombre interno de la página (lo usan SettingsDialog(page=…) y _reload); label: el texto que se muestra
+        # key: nombre interno de la página (lo usan SettingsDialog(page=…) y _rebuild); label: el texto que se muestra.
+        # Cada una se monta al entrar en ella: las quince de golpe tardaban 3 o 4 segundos en abrir la ventana
+        self.builders = []
         for key, label, ico, build in (("General", tr("General"), "acc_ajustes", self.p_general),
                                        ("Personalización", tr("Personalización"), "mat_comentario", self.p_personal),
+                                       ("Voz", tr("Voz"), "voz_altavoz", self.p_voice),
                                        ("Modelos", tr("Modelos"), "ia_controlador", self.p_models),
                                        ("Generación", tr("Generación"), "vfx_magia", self.p_generation),
                                        ("Rendimiento", tr("Rendimiento"), "prof_cpu", self.p_performance),
@@ -323,18 +371,71 @@ class SettingsDialog(QDialog):
             it = QListWidgetItem(icon(ico, C["mut"], 17), label)
             it.setData(Qt.UserRole, key)
             self.nav.addItem(it)
-            self.pages.addWidget(self._scroll(label, build, SUBTITLES.get(key, "")))
+            self.pages.addWidget(QWidget())
+            self.builders.append((label, build, SUBTITLES.get(key, "")))
+        self._rest = QTimer(self, interval=0, timeout=self._build_next)     # para buscar hacen falta todas: de una en una
         # la barra lateral se ensancha si en este idioma algún nombre no cabe (la página elegida va en negrita)
         self.nav.ensurePolished()                     # con la fuente del tema ya aplicada
         bold = QFont(self.nav.font())
         bold.setWeight(QFont.DemiBold)
         need = max(QFontMetrics(bold).horizontalAdvance(self.nav.item(i).text()) for i in range(self.nav.count()))
         side.setFixedWidth(max(224, need + 17 + 8 + 20 + 12 + 24))      # icono, separación, relleno, holgura y márgenes
-        self.nav.currentRowChanged.connect(self.pages.setCurrentIndex)
-        self.nav.currentRowChanged.connect(lambda _i: self._mark_current())
+        self.nav.currentRowChanged.connect(self._enter)
         keys = [self.nav.item(i).data(Qt.UserRole) for i in range(self.nav.count())]
         labels = [self.nav.item(i).text() for i in range(self.nav.count())]
         self.nav.setCurrentRow(keys.index(page) if page in keys else labels.index(page) if page in labels else 0)
+
+    # ---- las páginas, según hacen falta
+    def _build(self, i):
+        """Monta la página i si aún no lo está. Devuelve True si había que montarla."""
+        if self.builders[i] is None:
+            return False
+        (label, build, sub), self.builders[i] = self.builders[i], None
+        self._place(i, self._scroll(label, build, sub))
+        return True
+
+    def _place(self, i, page):
+        old, cur = self.pages.widget(i), self.pages.currentIndex()
+        self.pages.insertWidget(i, page)
+        self.pages.removeWidget(old)
+        old.deleteLater()
+        self.pages.setCurrentIndex(cur)
+        if self.isVisible():
+            self._fit_combos(page)
+
+    def _enter(self, i):
+        if i < 0:
+            return
+        if self.builders[i] is not None and self.isVisible():        # (Rendimiento o Herramientas tardan un instante)
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                self._build(i)
+            finally:
+                QApplication.restoreOverrideCursor()
+        else:
+            self._build(i)
+        self.pages.setCurrentIndex(i)
+        self._mark_current()
+
+    def _build_next(self):
+        i = next((i for i, b in enumerate(self.builders) if b is not None), None)
+        if i is None:
+            return self._rest.stop()
+        self._build(i)
+        self._filter()
+
+    def _rebuild(self, key):
+        """Vuelve a montar una página cuyos valores cambiaron por detrás (restablecer, optimizar, borrar…)."""
+        build = {"Generación": self.p_generation, "Rendimiento": self.p_performance, "Datos y privacidad": self.p_data}[key]
+        i = next(i for i in range(self.nav.count()) if self.nav.item(i).data(Qt.UserRole) == key)
+        self._marked = []
+        self.builders[i] = None
+        self._place(i, self._scroll(self.nav.item(i).text(), build, SUBTITLES.get(key, "")))
+        self._mark_current()
+
+    def done(self, r):
+        self._rest.stop()
+        super().done(r)
 
     # ---- buscar un ajuste
     @staticmethod
@@ -345,12 +446,19 @@ class SettingsDialog(QDialog):
 
     def _matches(self, i, q):
         """Etiquetas de la página i que contienen lo buscado (en su texto o en su explicación)."""
+        if self.builders[i] is not None:
+            return []
         page = self.pages.widget(i)
         rx = re.compile(r"(?<![a-z0-9])" + re.escape(q))       # desde el principio de una palabra («tema», no «sistema»)
         return [l for l in page.findChildren(QLabel) if rx.search(self._norm(l.text())) or rx.search(self._norm(l.toolTip()))]
 
     def _search(self, text):
-        q = self._norm(text).strip()
+        if text.strip() and any(self.builders):
+            self._rest.start()                       # las que faltan se montan mientras escribes y se van sumando
+        self._filter()
+
+    def _filter(self):
+        q = self._norm(self.find.text()).strip()
         first = None
         for i in range(self.nav.count()):
             hit = not q or bool(self._matches(i, q)) or self._norm(self.nav.item(i).text()).startswith(q)
@@ -405,23 +513,36 @@ class SettingsDialog(QDialog):
         super().showEvent(e)
         self._fit_combos()
 
-    def _fit_combos(self):
-        """Las listas de cada página, todas del mismo ancho: el de su opción más larga (entre 300 y 480 px; si aun así no
-        cabe, «…»). Se mide ya dentro de la ventana, con su letra de verdad (antes saldría con la letra por defecto)."""
-        for col in getattr(self, "_cols", []):
-            combos = [c for c in col.findChildren(QComboBox) if c.property("setChoice")]
-            if not combos:
-                continue
-            from PySide6.QtWidgets import QStyle, QStyleOptionComboBox
-            for c in combos:
-                c.ensurePolished()
-            c = combos[0]                             # lo que ocupan la flecha y el relleno, medido con el estilo
-            opt = QStyleOptionComboBox()
-            c.initStyleOption(opt)
-            extra = c.width() - c.style().subControlRect(QStyle.CC_ComboBox, opt, QStyle.SC_ComboBoxEditField, c).width() + 8
-            need = max((c.fontMetrics().horizontalAdvance(c.itemText(i)) for c in combos for i in range(c.count())), default=0)
-            for c in combos:
-                c.setFixedWidth(max(300, min(480, need + extra)))
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.isVisible():
+            QTimer.singleShot(0, self._fit_combos)
+
+    def _fit_combos(self, page=None):
+        """Las listas de cada página, todas del mismo ancho: el de su opción más larga (entre 300 y 480 px, y nunca más que la
+        tarjeta; si no cabe, «…»). Se mide ya dentro de la ventana, con su letra de verdad."""
+        page = page or self.pages.currentWidget()
+        if not isinstance(page, QScrollArea) or page.widget() is None:
+            return
+        combos = [c for c in page.findChildren(QComboBox) if c.property("setChoice")]
+        if not combos:
+            return
+        from PySide6.QtWidgets import QStyle, QStyleOptionComboBox
+        for c in combos:
+            c.ensurePolished()
+        c = combos[0]                                 # lo que ocupan la flecha y el relleno, medido con el estilo
+        opt = QStyleOptionComboBox()
+        c.initStyleOption(opt)
+        extra = c.width() - c.style().subControlRect(QStyle.CC_ComboBox, opt, QStyle.SC_ComboBoxEditField, c).width() + 8
+        need = max((c.fontMetrics().horizontalAdvance(c.itemText(i)) for c in combos for i in range(c.count())), default=0)
+        room = max(220, min(self.pages.width() - 100, 740))
+        want = min(room, max(300, min(480, need + extra)))
+        rows = [r for r in page.findChildren(SettingRow) if r.side in combos]
+        beside = min((r.width() - r.texts.minimumSize().width() - r.GAP for r in rows if r.isVisible()), default=want)
+        if 300 <= beside < want:                      # algo más estrechas, pero al lado de su nombre
+            want = beside
+        for c in combos:
+            c.setFixedWidth(want)
 
     def _scroll(self, title, build, sub=""):
         """Página con su título, una frase que explica para qué sirve y las opciones agrupadas en tarjetas."""
@@ -450,29 +571,29 @@ class SettingsDialog(QDialog):
         v.addSpacing(8)
         page = Page(v)
         build(page)
-        self._cols = getattr(self, "_cols", []) + [col]      # sus listas se igualan al mostrarse (ver _fit_combos)
         v.addStretch(1)
         sc.setWidget(w)
         return sc
 
-    def _section(self, v, text):
-        if isinstance(v, Page):
-            return v.section(text)
-        l = QLabel(text)
-        l.setObjectName("setSection")
-        v.addSpacing(12)
-        v.addWidget(l)
+    def _section(self, v, text, help=""):
+        v.section(text, help)
+
+    def _say(self, text):
+        """Un aviso corto en el pie, que enseguida vuelve a lo de siempre."""
+        self.saved.setText(text)
+        self._quiet.start()
 
     def _save(self, key, value):
         core.SET.update({key: value})
-        self.saved.setText(tr("Guardado ✓"))
-        QTimer.singleShot(1500, lambda: self.saved.setText(tr("Los cambios se guardan automáticamente.")))
+        self._say(tr("Guardado ✓"))
         if key in core.RESTART_KEYS and core.LLM_MGR.mine():
             self.banner.show()
         if key == "start_with_windows":
             set_autostart(bool(value))
         if key == "ui_language":
             QTimer.singleShot(0, self._ask_restart_language)
+        if key == "share_model":
+            QTimer.singleShot(0, self._share_show)
         if key in ("image_model", "image_size", "models_dir", "backend") and getattr(self, "img_box", None) is not None:
             self.img_box.refresh()
         if key in ("tts_voice", "tts_gender", "azure_speech_key", "tts_llama_model", "tts_voices", "tts_api_url") \
@@ -509,12 +630,9 @@ class SettingsDialog(QDialog):
         la derecha (interruptor, lista o número); los textos y carpetas, a todo el ancho debajo del nombre."""
         val = core.SET.snapshot()[key]
         box = _Row()
-        box.setProperty("setRow", True)
         bl = QVBoxLayout(box)
         bl.setContentsMargins(0, 11, 0, 11)
         bl.setSpacing(8)
-        top = QHBoxLayout()
-        top.setSpacing(18)
         texts = QVBoxLayout()
         texts.setSpacing(2)
         name = QLabel(label)
@@ -526,11 +644,10 @@ class SettingsDialog(QDialog):
             h.setWordWrap(True)
             texts.addLayout(name_with_help(name, h))
             texts.addWidget(h)
+            box.help_lbl = h
         else:
             texts.addWidget(name)
-        top.addLayout(texts, 1)
-        bl.addLayout(top)
-        side = None                                    # control a la derecha
+        side = below = None                            # el control: a la derecha, o a todo el ancho debajo
         if kind == "bool":
             w = Switch(label)
             w.setChecked(bool(val))
@@ -579,7 +696,7 @@ class SettingsDialog(QDialog):
             if kw.get("placeholder"):
                 w.setPlaceholderText(kw["placeholder"])
             w.textChanged.connect(lambda _: self._debounced(key, w.text))
-            bl.addWidget(w)
+            below = w
         elif kind in ("area", "list"):
             w = QPlainTextEdit("\n".join(val) if kind == "list" else str(val))
             w.setFixedHeight(kw.get("height", 96))
@@ -587,17 +704,42 @@ class SettingsDialog(QDialog):
                 w.setPlaceholderText(kw["placeholder"])
             getter = (lambda: [l.strip() for l in w.toPlainText().splitlines() if l.strip()]) if kind == "list" else w.toPlainText
             w.textChanged.connect(lambda: self._debounced(key, getter))
-            bl.addWidget(w)
+            below = w
         elif kind == "dir":
             w = QLineEdit(str(val))
             w.textChanged.connect(lambda _: self._debounced(key, w.text, 900))
             row = browse_row(w, folder=True, parent=self)
-            wr = QWidget()
-            wr.setLayout(row)
+            below = QWidget()
+            below.setLayout(row)
             row.setContentsMargins(0, 0, 0, 0)
-            bl.addWidget(wr)
-        if side is not None:
-            top.addWidget(side, 0, Qt.AlignVCenter | Qt.AlignRight)
+        w.setAccessibleName(label)
+        name.setBuddy(w)
+        bl.addLayout(box.put(texts, side))
+        if below is not None:
+            bl.addWidget(below)
+        v.addWidget(box)
+        return box
+
+    def _action(self, v, label, button, state=None, help=""):
+        """Fila con un botón a la derecha; state: etiqueta con cómo está ahora, debajo del nombre."""
+        box = _Row()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(0, 11, 0, 11)
+        texts = QVBoxLayout()
+        texts.setSpacing(2)
+        name = QLabel(label)
+        name.setObjectName("setLabel")
+        if help:
+            h = QLabel(help)
+            h.setObjectName("setHelp")
+            h.setWordWrap(True)
+            texts.addLayout(name_with_help(name, h))
+            texts.addWidget(h)
+        else:
+            texts.addWidget(name)
+        if state is not None:
+            texts.addWidget(state)
+        bl.addLayout(box.put(texts, button))
         v.addWidget(box)
         return box
 
@@ -639,9 +781,28 @@ class SettingsDialog(QDialog):
                    placeholder=tr("Ej.: Respuestas breves y directas, con ejemplos de código y sin relleno."))
         self.field(v, "response_language", tr("Idioma de las respuestas"), "choice", choices=LANGS)
         self.field(v, "custom_instructions", tr("Instrucciones adicionales para el agente"), "area",
-                   placeholder=tr("Ej.: Antes de borrar o mover archivos, explícame qué vas a hacer."))
-        self._section(v, tr("Voz"))
+                   placeholder=tr("Ej.: Antes de borrar o mover archivos, explícame qué vas a hacer."),
+                   help=tr("En los proyectos, %s también lee AGENTS.md, JAYTH.md o CLAUDE.md de la carpeta: escribe ahí las normas del proyecto.") % APP_NAME)
+        self._section(v, tr("Memoria"), tr("Lo que %s recuerda de ti entre conversaciones (lo guarda cuando le dices algo duradero, como "
+                                          "«uso pnpm»). Puedes editarlo o borrarlo.") % APP_NAME)
+        self.field(v, "memory_enabled", tr("Usar la memoria (recordar cosas entre conversaciones)"), "bool",
+                   help=tr("Apagada, %s no lee ni guarda recuerdos. Para una sola conversación sin memoria usa el chat temporal.") % APP_NAME)
+        self.mem_box = QVBoxLayout()
+        self.mem_box.setSpacing(4)
+        v.addLayout(self.mem_box)
+        self.mem_new = QLineEdit()
+        self.mem_new.setPlaceholderText(tr("Añadir un recuerdo, p. ej.: Prefiero respuestas cortas"))
+        self.mem_new.returnPressed.connect(self._mem_add)
+        self.mem_clear = btn(tr("Borrar toda la memoria"), "danger", self._mem_clear)
+        r = QVBoxLayout()
+        r.addWidget(self.mem_new)
+        r.addLayout(buttons(btn(tr("Añadir"), None, self._mem_add, "acc_anadir"), self.mem_clear))
+        v.addLayout(r)
+        self._mem_render()
+
+    def p_voice(self, v):
         from . import voice as _voice
+        self._section(v, tr("Leer en voz alta"))
         cfg = core.SET.snapshot()
         if ":" in str(cfg.get("tts_voice") or ""):        # formato de la 0.9.8 («kokoro:f»): motor y tipo de voz por separado
             eng, g = _voice.choice(cfg)
@@ -663,36 +824,23 @@ class SettingsDialog(QDialog):
         self.field(v, "tts_gender", tr("Tipo de voz"), "choice", choices=[(tr("Mujer"), "f"), (tr("Hombre"), "m")])
         self.field(v, "voice_rate", tr("Velocidad de lectura"), "choice",
                    choices=[(tr("Lenta"), -0.3), (tr("Normal"), 0.0), (tr("Algo rápida"), 0.25), (tr("Rápida"), 0.5)])
-        tc = QFrame()
-        tc.setObjectName("noteBox")
-        tl = QVBoxLayout(tc)
-        tl.setContentsMargins(14, 12, 14, 12)
-        tr_ = QHBoxLayout()
         self.tts_prep = btn(tr("Preparar las voces naturales"), "primary", self._tts_prepare, "acc_descargar")
-        tr_.addWidget(self.tts_prep)
         self.tts_try = btn(tr("Probar la voz"), None, self._tts_try, "voz_altavoz")
-        tr_.addWidget(self.tts_try)
-        tr_.addSpacing(10)
-        tr_.addWidget(QLabel(tr("Idioma de la prueba:")))
         self.tts_lang = QComboBox()                       # en qué idioma se prueba (no es un ajuste)
         for code in _voice.TTS_LANGS:
             self.tts_lang.addItem(_voice.lang_name(code), code)
         self.tts_lang.setCurrentIndex(max(0, self.tts_lang.findData(_voice.prior_lang(cfg))))
+        self.tts_lang.setAccessibleName(tr("Idioma de la prueba"))
+        self.tts_lang.setToolTip(tr("Idioma de la prueba"))
         self.tts_lang.currentIndexChanged.connect(lambda _i: (self._tts_show(), getattr(self, "vpanel", None) and self.vpanel.refresh()))
-        tr_.addWidget(self.tts_lang)
-        tr_.addStretch(1)
-        tl.addLayout(tr_)
-        fr = QHBoxLayout()                                # mantenimiento de las voces naturales instaladas
         self.tts_fix = btn(tr("Reinstalar las voces naturales"), None, self._tts_reinstall, "acc_refrescar")
         self.tts_del = btn(tr("Quitar las voces naturales"), "danger", self._tts_remove, "acc_eliminar")
-        fr.addWidget(self.tts_fix)
-        fr.addWidget(self.tts_del)
-        fr.addStretch(1)
-        tl.addLayout(fr)
         self.tts_lbl = lbl("", "faint")
-        self.tts_lbl.setWordWrap(True)
+        tl = QVBoxLayout()
+        tl.setSpacing(8)
+        tl.addLayout(buttons(self.tts_try, self.tts_lang, self.tts_prep, self.tts_fix, self.tts_del))
         tl.addWidget(self.tts_lbl)
-        v.addWidget(tc)
+        v.addLayout(tl)
         self._tts_sp = None
         self._tts_until = 0.0                             # tras «Probar», vigilar unos segundos aunque aún no suene
         self._tts_timer = QTimer(self, interval=400, timeout=self._tts_show)
@@ -714,37 +862,21 @@ class SettingsDialog(QDialog):
         self.vpanel = VoicesPanel(self, v)
         self._tts_show()
         self.vpanel.refresh()
+        self._section(v, tr("Dictado"))
         self.field(v, "voice_lang", tr("Idioma del dictado"), "choice",
                    choices=[(tr("El de la interfaz (recomendado)"), ""), (tr("Detectar automáticamente"), "auto"),
                             (tr("Español"), "es"), (tr("Inglés"), "en"), (tr("Portugués"), "pt"), (tr("Francés"), "fr"),
                             (tr("Alemán"), "de"), (tr("Italiano"), "it"), (tr("Japonés"), "ja"), (tr("Chino"), "zh")],
                    help=tr("Con el idioma fijado, el dictado no confunde tu voz con otro idioma, sobre todo en frases cortas."))
-        auto = _voice.DICT_MODELS[_voice.auto_model()]["name"]
-        self.field(v, "voice_model", tr("Precisión del dictado"), "choice",
-                   choices=[(tr("Automática: la mejor para tu equipo (ahora, %s)") % auto, "auto")] +
-                           [("%s: %s" % (_voice.DICT_MODELS[k]["name"], d), k) for k, d in _voice.MODELS.items()],
-                   help=tr("El dictado funciona en tu equipo, con Whisper. Cuanto más grande el modelo, más preciso y más "
-                           "lento; «Automática» elige según tu procesador y tu memoria. El modelo elegido se descarga la "
-                           "primera vez que lo uses."))
-        self._section(v, tr("Memoria"))
-        v.addWidget(lbl(tr("Lo que %s recuerda de ti entre conversaciones (lo guarda cuando le dices algo duradero, como «uso pnpm»). "
-                        "Puedes editarlo o borrarlo.") % APP_NAME, "faint"))
-        self.field(v, "memory_enabled", tr("Usar la memoria (recordar cosas entre conversaciones)"), "bool",
-                   help=tr("Apagada, %s no lee ni guarda recuerdos. Para una sola conversación sin memoria usa el chat temporal.") % APP_NAME)
-        self.mem_box = QVBoxLayout()
-        self.mem_box.setSpacing(4)
-        v.addLayout(self.mem_box)
-        r = QHBoxLayout()
-        self.mem_new = QLineEdit()
-        self.mem_new.setPlaceholderText(tr("Añadir un recuerdo, p. ej.: Prefiero respuestas cortas"))
-        self.mem_new.returnPressed.connect(self._mem_add)
-        r.addWidget(self.mem_new, 1)
-        r.addWidget(btn(tr("Añadir"), None, self._mem_add, "acc_anadir"))
-        self.mem_clear = btn(tr("Borrar toda la memoria"), "danger", self._mem_clear)
-        r.addWidget(self.mem_clear)
-        v.addLayout(r)
-        self._mem_render()
-        v.addWidget(lbl(tr("En los proyectos, %s también lee AGENTS.md, JAYTH.md o CLAUDE.md de la carpeta: escribe ahí las normas del proyecto.") % APP_NAME, "faint"))
+        box = self.field(v, "voice_model", tr("Precisión del dictado"), "choice",
+                         choices=[(tr("Automática: la mejor para tu equipo"), "auto")] +
+                                 [("%s: %s" % (_voice.DICT_MODELS[k]["name"], d), k) for k, d in _voice.MODELS.items()],
+                         help=tr("El dictado funciona en tu equipo, con Whisper. Cuanto más grande el modelo, más preciso y más "
+                                 "lento; «Automática» elige según tu procesador y tu memoria. El modelo elegido se descarga la "
+                                 "primera vez que lo uses."))
+        combo = box.findChild(QComboBox)
+        self._with_hw(lambda: (combo.setItemText(0, tr("Automática: la mejor para tu equipo (ahora, %s)")
+                                                 % _voice.DICT_MODELS[_voice.auto_model()]["name"]), self._fit_combos()))
 
     # ---- memoria: un recuerdo por fila, cada uno se puede corregir o borrar
     def _mem_render(self):
@@ -785,7 +917,7 @@ class SettingsDialog(QDialog):
         else:
             del items[i]
         harness.memory_save(items)
-        self.saved.setText(tr("Memoria actualizada."))
+        self._say(tr("Memoria actualizada."))
         if not text.strip():
             QTimer.singleShot(0, self._mem_render)
 
@@ -813,12 +945,9 @@ class SettingsDialog(QDialog):
         cl.addWidget(lbl(tr("<b>Modelo activo:</b> %s") % ((core.model_title(m) if m else tr("ninguno")) if cfg["llm_mode"] == "local" else tr("servidor externo"))))
         if m and cfg["llm_mode"] == "local":
             cl.addWidget(lbl("%s · %s · %s" % (core.model_quant(m) or "GGUF", HW.human(m.get("size", 0)), m.get("path", "")), "faint"))
-        row = QHBoxLayout()
-        row.addWidget(btn(tr("Gestionar modelos…"), cb=lambda: ModelsDialog(self).exec(), ico="ia_controlador"))
-        row.addWidget(btn(tr("Añadir modelo…"), cb=lambda: open_wizard(self, start="model"), ico="acc_anadir"))
-        row.addWidget(btn(tr("Asistente de configuración…"), cb=lambda: open_wizard(self), ico="vfx_magia"))
-        row.addStretch(1)
-        cl.addLayout(row)
+        cl.addLayout(buttons(btn(tr("Gestionar modelos…"), cb=lambda: run_dialog(ModelsDialog(self)), ico="ia_controlador"),
+                             btn(tr("Añadir modelo…"), cb=lambda: open_wizard(self, start="model"), ico="acc_anadir"),
+                             btn(tr("Asistente de configuración…"), cb=lambda: open_wizard(self), ico="vfx_magia")))
         v.addWidget(card)
         self.field(v, "models_dir", tr("Carpeta donde se descargan los modelos"), "dir")
         self._section(v, tr("Proveedor"))
@@ -857,11 +986,15 @@ class SettingsDialog(QDialog):
                    choices=[(tr("Recomendados para el modelo activo (automático)"), "auto"), (tr("Personalizados (los de abajo)"), "custom")],
                    help=tr("Automático usa los valores que publica cada laboratorio (Qwen, Gemma, Llama, Mistral, DeepSeek…) según si piensa o no."))
         self.field(v, "temperature", tr("Temperatura"), "float", min=0, max=2, help=tr("Más alta = más creativa y variada; más baja = más precisa y estable."))
-        self.field(v, "max_tokens", tr("Longitud máxima de cada respuesta (tokens)"), "int", min=64, max=65536,
-                   help=tr("Con el modelo de este equipo. Con un modelo por API se piden al menos 32 000 (o lo que admita el "
-                           "servicio, si es menos), porque una acción larga, como escribir un archivo entero, no cabría en menos: "
-                           "este valor solo cuenta si es mayor. Si una respuesta se corta por el límite, su última acción no se "
-                           "ejecuta y el modelo la repite en partes."))
+        cut = tr("Si una respuesta se corta por el límite, su última acción no se ejecuta y el modelo la repite en partes.")
+        if core.DEFAULTS.get("max_tokens") == 0:
+            self._limit(v, "max_tokens", tr("Longitud máxima de cada respuesta (tokens)"), "max_tokens", 64, 1_000_000,
+                        tr("Automático: todo lo que permita el modelo.") + " " + cut)
+        else:
+            self.field(v, "max_tokens", tr("Longitud máxima de cada respuesta (tokens)"), "int", min=64, max=65536,
+                       help=tr("Con el modelo de este equipo. Con un modelo por API se piden al menos 32 000 (o lo que admita el "
+                               "servicio, si es menos), porque una acción larga, como escribir un archivo entero, no cabría en menos: "
+                               "este valor solo cuenta si es mayor.") + " " + cut)
         self._section(v, tr("Muestreo avanzado"))
         self.field(v, "top_p", "Top-p", "float", min=0, max=1)
         self.field(v, "top_k", "Top-k", "int", min=0, max=500, special=tr("sin límite"))
@@ -875,13 +1008,7 @@ class SettingsDialog(QDialog):
 
     def _reset_generation(self):
         core.SET.update({k: core.DEFAULTS[k] for k in ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "seed", "max_tokens")})
-        self._reload("Generación")
-
-    def _reload(self, page):
-        p = self.parent()
-        self.done(0)
-        d = SettingsDialog(p, page)
-        d.exec()
+        self._rebuild("Generación")
 
     def p_performance(self, v):
         cfg = core.SET.snapshot()
@@ -896,18 +1023,14 @@ class SettingsDialog(QDialog):
                                             + (" %s" % cfg["cuda_major"] if cfg["backend"] == "cuda" and cfg.get("cuda_major") else ""))
         cl.addWidget(lbl(re.sub(r" {2,}", " ", eng), "faint"))     # sin versión conocida (motor elegido a mano): sin doble espacio
         acc = lbl(core.accel_text(cfg), "faint")                   # qué acelera de verdad el modelo (gráfica, capas…)
-        acc.setWordWrap(True)
+        acc.setVisible(bool(acc.text()))
         cl.addWidget(acc)
-        r = QHBoxLayout()
-        r.addWidget(btn(tr("Cambiar o actualizar el motor…"), cb=lambda: open_wizard(self), ico="acc_refrescar"))
         self.tune_btn = btn(tr("Optimizar para este equipo"), "primary", self._tune, "prof_cpu")
         self.tune_btn.setToolTip(tr("Prueba de verdad varias configuraciones del motor con tu modelo (unos minutos) y deja la más rápida."))
-        r.addWidget(self.tune_btn)
         self.tune_cancel = btn(tr("Cancelar"), None, self._tune_cancel)
         self.tune_cancel.hide()
-        r.addWidget(self.tune_cancel)
-        r.addStretch(1)
-        cl.addLayout(r)
+        cl.addLayout(buttons(btn(tr("Cambiar o actualizar el motor…"), cb=lambda: open_wizard(self), ico="acc_refrescar"),
+                             self.tune_btn, self.tune_cancel))
         self.tune_lbl = lbl("", "faint")
         cl.addWidget(self.tune_lbl)
         self._tune_show()
@@ -916,21 +1039,22 @@ class SettingsDialog(QDialog):
         self.field(v, "warmup", tr("Precalentar al encender el modelo"), "bool",
                    help=tr("Procesa una vez las instrucciones y herramientas del agente: el primer mensaje responde muchísimo antes."))
         cfg = core.SET.snapshot()
-        auto = dict(cfg, n_ctx=0)
-        try:
-            now = core.effective_ctx(auto)
-            caps = core.model_caps(core.active_model(cfg), compute=False) or {}
-            native = int(caps.get("ctx") or 0)
-            ctx_help = tr("Automático usa todo el contexto que admite el modelo de fábrica, reducido si no cabe en la memoria de "
-                          "tu equipo. Con el modelo activo serían %s tokens%s.") % (
-                "{:,}".format(now).replace(",", " "), (tr(" (máximo del modelo: %s)") % "{:,}".format(native).replace(",", " ")) if native else "")
-        except Exception:
-            ctx_help = tr("Automático usa todo el contexto que admite el modelo de fábrica, reducido si no cabe en la memoria de tu equipo.")
-        self.field(v, "n_ctx", tr("Memoria de la conversación (contexto)"), "choice",
-                   choices=[(tr("Automático: lo que admita el modelo (recomendado)"), 0), (tr("4 000 tokens"), 4096), (tr("8 000 tokens"), 8192),
-                            (tr("16 000 tokens"), 16384), (tr("32 000 tokens"), 32768), (tr("64 000 tokens"), 65536), (tr("128 000 tokens"), 131072),
-                            (tr("256 000 tokens"), 262144)],
-                   help=ctx_help + " " + tr("Más contexto permite tareas más largas, pero usa más memoria."))
+        ctx_help = tr("Automático usa todo el contexto que admite el modelo de fábrica, reducido si no cabe en la memoria de tu equipo.")
+        ctx_more = tr("Más contexto permite tareas más largas, pero usa más memoria.")
+
+        def ctx_now():                                # cuánto sale con el modelo activo
+            now = core.effective_ctx(dict(cfg, n_ctx=0))
+            native = int((core.model_caps(core.active_model(cfg), compute=False) or {}).get("ctx") or 0)
+            num = lambda n: "{:,}".format(n).replace(",", " ")
+            box.help_lbl.setText(tr("Automático usa todo el contexto que admite el modelo de fábrica, reducido si no cabe en la memoria de "
+                                    "tu equipo. Con el modelo activo serían %s tokens%s.") % (
+                num(now), (tr(" (máximo del modelo: %s)") % num(native)) if native else "") + " " + ctx_more)
+        box = self.field(v, "n_ctx", tr("Memoria de la conversación (contexto)"), "choice",
+                         choices=[(tr("Automático: lo que admita el modelo (recomendado)"), 0), (tr("4 000 tokens"), 4096), (tr("8 000 tokens"), 8192),
+                                  (tr("16 000 tokens"), 16384), (tr("32 000 tokens"), 32768), (tr("64 000 tokens"), 65536), (tr("128 000 tokens"), 131072),
+                                  (tr("256 000 tokens"), 262144)],
+                         help=ctx_help + " " + ctx_more)
+        self._with_hw(ctx_now)
         self.field(v, "idle_unload", tr("Apagar el modelo si no se usa durante"), "choice",
                    choices=[(tr("Nunca"), 0), (tr("5 minutos"), 5), (tr("15 minutos"), 15), (tr("30 minutos"), 30), (tr("1 hora"), 60)], help=tr("Libera memoria cuando no lo estás usando."))
         self._section(v, tr("Ajustes del motor"))
@@ -965,21 +1089,14 @@ class SettingsDialog(QDialog):
                    help=tr("Para modelos que no caben en un solo equipo (por ejemplo, Kimi K3). En cada equipo que vaya a ayudar, "
                            "abre Jayth y pulsa «Prestar este equipo»; luego escribe aquí su dirección, una por línea. El motor "
                            "usará también su gráfica o su RAM. La red tiene que ser rápida: mejor por cable."))
-        rc = QFrame()
-        rc.setObjectName("noteBox")
-        rl = QVBoxLayout(rc)
-        rl.setContentsMargins(14, 12, 14, 12)
-        rl.addWidget(lbl(tr("Prestar este equipo a otro Jayth"), "setLabel"))
-        rr = QHBoxLayout()
+        self._share_row(v)
         self.rpc_btn = btn("", None, self._rpc_toggle, "prof_cpu")
-        rr.addWidget(self.rpc_btn)
-        rr.addStretch(1)
-        rl.addLayout(rr)
         self.rpc_lbl = lbl("", "faint")
-        self.rpc_lbl.setWordWrap(True)
         self.rpc_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        rl.addWidget(self.rpc_lbl)
-        v.addWidget(rc)
+        self._action(v, tr("Prestar este equipo a otro Jayth"), self.rpc_btn, self.rpc_lbl,
+                     help=tr("Deja que otro Jayth de tu red use la gráfica o la RAM de este equipo para un modelo enorme. "
+                             "Se apaga al cerrar Jayth. Windows puede preguntar si el motor puede usar la red: permítelo "
+                             "solo en redes privadas."))
         self._rpc_show()
         self.field(v, "rpc_port", tr("Puerto para prestar este equipo"), "int", min=1024, max=65535)
         self.field(v, "llama_extra_args", tr("Argumentos extra del motor (avanzado)"), "text", placeholder="-sm row -ts 3,1",
@@ -1001,9 +1118,7 @@ class SettingsDialog(QDialog):
                 names.append(T.DANGER_KINDS[val][0])
             elif kind == "cat":
                 names.append(T.CATEGORIES.get(val, val))
-        self.perm_lbl.setText(", ".join(names) if names else
-                              tr("Ninguno. Cuando %s pida permiso, «Permitir siempre» lo guarda aquí y no vuelve a preguntar "
-                                 "por ese tipo de acción en ninguna conversación.") % APP_NAME)
+        self.perm_lbl.setText(", ".join(names) if names else tr("Ninguno."))
         self.perm_btn.setVisible(bool(names))
 
     def _perm_forget(self):
@@ -1139,6 +1254,48 @@ class SettingsDialog(QDialog):
         self._tts_timer.start()
         self._tts_show()
 
+    # ---- compartir el modelo de este equipo con otros de la red
+    def _share_row(self, v):
+        """Solo si esta versión del agente sabe hacerlo (core.share_info). Siempre con clave: se enseña para copiarla."""
+        self.share_box = None
+        if not hasattr(core, "share_info") or "share_model" not in core.DEFAULTS:
+            return
+        self.field(v, "share_model", tr("Compartir el modelo con tus otros equipos"), "bool",
+                   help=tr("Otro Jayth, o cualquier programa que admita un servidor compatible con OpenAI, podrá usar el modelo de "
+                           "este equipo desde tu red, siempre con la clave. Se deja de compartir al cerrar %s o al apagar el modelo. "
+                           "Windows puede preguntar si se permite la conexión: acéptala solo en redes privadas.") % APP_NAME)
+        self.share_box = QWidget()
+        g = QVBoxLayout(self.share_box)
+        g.setContentsMargins(0, 0, 0, 0)
+        g.setSpacing(6)
+        self.share_lbl = lbl("", "faint")
+        self.share_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.share_url = btn(tr("Copiar la dirección"), None, lambda: self._share_copy("url"), "acc_copiar")
+        self.share_key = btn(tr("Copiar la clave"), None, lambda: self._share_copy("key"), "acc_copiar")
+        g.addWidget(self.share_lbl)
+        g.addLayout(buttons(self.share_url, self.share_key))
+        v.addWidget(self.share_box)
+        self._share_show()
+
+    def _share_show(self):
+        if getattr(self, "share_box", None) is None:
+            return
+        on = bool(core.SET.snapshot().get("share_model"))
+        info = core.share_info(core.SET.snapshot()) if on else {}
+        urls = info.get("urls") or []
+        self.share_lbl.setText("\n".join(x for x in (
+            tr("Escribe en el otro equipo, en Ajustes › Modelos › Proveedor: %s") % "  ·  ".join(urls) if urls else "", info.get("why") or "") if x))
+        self.share_url.setVisible(bool(urls))
+        self.share_key.setVisible(bool(info.get("key")))
+        self.share_box.setVisible(on)
+
+    def _share_copy(self, what):
+        info = core.share_info(core.SET.snapshot())
+        text = info.get("key") if what == "key" else (info.get("urls") or [""])[0]
+        if text:
+            QApplication.clipboard().setText(text)
+            self._say(tr("Copiado."))
+
     # ---- prestar este equipo a otro Jayth (ggml-rpc-server)
     def _rpc_show(self):
         h = core.RPC_HOST
@@ -1151,9 +1308,8 @@ class SettingsDialog(QDialog):
                                  % "  ·  ".join("%s:%d" % (ip, port) for ip in ips))
         else:
             self.rpc_btn.setText(tr("Prestar este equipo"))
-            self.rpc_lbl.setText(tr("Deja que otro Jayth de tu red use la gráfica o la RAM de este equipo para un modelo enorme. "
-                                    "Se apaga al cerrar Jayth. Windows puede preguntar si el motor puede usar la red: permítelo "
-                                    "solo en redes privadas."))
+            self.rpc_lbl.clear()
+        self.rpc_lbl.setVisible(bool(self.rpc_lbl.text()))
 
     def _rpc_toggle(self):
         h = core.RPC_HOST
@@ -1164,6 +1320,7 @@ class SettingsDialog(QDialog):
             if err:
                 self._rpc_show()
                 self.rpc_lbl.setText(err)
+                self.rpc_lbl.show()
                 return
         self._rpc_show()
 
@@ -1210,7 +1367,7 @@ class SettingsDialog(QDialog):
         if ajuste.JOB and not ajuste.JOB["running"]:
             self._tune_timer.stop()
             if ajuste.JOB.get("report"):
-                QTimer.singleShot(0, lambda: self._reload("Rendimiento"))     # se ven los valores nuevos (hilos, flash attention…)
+                QTimer.singleShot(0, lambda: self._rebuild("Rendimiento"))     # se ven los valores nuevos (hilos, flash attention…)
 
     def _tune_cancel(self):
         from . import ajuste
@@ -1230,27 +1387,45 @@ class SettingsDialog(QDialog):
                             (tr("Denegarlo a la hora y seguir"), 60)],
                    help=tr("Para dejar a %s trabajando solo: si nadie responde, esa acción no se hace, el agente sigue con el "
                            "resto de la tarea y al final te dice qué quedó pendiente de tu permiso.") % APP_NAME)
-        pc = QFrame()
-        pc.setObjectName("noteBox")
-        pl = QVBoxLayout(pc)
-        pl.setContentsMargins(14, 12, 14, 12)
-        pl.addWidget(lbl(tr("Permisos que diste para siempre"), "setLabel"))
         self.perm_lbl = lbl("", "faint")
-        self.perm_lbl.setWordWrap(True)
-        pl.addWidget(self.perm_lbl)
-        pr_ = QHBoxLayout()
         self.perm_btn = btn(tr("Olvidarlos"), None, self._perm_forget, "acc_eliminar")
-        pr_.addWidget(self.perm_btn)
-        pr_.addStretch(1)
-        pl.addLayout(pr_)
-        v.addWidget(pc)
+        self._action(v, tr("Permisos que diste para siempre"), self.perm_btn, self.perm_lbl,
+                     help=tr("Cuando %s pida permiso, «Permitir siempre» lo guarda aquí y no vuelve a preguntar por ese tipo de "
+                             "acción en ninguna conversación.") % APP_NAME)
         self._perm_show()
         self._section(v, tr("Límites"))
-        self.field(v, "max_steps", tr("Máximo de pasos por tarea"), "int", min=1, max=500)
+        self._limit(v, "max_steps", tr("Máximo de pasos por tarea"), "steps", 1, 5000,
+                    tr("Automático: sin un tope que estorbe; el agente se detiene si deja de avanzar."))
         self.field(v, "command_timeout", tr("Tiempo máximo de cada comando"), "int", min=5, max=900, suffix=" s")
-        self.field(v, "max_tool_output", tr("Máximo de texto que recibe el modelo de cada acción"), "int", min=1000, max=200000, suffix=tr(" caracteres"))
+        self._limit(v, "max_tool_output", tr("Máximo de texto que recibe el modelo de cada acción"), "tool_output", 1000, 1_000_000,
+                    tr("Automático: según la memoria de conversación del modelo que uses."), suffix=tr(" caracteres"))
         self.field(v, "vision", tr("Enviar capturas e imágenes al modelo (si tiene visión)"), "bool")
-        self.field(v, "keep_images", tr("Imágenes recientes que recuerda"), "int", min=0, max=10)
+        self._limit(v, "keep_images", tr("Imágenes recientes que recuerda"), "images", 0, 50,
+                    tr("Automático: más cuanta más memoria de conversación tenga el modelo."))
+
+    def _limit(self, v, key, label, prof, lo, hi, auto, **kw):
+        """Un tope del agente. Si ya sabe calcularlo según el modelo (0 = automático de fábrica), se ofrece así y se dice en
+        cuánto queda ahora; si no, el número de siempre."""
+        if core.DEFAULTS.get(key) != 0:
+            return self.field(v, key, label, "int", min=lo, max=hi, **kw)
+        box = self.field(v, key, label, "int", min=0, max=hi, special=tr("automático"), help=auto, **kw)
+
+        def now():
+            try:
+                from . import capacidad
+                n = capacidad.perfil(dict(core.SET.snapshot(), **{key: 0}))[prof]
+            except Exception:                        # sin modelo elegido todavía
+                return
+            box.help_lbl.setText(auto + " " + tr("Con el modelo de ahora: %s.") % "{:,}".format(n).replace(",", " "))
+        self._with_hw(now)
+        return box
+
+    @staticmethod
+    def _with_hw(cb):
+        """Llama a cb cuando ya se sabe qué equipo es: detectar la gráfica tarda segundos y no puede parar la ventana."""
+        if core._HW:
+            return cb()
+        run_bg(core._hardware, lambda _r: cb())
 
     def p_tools(self, v):
         self.field(v, "web_access", tr("Permitir el acceso a internet (buscar, leer páginas y descargar)"), "bool")
@@ -1260,7 +1435,7 @@ class SettingsDialog(QDialog):
                    help=tr("Con solo las necesarias, el modelo tiene más memoria para la conversación, responde antes y se equivoca "
                            "menos; el agente activa las demás en cuanto las necesita. «Todas siempre» gasta unas 6000 palabras más "
                            "de contexto en cada conversación."))
-        self._section(v, tr("Herramientas disponibles"))
+        self._section(v, tr("Herramientas disponibles"), tr("Las que desmarques no las usará el agente. Pasa el ratón por una para ver qué hace."))
         off = set(core.SET.snapshot()["tools_disabled"])
         cats = {}
         for name, t in T.TOOLS.items():
@@ -1288,18 +1463,18 @@ class SettingsDialog(QDialog):
                    choices=[(tr("Automático (DuckDuckGo o Bing, sin clave)"), "auto"), (tr("Brave Search (necesita clave)"), "brave"), (tr("SearXNG (tu propio buscador)"), "searxng")])
         self.field(v, "brave_key", tr("Clave de Brave Search"), "secret", help=tr("Gratis en api.search.brave.com para uso personal."))
         self.field(v, "searxng_url", tr("URL de SearXNG"), "text", placeholder="http://127.0.0.1:8888")
-        self._section(v, tr("Servicios con tu cuenta"))
         from .conectores_ui import services_grid
-        v.addWidget(lbl(tr("Opcional: conecta servicios en línea para que el agente trabaje con ellos (Gmail, Drive, Notion, "
+        self._section(v, tr("Servicios con tu cuenta"),
+                      tr("Opcional: conecta servicios en línea para que el agente trabaje con ellos (Gmail, Drive, Notion, "
                            "Higgsfield…). Inicias sesión tú en la página de cada servicio; %s no ve tu contraseña y guarda el permiso "
                            "cifrado en este equipo. Lo que cambie algo en tu cuenta (enviar, publicar, gastar créditos) siempre te lo "
-                           "pregunta.") % APP_NAME, "faint"))
+                           "pregunta.") % APP_NAME)
         self.svc_grid = services_grid(lambda: QTimer.singleShot(0, self._mcp_render))
         v.addWidget(self.svc_grid)
-        self._section(v, tr("Conectores MCP"))
-        v.addWidget(lbl(tr("Amplían lo que puede hacer el agente con herramientas externas (archivos, GitHub, bases de datos, navegador, "
+        self._section(v, tr("Conectores MCP"),
+                      tr("Amplían lo que puede hacer el agente con herramientas externas (archivos, GitHub, bases de datos, navegador, "
                         "Notion…) mediante el estándar Model Context Protocol. Pueden ser un programa de tu equipo o un servicio "
-                        "remoto con su dirección; si pide iniciar sesión, se abre su página."), "faint"))
+                        "remoto con su dirección; si pide iniciar sesión, se abre su página."))
         self.mcp_box = QVBoxLayout()
         self.mcp_box.setSpacing(6)
         v.addLayout(self.mcp_box)
@@ -1312,13 +1487,13 @@ class SettingsDialog(QDialog):
         title = QLabel(tr("Añadir conector"))
         title.setStyleSheet("font-weight:600")
         g.addWidget(title, 0, 0)
-        self.mcp_tpl = QComboBox()
+        self.mcp_tpl = narrow(ElideCombo())
         self.mcp_tpl.addItem(tr("Plantillas…"), None)
         for t in MCP_TEMPLATES:
             self.mcp_tpl.addItem(t["label"], t)
         self.mcp_tpl.activated.connect(self._mcp_template)
         g.addWidget(self.mcp_tpl, 0, 1)
-        self.mcp_kind = QComboBox()
+        self.mcp_kind = narrow(ElideCombo())
         self.mcp_kind.addItem(tr("Programa de este equipo"), "local")
         self.mcp_kind.addItem(tr("Servicio remoto (dirección web)"), "remote")
         self.mcp_kind.currentIndexChanged.connect(self._mcp_kind_changed)
@@ -1514,13 +1689,13 @@ class SettingsDialog(QDialog):
     def p_images(self, v):
         from . import imagegen as IG, provision as P
         from .imagen_ui import ImageInstallBox
-        v.addWidget(lbl(tr("El agente puede crear imágenes (fotos, ilustraciones, logotipos, iconos…) en tu propio equipo, sin "
-                           "internet ni servicios externos, con stable-diffusion.cpp y un modelo de imagen de licencia libre. Solo "
-                           "se usa cuando el modelo de texto activo no crea imágenes por sí mismo."), "faint"))
         self.field(v, "image_gen", tr("Permitir que el agente cree imágenes"), "bool",
                    help=tr("Las crea cuando se lo pides o cuando una tarea las necesita (una web, una presentación…). Cada una "
-                           "se aprueba como el resto de acciones de escritura y aparece en el chat."))
-        self._section(v, tr("Modelo de imagen"))
+                           "se aprueba como el resto de acciones de escritura y aparece en el chat.") + "\n" +
+                   tr("Si el modelo de texto que usas ya crea imágenes por sí mismo, las hace él."))
+        self._section(v, tr("Modelo de imagen"),
+                      tr("Licencias: stable-diffusion.cpp y TAESDXL son MIT; FLUX.2 [klein] 4B, Z-Image Turbo, Qwen3 4B y Segmind Vega "
+                         "son Apache-2.0. Ambas permiten también el uso comercial. Registro de la última imagen: %s") % IG.LOG)
         self.field(v, "image_model", tr("Modelo elegido"), "choice",
                    choices=[(tr("Automático (según tu equipo)"), "auto")] +
                            [("%s · %s · %s" % (m["name"], P.fmt_bytes(IG.total_size(m)), m["license"]), m["id"]) for m in IG.MODELS],
@@ -1536,42 +1711,35 @@ class SettingsDialog(QDialog):
                            "512 px sin tarjeta gráfica y 1024 px con ella."))
         self.field(v, "image_dir", tr("Carpeta donde se guardan"), "dir",
                    help=tr("Vacío: la carpeta «%s» dentro de la carpeta de trabajo o del proyecto.") % tr("imagenes"))
-        v.addWidget(lbl(tr("Licencias: stable-diffusion.cpp y TAESDXL son MIT; FLUX.2 [klein] 4B, Z-Image Turbo, Qwen3 4B y Segmind Vega "
-                           "son Apache-2.0. Ambas permiten también el uso comercial. Registro de la última imagen: %s") % IG.LOG, "faint"))
 
     # ---- conocimiento local (conocimiento.py)
     def p_knowledge(self, v):
         from . import conocimiento as KN, provision as P
-        v.addWidget(lbl(tr("Elige carpetas (notas, documentos, proyectos) y el agente buscará en ellas por significado, sin tener "
-                           "que leerlas enteras: ideal con modelos locales, que tienen poca memoria de conversación. Todo se queda "
-                           "en tu equipo."), "faint"))
-        self._section(v, tr("Buscador por significado"))
+        self._section(v, tr("Buscador por significado"),
+                      tr("Elige carpetas (notas, documentos, proyectos) y el agente buscará en ellas por significado, sin tener "
+                         "que leerlas enteras: ideal con modelos locales, que tienen poca memoria de conversación. Todo se queda "
+                         "en tu equipo."))
         self.kn_model = lbl("")
-        row = QHBoxLayout()
         self.kn_install = btn(tr("Instalar (%s)") % P.fmt_bytes(KN.EMB["size"]), "primary", self._kn_install, "acc_descargar")
-        row.addWidget(self.kn_install)
-        row.addStretch(1)
         box = QVBoxLayout()
         box.setSpacing(8)
         box.addWidget(self.kn_model)
-        box.addLayout(row)
+        box.addLayout(buttons(self.kn_install))
         v.addLayout(box)
         self._section(v, tr("Carpetas de conocimiento"))
         self.kn_list = QVBoxLayout()
         self.kn_list.setSpacing(6)
         v.addLayout(self.kn_list)
-        r = QHBoxLayout()
+        r = buttons()
         r.addWidget(btn(tr("Añadir carpeta…"), None, self._kn_add, "acc_anadir"))
-        r.addStretch(1)
         v.addLayout(r)
         self._section(v, tr("Índice"))
         self.kn_stats = lbl("")
-        r = QHBoxLayout()
+        r = buttons()
         self.kn_btn = btn(tr("Actualizar el índice"), None, self._kn_index, "acc_refrescar")
         self.kn_cancel = btn(tr("Cancelar"), None, self._kn_stop)
         r.addWidget(self.kn_btn)
         r.addWidget(self.kn_cancel)
-        r.addStretch(1)
         box = QVBoxLayout()
         box.setSpacing(8)
         box.addWidget(self.kn_stats)
@@ -1695,15 +1863,26 @@ class SettingsDialog(QDialog):
         r.addWidget(btn(tr("Exportar conversaciones (Markdown)…"), cb=self._export, ico="acc_descargar"))
         r.addStretch(1)
         v.addLayout(r)
-        imgs = unused_images()
-        size = sum(os.path.getsize(f) for f in imgs if os.path.isfile(f))
+        b = btn(tr("Buscando imágenes sin usar…"), cb=self._clean_images, ico="acc_eliminar")
+        b.setEnabled(False)
         r = QHBoxLayout()
-        b = btn(tr("Liberar espacio: borrar %d imágenes sin usar (%s)") % (len(imgs), HW.human(size)) if imgs else
-                tr("No hay imágenes sin usar que borrar"), cb=self._clean_images, ico="acc_eliminar")
-        b.setEnabled(bool(imgs))
         r.addWidget(b)
         r.addStretch(1)
         v.addLayout(r)
+
+        def count():                                 # aparte: hay que mirar todas las conversaciones
+            imgs = unused_images()
+            return len(imgs), sum(os.path.getsize(f) for f in imgs if os.path.isfile(f))
+
+        def show(res):
+            n, size = res if isinstance(res, tuple) else (0, 0)
+            try:
+                b.setText(tr("Liberar espacio: borrar %d imágenes sin usar (%s)") % (n, HW.human(size)) if n else
+                          tr("No hay imágenes sin usar que borrar"))
+                b.setEnabled(bool(n))
+            except RuntimeError:                     # la ventana ya se cerró
+                pass
+        run_bg(count, show)
         r = QHBoxLayout()
         r.addWidget(btn(tr("Borrar todas las conversaciones (%d)…") % n, "danger", self._delete_all))
         r.addStretch(1)
@@ -1720,7 +1899,7 @@ class SettingsDialog(QDialog):
                 os.remove(f)
             except OSError:
                 pass
-        self._reload("Datos y privacidad")
+        self._rebuild("Datos y privacidad")
 
     def _delete_all(self):
         n = len(core.SESSIONS)
@@ -1729,7 +1908,7 @@ class SettingsDialog(QDialog):
             return
         for s in list(core.SESSIONS.values()):
             s.delete()
-        self._reload("Datos y privacidad")
+        self._rebuild("Datos y privacidad")
 
     def p_log(self, v):
         self.log = QPlainTextEdit(core.LLM_MGR.tail(300) or tr("(vacío)"))
@@ -1749,9 +1928,11 @@ class SettingsDialog(QDialog):
         for i, (k, d) in enumerate(SHORTCUTS):
             kl = QLabel(keys_text(k))
             kl.setStyleSheet("font-family: '%s'; color:%s" % (osys.mono_font(), C["acc"]))
+            kl.setWordWrap(True)
             g.addWidget(kl, i, 0)
-            g.addWidget(QLabel(d), i, 1)
-        g.setColumnStretch(1, 1)
+            g.addWidget(lbl(d), i, 1)
+        g.setColumnStretch(0, 2)
+        g.setColumnStretch(1, 3)
         v.addLayout(g)
 
     def p_about(self, v):
@@ -1770,40 +1951,34 @@ class SettingsDialog(QDialog):
         tl.addWidget(lbl(tr("Creado por Ing. Jeison Tuiran"), "muted"))
         head.addLayout(tl, 1)
         v.addLayout(head)
-        lic = lbl(tr("Software libre con licencia GNU GPL-3.0 · Copyright (C) 2026 Ing. Jeison Tuiran.\nEl nombre «Jayth» y su logotipo son la marca "
-                  "del proyecto: las versiones modificadas deben llevar otro nombre."), "faint")
-        lic.setWordWrap(True)
-        v.addWidget(lic)
-        r = QHBoxLayout()
-        r.addWidget(btn(tr("Ver la licencia"), cb=lambda: webbrowser.open("https://github.com/%s/blob/main/LICENSE" % REPO), ico="est_info"))
-        r.addWidget(btn(tr("Política de marca"), cb=lambda: webbrowser.open("https://github.com/%s/blob/main/MARCA.md" % REPO), ico="est_info"))
-        r.addStretch(1)
-        v.addLayout(r)
+        lic = QVBoxLayout()
+        h = lbl(tr("El nombre «Jayth» y su logotipo son la marca del proyecto: las versiones modificadas deben llevar otro nombre."), "faint")
+        lic.addLayout(name_with_help(lbl(tr("Software libre con licencia GNU GPL-3.0 · Copyright (C) 2026 Ing. Jeison Tuiran."), "faint"), h))
+        lic.addWidget(h)
+        lic.addSpacing(6)
+        lic.addLayout(buttons(
+            btn(tr("Ver la licencia"), cb=lambda: webbrowser.open("https://github.com/%s/blob/main/LICENSE" % REPO), ico="est_info"),
+            btn(tr("Política de marca"), cb=lambda: webbrowser.open("https://github.com/%s/blob/main/MARCA.md" % REPO), ico="est_info")))
+        v.addLayout(lic)
         commit = local_commit()
         v.addWidget(lbl(tr("Código: %s%s\nMotor: llama.cpp %s\nDatos: %s") % (paths.APP_DIR, (" · " + commit[:7]) if commit else "", cfg["llama_tag"] or "", paths.HOME), "faint"))
-        r = QHBoxLayout()
+        r = buttons()
         r.addWidget(btn(tr("Actualizaciones"), cb=lambda: self.go("Actualizaciones"), ico="acc_refrescar"))
         r.addWidget(btn(tr("Abrir en GitHub"), cb=lambda: webbrowser.open("https://github.com/" + REPO), ico="acc_abrir_externo"))
-        r.addStretch(1)
         v.addLayout(r)
         self._section(v, tr("Comentarios"))
-        v.addWidget(lbl(tr("¿Encontraste un error o tienes una idea? Tu comentario ayuda a mejorar %s.") % APP_NAME, "muted"))
-        r = QHBoxLayout()
+        r = buttons()
         from .feedback import FeedbackDialog
-        r.addWidget(btn(tr("Informar de un error…"), cb=lambda: FeedbackDialog(self, "error").exec(), ico="est_error"))
-        r.addWidget(btn(tr("Sugerir una mejora…"), cb=lambda: FeedbackDialog(self, "idea").exec(), ico="vfx_magia"))
-        r.addStretch(1)
+        r.addWidget(btn(tr("Informar de un error…"), cb=lambda: run_dialog(FeedbackDialog(self, "error")), ico="est_error"))
+        r.addWidget(btn(tr("Sugerir una mejora…"), cb=lambda: run_dialog(FeedbackDialog(self, "idea")), ico="vfx_magia"))
         v.addLayout(r)
-        self._section(v, tr("Apoyar a %s") % APP_NAME)
-        sup = lbl(tr("%s es gratis, sin anuncios ni cuentas, y lo mantiene una sola persona. Si te resulta útil, puedes apoyarlo "
-                     "con una aportación, con una estrella en GitHub o contándoselo a alguien.") % APP_NAME, "muted")
-        sup.setWordWrap(True)
-        v.addWidget(sup)
-        r = QHBoxLayout()
+        self._section(v, tr("Apoyar a %s") % APP_NAME,
+                      tr("%s es gratis, sin anuncios ni cuentas, y lo mantiene una sola persona. Si te resulta útil, puedes apoyarlo "
+                         "con una aportación, con una estrella en GitHub o contándoselo a alguien.") % APP_NAME)
+        r = buttons()
         from . import support_url
         r.addWidget(btn(tr("Apoyar a %s") % APP_NAME, cb=lambda: webbrowser.open(support_url(i18n.LANG)), ico="mat_corazon"))
         r.addWidget(btn(tr("Dar una estrella en GitHub"), cb=lambda: webbrowser.open("https://github.com/" + REPO), ico="acc_abrir_externo"))
-        r.addStretch(1)
         v.addLayout(r)
 
     def go(self, key):
@@ -1820,9 +1995,8 @@ class SettingsDialog(QDialog):
         v.addWidget(lbl(tr("Versión instalada: %s") % __version__, "muted"))
         self.upd = lbl("", "muted")
         self.upd.hide()
-        r = QHBoxLayout()
+        r = buttons()
         r.addWidget(btn(tr("Buscar actualizaciones"), cb=self._check_updates, ico="acc_refrescar"))
-        r.addStretch(1)
         box = QVBoxLayout()                    # el resultado de la búsqueda aparece bajo los botones (sin banda vacía antes)
         box.setSpacing(8)
         box.addLayout(r)
@@ -1832,12 +2006,12 @@ class SettingsDialog(QDialog):
         self.field(v, "auto_install_updates", tr("Descargar las actualizaciones en segundo plano e instalarlas al cerrar %s") % APP_NAME, "bool",
                    help=tr("No interrumpe lo que estés haciendo. Si quieres tenerla antes, pulsa «Reiniciar para actualizar» en la "
                            "barra lateral cuando te venga bien."))
-        self._section(v, tr("Motores y modelos"))
-        v.addWidget(lbl(tr("Lo que %s usa por dentro para cada cosa: el motor de los modelos (llama.cpp), el de las imágenes, "
+        self._section(v, tr("Motores y modelos"),
+                      tr("Lo que %s usa por dentro para cada cosa: el motor de los modelos (llama.cpp), el de las imágenes, "
                            "los modelos de imágenes, voz y memoria, y los entornos de Python del dictado, las voces naturales y el "
                            "análisis de datos. Cuando sale una versión mejor se instala al lado de la que funciona, se comprueba "
                            "que arranca y solo entonces se usa; si algo falla, sigues con la que tenías. Todo se descarga de "
-                           "fuentes oficiales y se comprueba su huella SHA-256.") % APP_NAME, "muted"))
+                           "fuentes oficiales y se comprueba su huella SHA-256.") % APP_NAME)
         self.field(v, "comp_mode", tr("Cuando haya una versión nueva"), "choice",
                    choices=[(tr("Avisarme (recomendado)"), "avisar"), (tr("Instalarla sola en segundo plano"), "auto"),
                             (tr("Nada: la busco yo cuando quiera"), "manual")],

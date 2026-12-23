@@ -6,11 +6,11 @@ from PySide6.QtCore import Qt, QTimer, Signal, QObject
 from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QLabel, QPushButton, QRadioButton,
                                QButtonGroup, QStackedWidget, QComboBox, QLineEdit, QTableWidget, QTableWidgetItem, QAbstractItemView,
                                QHeaderView, QCheckBox, QSpinBox, QDoubleSpinBox, QFileDialog, QProgressBar, QMessageBox, QPlainTextEdit,
-                               QTabWidget, QScrollArea, QFrame)
+                               QTabWidget, QScrollArea, QFrame, QSizePolicy)
 from . import APP_NAME, core, paths, osys, hardware as HW, provision as P, agent as A, convert as CV
 from . import theme
 from .theme import C, restyle, icon
-from .widgets import fit_to_screen, scrollable, name_with_help
+from .widgets import fit_to_screen, scrollable, name_with_help, tight_stack, narrow, ElideCombo
 from . import i18n
 from .i18n import tr
 from PySide6.QtCore import QSize
@@ -261,6 +261,7 @@ class SetupWizard(QDialog):
         self.p_welcome, self.p_model, self.p_engine, self.p_progress, self.p_done = (self._welcome(), self._model(), self._engine(), self._progress(), self._done())
         for p in (self.p_welcome, self.p_model, self.p_engine, self.p_progress, self.p_done):
             self.stack.addWidget(p)
+        tight_stack(self.stack)
         self.timer = QTimer(self, interval=300, timeout=self._tick)
         self.history = []
         self.go(self.p_model if start == "model" else self.p_welcome, push=False)
@@ -297,7 +298,11 @@ class SetupWizard(QDialog):
     def _section(self, v, title, help_text):
         """Título de un bloque con su «?»: la explicación larga se abre solo si se pide."""
         h = lbl(help_text, "faint")
-        v.addLayout(name_with_help(lbl(title, "section"), h))
+        t = lbl(title, "section")
+        t.setStyleSheet("padding: 10px 0 2px 0")             # a la misma altura que las opciones de debajo
+        row = name_with_help(t, h)
+        row.setAlignment(h.helpBtn, Qt.AlignBottom)
+        v.addLayout(row)
         v.addWidget(h)
         return h
 
@@ -370,9 +375,9 @@ class SetupWizard(QDialog):
         self.cat_search.setPlaceholderText(tr("Buscar modelo o laboratorio (Gemma, DeepSeek, Mistral, Llama…)"))
         self.cat_search.setClearButtonEnabled(True)
         self.cat_search.textChanged.connect(self._fill_catalog)
-        frow.addWidget(self.cat_search, 1)
+        hv.addWidget(self.cat_search)                    # los filtros, en su propia fila: juntos no cabían con letra grande
         # tipo de modelo (qué sabe hacer) y si va bien en este equipo: dos filtros independientes
-        self.cat_kind = QComboBox()
+        self.cat_kind = narrow(ElideCombo())
         for t, k, tip in ((tr("Todos los tipos"), "all", ""),
                           (tr("Agéntico (usa herramientas)"), "agent", tr("Sabe llamar a herramientas: lo que necesita el agente de Jayth para trabajar con archivos, comandos y la web.")),
                           (tr("Multimodal (ve imágenes)"), "multi", tr("Entiende imágenes (y algunos también audio): capturas, fotos, documentos escaneados…")),
@@ -385,16 +390,18 @@ class SetupWizard(QDialog):
         self.cat_kind.setToolTip(tr("Qué sabe hacer el modelo"))
         self.cat_kind.currentIndexChanged.connect(self._fill_catalog)
         frow.addWidget(self.cat_kind)
-        self.cat_filter = QComboBox()
+        self.cat_filter = narrow(ElideCombo())
         for t, k in ((tr("Todos (caben o no)"), "all"), (tr("Caben en tu equipo"), "fit"), (tr("Rápidos en tu equipo"), "fast")):
             self.cat_filter.addItem(t, k)
         self.cat_filter.setToolTip(tr("Según la memoria y la velocidad de tu equipo"))
         self.cat_filter.currentIndexChanged.connect(self._fill_catalog)
         frow.addWidget(self.cat_filter)
-        self.cat_lab = QComboBox()
+        self.cat_lab = narrow(ElideCombo())
         self.cat_lab.addItem(tr("Todos los laboratorios"), "")
         self.cat_lab.currentIndexChanged.connect(self._fill_catalog)
         frow.addWidget(self.cat_lab)
+        for i in range(3):
+            frow.setStretch(i, 1)
         hv.addLayout(frow)
         self.cat_table = QTableWidget(0, 6)
         self.cat_table.setHorizontalHeaderLabels([tr("Modelo"), tr("Tipo"), tr("Laboratorio"), tr("Descarga"), tr("Velocidad aprox."), tr("En tu equipo")])
@@ -440,11 +447,11 @@ class SetupWizard(QDialog):
         self.chk_orig.toggled.connect(self._toggle_original)
         self.base_repo = None
         hv.addWidget(self.chk_orig)
-        self.chk_del_orig = QCheckBox(tr("Borrar el original descargado al terminar la conversión (libera espacio)"))
+        self.chk_del_orig = QCheckBox(tr("Borrar el original al terminar (libera espacio)"))
         self.chk_del_orig.setChecked(True)
         self.chk_del_orig.hide()
         hv.addWidget(self.chk_del_orig)
-        self.chk_mm = QCheckBox(tr("Incluir visión (permite que el modelo vea imágenes y capturas de pantalla)"))
+        self.chk_mm = QCheckBox(tr("Que pueda ver imágenes"))
         hv.addWidget(self.chk_mm)
         self.dest = QLineEdit(core.models_dir(self.cfg))
         self.dest.textChanged.connect(self._update_disk)
@@ -466,14 +473,14 @@ class SetupWizard(QDialog):
         mrow.addWidget(self.f_model, 1)
         mrow.addWidget(btn(tr("Archivo…"), cb=self._pick_file))
         mrow.addWidget(btn(tr("Carpeta…"), cb=self._pick_folder))
-        self.found = QComboBox()
+        self.found = narrow(ElideCombo())
         self.found.addItem(tr("Buscando modelos de otros programas…"), None)
         self.found.activated.connect(self._use_found)
         fv.addRow(tr("Encontrados:"), self.found)
         fv.addRow(tr("Modelo:"), mrow)
         self.f_info = lbl("", "muted")
         fv.addRow("", self.f_info)
-        self.f_quant = QComboBox()
+        self.f_quant = narrow(ElideCombo())
         self.f_quant.currentIndexChanged.connect(self._local_space)
         self.f_quant_row = QWidget()
         qr = QHBoxLayout(self.f_quant_row)
@@ -509,6 +516,7 @@ class SetupWizard(QDialog):
         self.sub.addWidget(self._cloud_panel())
         for i, r in enumerate((self.r_hf, self.r_file, self.r_ext, self.r_cloud)):
             r.toggled.connect(lambda on, i=i: on and self.sub.setCurrentIndex(i))
+        tight_stack(self.sub)
         return w
 
     def _cloud_panel(self):
@@ -519,7 +527,8 @@ class SetupWizard(QDialog):
         cv.setSpacing(8)
         srow = QHBoxLayout()
         srow.addWidget(lbl(tr("Servicio:"), wrap=False))
-        self.c_svc = QComboBox()
+        self.c_svc = ElideCombo()
+        narrow(self.c_svc)
         for k, name, url, page, note in CLOUD_FREE:
             self.c_svc.addItem("%s · %s" % (name, note), k)
         self.c_svc.currentIndexChanged.connect(self._cloud_changed)
@@ -547,7 +556,7 @@ class SetupWizard(QDialog):
         mrow = QHBoxLayout(self.c_model_row)
         mrow.setContentsMargins(0, 0, 0, 0)
         mrow.addWidget(lbl(tr("Modelo:"), wrap=False))
-        self.c_model = QComboBox()
+        self.c_model = narrow(ElideCombo())
         mrow.addWidget(self.c_model, 1)
         self.c_model_row.hide()
         cv.addWidget(self.c_model_row)
@@ -935,7 +944,7 @@ class SetupWizard(QDialog):
                                        (" · " + tr("con visión")) if ci["vision"] else ""))
             self.chk_mm.setEnabled(ci["vision"])
             self.chk_mm.setChecked(ci["vision"])
-            self.chk_mm.setText(tr("Incluir visión (se convierte también el proyector de imágenes)") if ci["vision"] else tr("Este modelo no tiene visión (solo texto)"))
+            self.chk_mm.setText(tr("Que pueda ver imágenes") if ci["vision"] else tr("Este modelo no ve imágenes (solo texto)"))
             self.chk_del_orig.show()
             self._fill_table()
             return
@@ -958,9 +967,9 @@ class SetupWizard(QDialog):
         self.chk_mm.setEnabled(bool(r["mmproj"]))
         self.chk_mm.setChecked(bool(r["mmproj"]))
         if not r["mmproj"]:
-            self.chk_mm.setText(tr("Este modelo no trae proyector de visión (solo texto)"))
+            self.chk_mm.setText(tr("Este modelo no ve imágenes (solo texto)"))
         else:
-            self.chk_mm.setText(tr("Incluir visión (+%s): permite que vea imágenes y capturas") % HW.human(r["mmproj"][0]["size"]))
+            self.chk_mm.setText(tr("Que pueda ver imágenes (+%s)") % HW.human(r["mmproj"][0]["size"]))
         self._fill_table()
 
     def _fill_table(self):
@@ -1166,7 +1175,8 @@ class SetupWizard(QDialog):
         self.chk_orig.blockSignals(True)
         self.chk_orig.setChecked(False)
         self.chk_orig.blockSignals(False)
-        self.chk_orig.setText(tr("Prefiero el formato original (%s) y convertirlo en mi equipo (descarga más grande)") % base)
+        self.chk_orig.setText(tr("Prefiero el original y convertirlo aquí (descarga más grande)"))
+        self.chk_orig.setToolTip(base)
         self.chk_orig.show()
 
     # --- externo

@@ -1,6 +1,6 @@
 # Jayth · Copyright (C) 2026 Ing. Jeison Tuiran · Licencia GPL-3.0 (ver LICENSE y MARCA.md)
 # SPDX-License-Identifier: GPL-3.0-only
-"""Ajustes › Personalización › Voz: modelos de voz de llama.cpp (descarga, voz por idioma) y Mis voces (crear una voz
+"""Ajustes › Voz: modelos de voz de llama.cpp (descarga, voz por idioma) y Mis voces (crear una voz
 grabándola o desde un archivo, o diseñarla con una descripción). La lógica está en voces.py."""
 import os, glob, time, shutil, tempfile, threading
 from PySide6.QtCore import Qt, QTimer
@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCombo
 from . import core, i18n, voces as VS, voice as V
 from .i18n import tr
 from .wizard import btn, lbl
-from .widgets import ElideCombo
+from .widgets import ElideCombo, SettingRow, buttons, name_with_help, run_dialog
 
 # descargas de modelos de voz e instalación del motor (siguen aunque se cierre Ajustes)
 JOB = {"running": False, "text": "", "error": "", "what": ""}
@@ -71,13 +71,9 @@ class _Preview:
 
 def _row(v, label, help_text, control):
     """Una fila con el aspecto de las de Ajustes (nombre y explicación a la izquierda, control a la derecha)."""
-    from .settings_ui import _Row
-    box = _Row()
-    box.setProperty("setRow", True)
+    box = SettingRow()
     bl = QVBoxLayout(box)
     bl.setContentsMargins(0, 11, 0, 11)
-    top = QHBoxLayout()
-    top.setSpacing(18)
     texts = QVBoxLayout()
     texts.setSpacing(2)
     name = QLabel(label)
@@ -85,7 +81,6 @@ def _row(v, label, help_text, control):
     name.setWordWrap(True)
     hl = None
     if help_text is not None:                       # la explicación, recogida tras un «?» junto al nombre
-        from .widgets import name_with_help
         hl = QLabel(help_text)
         hl.setObjectName("setHelp")
         hl.setWordWrap(True)
@@ -93,10 +88,9 @@ def _row(v, label, help_text, control):
         texts.addWidget(hl)
     else:
         texts.addWidget(name)
-    top.addLayout(texts, 1)
     if control is not None:
-        top.addWidget(control, 0, Qt.AlignVCenter | Qt.AlignRight)
-    bl.addLayout(top)
+        control.setAccessibleName(label)
+    bl.addLayout(box.put(texts, control))
     v.addWidget(box)
     box.name_lbl, box.help_lbl = name, hl
     return box
@@ -118,20 +112,11 @@ class VoicesPanel:
         self.m_combo.currentIndexChanged.connect(lambda _i: (dlg._save("tts_llama_model", self.m_combo.currentData()), self.refresh()))
         self.r_model = _row(v, tr("Modelo de voz"), "", self.m_combo)
         # estado del modelo: descargar, quitar, motor
-        box = QFrame()
-        box.setObjectName("noteBox")
-        bl = QVBoxLayout(box)
-        bl.setContentsMargins(14, 10, 14, 10)
-        row = QHBoxLayout()
         self.b_get = btn(tr("Descargar el modelo de voz"), "primary", self._download, "acc_descargar")
         self.b_engine = btn(tr("Instalar el motor"), "primary", self._install_engine, "acc_descargar")
         self.b_drop = btn(tr("Quitar el modelo de voz"), "danger", self._remove_model, "acc_eliminar")
-        for b in (self.b_get, self.b_engine, self.b_drop):
-            row.addWidget(b)
-        row.addStretch(1)
-        bl.addLayout(row)
         self.m_lbl = lbl("", "faint")
-        bl.addWidget(self.m_lbl)
+        box = self._box(buttons(self.b_get, self.b_engine, self.b_drop), self.m_lbl)
         v.addWidget(box)
         self.r_state = box
         # voz por idioma (el de la prueba)
@@ -140,51 +125,39 @@ class VoicesPanel:
         self.v_combo.setProperty("setChoice", True)
         self.v_combo.activated.connect(self._pick_voice)
         self.r_voice = _row(v, tr("Voz para este idioma"), "", self.v_combo)
-        # mis voces
-        mine = QFrame()
-        mine.setObjectName("noteBox")
-        ml = QVBoxLayout(mine)
-        ml.setContentsMargins(14, 10, 14, 10)
-        how = lbl(tr("Cómo funciona: crea tu voz con 10 a 60 segundos de audio claro (grábala aquí leyendo el texto "
-                     "que te propone, o elige un archivo de audio o de vídeo). Al guardarla queda elegida para leer "
-                     "en su idioma: Jayth leerá las respuestas con ella, y el agente puede crear audios con tu voz "
-                     "(«convierte este texto en un audio con mi voz»). Hace falta el modelo de voz (ZONOS3 o VoxCPM2) "
-                     "descargado. Solo tu voz o la de alguien que te dé permiso; se guarda en este equipo."), "faint")
-        from .widgets import name_with_help
-        ml.addLayout(name_with_help(lbl(tr("MIS VOCES"), "section"), how))
-        ml.addWidget(how)
+        # mis voces: la lista y sus botones, solo cuando hay alguna
+        dlg._section(v, tr("Mis voces"),
+                     tr("Cómo funciona: crea tu voz con 10 a 60 segundos de audio claro (grábala aquí leyendo el texto "
+                        "que te propone, o elige un archivo de audio o de vídeo). Al guardarla queda elegida para leer "
+                        "en su idioma: Jayth leerá las respuestas con ella, y el agente puede crear audios con tu voz "
+                        "(«convierte este texto en un audio con mi voz»). Hace falta el modelo de voz (ZONOS3 o VoxCPM2) "
+                        "descargado. Solo tu voz o la de alguien que te dé permiso; se guarda en este equipo."))
         self.list = QListWidget()
-        self.list.setMaximumHeight(110)
-        ml.addWidget(self.list)
+        self.list.setAccessibleName(tr("Mis voces"))
         self.list.currentRowChanged.connect(lambda _r: self._sync_mine())
-        ml.addWidget(self.list)
-        pr = QHBoxLayout()                       # con la voz elegida en la lista: oírla, probarla y usarla
         self.b_listen = btn(tr("Escuchar la grabación"), None, self._listen, "voz_altavoz")
         self.b_try = btn(tr("Probar cómo lee"), None, self._try, "voz_altavoz")
         self.b_use = btn(tr("Usarla para leer"), "primary", self._use_selected, "ui_check")
-        for b in (self.b_listen, self.b_try, self.b_use):
-            pr.addWidget(b)
-        pr.addStretch(1)
-        ml.addLayout(pr)
-        mr = QHBoxLayout()
-        mr.addWidget(btn(tr("Crear mi voz…"), None, self._create, "voz_microfono"))
-        self.b_design = btn(tr("Diseñar una voz…"), None, self._design, "vfx_magia")
-        mr.addWidget(self.b_design)
         self.b_del_voice = btn(tr("Quitar esta voz"), "danger", self._remove_voice, "acc_eliminar")
-        mr.addWidget(self.b_del_voice)
-        mr.addStretch(1)
-        ml.addLayout(mr)
+        self.b_design = btn(tr("Diseñar una voz…"), None, self._design, "vfx_magia")
         self.mine_state = lbl("", "muted")
-        self.mine_state.setWordWrap(True)
-        ml.addWidget(self.mine_state)
-
+        mine = self._box(self.list, buttons(self.b_listen, self.b_try, self.b_use, self.b_del_voice), self.mine_state,
+                         buttons(btn(tr("Crear mi voz…"), None, self._create, "voz_microfono"), self.b_design))
         v.addWidget(mine)
         self.r_mine = mine
         self.timer = QTimer(dlg, interval=500, timeout=self.refresh)
 
+    @staticmethod
+    def _box(*parts):
+        w = QWidget()
+        bl = QVBoxLayout(w)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(8)
+        for x in parts:
+            bl.addWidget(x) if isinstance(x, QWidget) else bl.addLayout(x)
+        return w
+
     # ---- estado
-    def rows(self):
-        return (self.r_model, self.r_state, self.r_voice, self.r_mine)
 
     def set_mode(self, eng):
         """Con «Automática» o «llama.cpp» se ve todo; con un servidor por API, solo la voz por idioma y Mis voces."""
@@ -262,7 +235,10 @@ class VoicesPanel:
                 it = QListWidgetItem("%s  —  %s" % (x["name"], what))
                 it.setData(Qt.UserRole, x["id"])
                 self.list.addItem(it)
-        self.b_del_voice.setEnabled(bool(vs))
+            rows = self.list.sizeHintForRow(0) * min(5, len(vs)) if vs else 0
+            self.list.setFixedHeight(rows + 2 * self.list.frameWidth() + 8)
+        for w in (self.list, self.b_listen, self.b_try, self.b_use, self.b_del_voice, self.mine_state):
+            w.setVisible(bool(vs))
         self.b_design.setToolTip(tr("Necesita el modelo VoxCPM2 descargado") if not VS.model_ready("voxcpm2") else "")
         if self.list.count() and self.list.currentRow() < 0:
             self.list.setCurrentRow(0)
@@ -383,7 +359,7 @@ class VoicesPanel:
 
     def _create(self):
         d = CreateVoiceDialog(self.dlg, self._lang())
-        if d.exec() == QDialog.Accepted and d.voice_id:
+        if run_dialog(d) == QDialog.Accepted and d.voice_id:
             self._use(d.voice_id, d.lang)
 
     def _design(self):
@@ -395,7 +371,7 @@ class VoicesPanel:
                     text=tr("Descargando VoxCPM2: %d %%") % int(100 * d / max(1, t)))))
             return
         d = DesignVoiceDialog(self.dlg, self._lang())
-        if d.exec() == QDialog.Accepted and d.voice_id:
+        if run_dialog(d) == QDialog.Accepted and d.voice_id:
             self._use(d.voice_id, d.lang)
 
     def _use(self, vid, lang, announce=True):

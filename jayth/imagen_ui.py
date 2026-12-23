@@ -3,11 +3,12 @@
 """Instalar, ver y quitar el generador de imágenes (imagegen) desde Ajustes o desde una tarjeta en el chat."""
 import os
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QFrame, QVBoxLayout, QHBoxLayout, QLabel, QProgressBar, QMessageBox
+from PySide6.QtWidgets import QFrame, QVBoxLayout, QLabel, QProgressBar, QMessageBox
 from . import APP_NAME, core, osys, imagegen as IG, provision as P, hardware as HW
 from .i18n import tr
 from .theme import C
 from .wizard import btn, lbl
+from .widgets import buttons
 
 GB = 1024 ** 3
 
@@ -65,16 +66,11 @@ class ImageInstallBox(QFrame):
         v.addWidget(self.bar)
         self.fit = lbl("", "faint")
         v.addWidget(self.fit)
-        row = QHBoxLayout()
-        row.setSpacing(8)
         self.b_install = btn(tr("Instalar"), "primary", self.install, "acc_descargar")
         self.b_cancel = btn(tr("Cancelar"), None, self.cancel)
         self.b_remove = btn(tr("Quitar"), "danger", self.remove)
         self.b_go = btn(tr("Continuar"), "primary", self._go)
-        for b in (self.b_install, self.b_cancel, self.b_remove, self.b_go):
-            row.addWidget(b)
-        row.addStretch(1)
-        v.addLayout(row)
+        v.addLayout(buttons(self.b_install, self.b_cancel, self.b_remove, self.b_go))
         self.timer = QTimer(self, interval=400, timeout=self.refresh)
         self.refresh()
         if IG.installing():
