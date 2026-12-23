@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineE
                                QComboBox, QTimeEdit, QDateEdit, QCheckBox, QSpinBox, QMessageBox)
 from . import APP_NAME, core, schedule as SC
 from .wizard import btn, lbl, Form
-from .widgets import FlowLayout, named, title_help
+from .widgets import ElideCombo, FlowLayout, named, title_help
 from .i18n import tr
 
 MODES = [("auto", tr("Automático: actúa sin preguntar (lo delicado siempre pide permiso)")),
@@ -90,7 +90,7 @@ class TasksDialog(QDialog):
             self.days.append(cb)
         dl.addStretch(1)
         v.addWidget(self.days_w)
-        self.mode = QComboBox()
+        self.mode = ElideCombo()                 # (en francés e italiano, lo que explica cada opción ensanchaba la ventana)
         v.addWidget(named(self.mode, tr("Cómo actúa")))
         for k, l in MODES:
             self.mode.addItem(l, k)
