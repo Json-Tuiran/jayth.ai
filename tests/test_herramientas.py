@@ -264,5 +264,99 @@ class PermisosPorCualquierCamino(Base):
         self.assertIsNone(self.tipo("write_file", path=os.path.join(self.d, "a.txt")))
 
 
+class Actualizar(Base):
+    """La versión nueva se comprueba antes de instalarla y, si algo falla, sigue la que había."""
+
+    def test_sin_huella_no_se_instala(self):
+        from jayth import updater as U
+        a = {"name": "Jayth-Setup-9-x64.exe", "browser_download_url": "u", "size": 3}
+        self.assertEqual(U._asset(a)["sha256"], "")
+        self.assertEqual(U._asset(a, lambda: {"Jayth-Setup-9-x64.exe": "ab" * 32})["sha256"], "ab" * 32)
+        self.assertEqual(U.parse_sums("%s  a.exe\n%s *b.dmg\nbasura\n" % ("A" * 64, "b" * 64)), {"a.exe": "a" * 64, "b.dmg": "b" * 64})
+        antes, U.download = U.download, lambda *x: self.fail("descargó sin huella")
+        try:
+            self.assertRaises(RuntimeError, U._fetch, U._asset(a), "x")
+        finally:
+            U.download = antes
+
+    @unittest.skipUnless(shutil.which("sh"), "hace falta un sh")
+    def test_mac_a_medias_deja_la_anterior(self):
+        import subprocess
+        from jayth import updater as U
+        app, mnt = os.path.join(self.d, "Jayth.app"), os.path.join(self.d, "disco")
+        falsos = """hdiutil() { [ "$1" != attach ] || [ -z "$SIN_DISCO" ]; }
+codesign() { :; }
+ditto() { cp -R "$1" "$2"; [ -z "$FALLA" ] || { rm -rf "$2/Contents/MacOS"; return 1; }; }
+"""
+        def version():
+            with open(os.path.join(app, "Contents", "MacOS", "Jayth")) as f:
+                return f.read().split()[-1]
+
+        def prepara(donde, v):
+            p = os.path.join(donde, "Contents", "MacOS")
+            os.makedirs(p)
+            with open(os.path.join(p, "Jayth"), "w", newline="\n") as f:
+                f.write("#!/bin/sh\n# %s\n" % v)
+            os.chmod(os.path.join(p, "Jayth"), 0o755)
+
+        def corre(**env):
+            guion = falsos + "\n".join(U.mac_steps(app.replace("\\", "/"), "x.dmg", mnt.replace("\\", "/")))
+            subprocess.run([shutil.which("sh"), "-c", guion], env=dict(os.environ, **env), capture_output=True, timeout=60)
+            self.assertEqual(sorted(os.listdir(self.d)), ["Jayth.app", "disco"])
+        prepara(app, "vieja")
+        prepara(os.path.join(mnt, "Jayth.app"), "nueva")
+        for mal in ({"FALLA": "1"}, {"SIN_DISCO": "1"}):
+            corre(**mal)
+            self.assertEqual(version(), "vieja", mal)
+        os.rename(app, app + ".old")                     # se apagó el equipo entre los dos cambios de nombre
+        corre(SIN_DISCO="1")
+        self.assertEqual(version(), "vieja")
+        corre()
+        self.assertEqual(version(), "nueva")
+
+
+class DatosQueNoSonOrdenes(Base):
+    """El título de una ventana o el nombre de un archivo son datos: nunca acaban dentro de una orden."""
+
+    def test_applescript_recibe_los_titulos_aparte(self):
+        from jayth import control_posix as CP
+        malo = 'x") to do shell script "echo hola" --'
+        vistos = []
+        antes = CP.MAC, CP.subprocess.run, CP.screen_size
+        CP.MAC, CP.screen_size = True, lambda: (800, 600)
+
+        class R:
+            returncode, stdout, stderr = 0, "{1, 2}, {3, 4}", ""
+
+        def corre(argv, **k):
+            vistos.append(argv)
+            return R
+        try:
+            CP.subprocess = type("falso", (), {"run": staticmethod(corre)})
+            CP.focus("Notas", "Notas — " + malo)
+            self.assertEqual(CP.window_rect("Notas", "Notas — " + malo), (1, 2, 3, 4))
+            for accion in ("minimize", "restore", "close", "maximize"):
+                CP.window_action("Notas", "Notas — " + malo, accion)
+            CP.window_action("Notas", "Notas — " + malo, "move", 1, 2, 3, 4)
+        finally:
+            import subprocess
+            CP.subprocess, CP.MAC, CP.screen_size = subprocess, antes[0], antes[2]
+        self.assertGreaterEqual(len(vistos), 9)
+        for argv in vistos:
+            self.assertNotIn("shell script", argv[2])
+            self.assertTrue(argv[2].startswith("on run argv"))
+        self.assertIn(malo, vistos[-1])
+
+    def test_informe_sin_el_nombre_del_usuario(self):
+        from jayth import feedback
+        casa = os.path.expanduser("~")
+        nombre = os.path.basename(casa)
+        for ruta in (casa, casa.replace("\\", "\\\\"), casa.replace("\\", "/"), casa.lower(), repr(os.path.join(casa, "x y"))):
+            t = feedback.anonymize("Error en '%s' al abrir" % ruta)
+            self.assertNotIn(nombre.lower(), t.lower(), ruta)
+            self.assertIn("al abrir", t)
+        self.assertEqual(feedback.anonymize(""), "")
+
+
 if __name__ == "__main__":
     unittest.main()

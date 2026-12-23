@@ -165,14 +165,11 @@ def _grab_raw():
 def window_rect(wid, title):
     """(x, y, ancho, alto) de una ventana (AppleScript en macOS; xdotool o wmctrl en Linux); None si no se sabe."""
     if MAC:
-        app, win = _mac_names(wid, title)
-        sel = '(first window whose name is "%s")' % win if win else "window 1"
-        r = subprocess.run(["osascript", "-e", 'tell application "System Events" to tell process "%s" to get {position, size} of %s' % (app, sel)],
-                           capture_output=True, text=True, timeout=10)
         try:
-            x, y, w, h = [int(float(v)) for v in r.stdout.replace("{", "").replace("}", "").split(",")]
+            out = _mac_window(wid, title, "get {position, size} of w", timeout=10)
+            x, y, w, h = [int(float(v)) for v in out.replace("{", "").replace("}", "").split(",")]
             return x, y, w, h
-        except ValueError:
+        except (ValueError, ControlError):
             return None
     try:
         n = int(str(wid), 0)
@@ -480,12 +477,13 @@ def focus(wid, title):
     if w.startswith("kde:"):
         return subprocess.run(["kdotool", "windowactivate", w[4:]], capture_output=True, timeout=10)
     if MAC:
-        app = wid.replace('"', '\\"')
-        win = title.split(" — ", 1)[1].replace('"', '\\"') if " — " in title else ""
-        script = 'tell application "System Events" to set frontmost of process "%s" to true' % app
-        if win:
-            script += '\ntell application "System Events" to tell process "%s" to perform action "AXRaise" of (first window whose name is "%s")' % (app, win)
-        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=10)
+        app, win = _mac_names(wid, title)
+        try:
+            _osa("on run argv\n tell application \"System Events\" to set frontmost of process (item 1 of argv) to true\nend run", app)
+            if win:
+                _mac_window(wid, title, 'perform action "AXRaise" of w')
+        except ControlError:
+            pass
     elif shutil.which("wmctrl"):
         subprocess.run(["wmctrl", "-i", "-a", wid], capture_output=True, timeout=10)
     else:
@@ -493,39 +491,53 @@ def focus(wid, title):
 
 
 def _mac_names(wid, title):
-    """(proceso, ventana) para AppleScript, con las comillas escapadas."""
-    app = str(wid).replace('"', '\\"')
-    win = title.split(" — ", 1)[1].replace('"', '\\"') if " — " in title else ""
-    return app, win
+    """(proceso, ventana) de una ventana de la lista."""
+    return str(wid), title.split(" — ", 1)[1] if " — " in title else ""
 
 
-def _osa(script, timeout=15):
-    r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=timeout)
+def _osa(script, *args, timeout=15):
+    """Ejecuta AppleScript. Los datos (títulos, nombres) van como argumentos y nunca dentro del guion: el título lo pone
+    cualquier página o documento abierto, y unas comillas en él podían convertirse en órdenes."""
+    r = subprocess.run(["osascript", "-e", script] + [str(a) for a in args], capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
         raise ControlError("macOS no lo permitió: %s.%s" % (r.stderr.strip()[:300], _hint()))
     return r.stdout.strip()
 
 
+def _mac_window(wid, title, do, *args, timeout=15):
+    """Hace `do` con la ventana indicada (en el guion se llama w; los números extra, item 3, 4… de argv)."""
+    app, win = _mac_names(wid, title)
+    return _osa("""on run argv
+ tell application "System Events" to tell process (item 1 of argv)
+  if (item 2 of argv) is "" then
+   set w to window 1
+  else
+   set w to first window whose name is (item 2 of argv)
+  end if
+  %s
+ end tell
+end run""" % do, app, win, *args, timeout=timeout)
+
+
 def window_action(wid, title, action, x=None, y=None, w=None, h=None):
     """Maximizar, minimizar, restaurar, cerrar, mover o cambiar el tamaño de una ventana."""
     if MAC:
-        app, win = _mac_names(wid, title)
-        sel = '(first window whose name is "%s")' % win if win else "window 1"
-        tell = 'tell application "System Events" to tell process "%s" to ' % app
+        move = "set position of w to {(item %d of argv) as integer, (item %d of argv) as integer}"
+        size = "set size of w to {(item %d of argv) as integer, (item %d of argv) as integer}"
         if action == "minimize":
-            _osa(tell + 'set value of attribute "AXMinimized" of %s to true' % sel)
+            _mac_window(wid, title, 'set value of attribute "AXMinimized" of w to true')
         elif action == "restore":
-            _osa(tell + 'set value of attribute "AXMinimized" of %s to false' % sel)
+            _mac_window(wid, title, 'set value of attribute "AXMinimized" of w to false')
         elif action == "close":
-            _osa(tell + 'click (first button of %s whose subrole is "AXCloseButton")' % sel)
+            _mac_window(wid, title, 'click (first button of w whose subrole is "AXCloseButton")')
         elif action == "maximize":
             sw, sh = screen_size()
-            _osa(tell + "set position of %s to {0, 25}\n" % sel + tell + "set size of %s to {%d, %d}" % (sel, sw, sh - 25))
+            _mac_window(wid, title, move % (3, 4) + "\n  " + size % (5, 6), 0, 25, int(sw), int(sh) - 25)
         else:                                             # mover / cambiar el tamaño
             if x is not None and y is not None:
-                _osa(tell + "set position of %s to {%d, %d}" % (sel, x, y))
+                _mac_window(wid, title, move % (3, 4), int(x), int(y))
             if w is not None and h is not None:
-                _osa(tell + "set size of %s to {%d, %d}" % (sel, w, h))
+                _mac_window(wid, title, size % (3, 4), int(w), int(h))
         return
     s = str(wid)
     if s.startswith(("hypr:", "sway:", "kde:")):
@@ -645,7 +657,7 @@ def ui_elements(wid, title, limit=150):
     import json
     if MAC:
         app, win = _mac_names(wid, title)
-        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", _JXA, app.replace('\\"', '"'), win.replace('\\"', '"'), str(limit),
+        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", _JXA, app, win, str(limit),
                             ",".join(_MAC_ROLES)], capture_output=True, text=True, timeout=40)
         if r.returncode != 0:
             raise ControlError("No pude leer la interfaz: %s.%s" % (r.stderr.strip()[:300], _hint()))

@@ -213,6 +213,18 @@ def open_terminal(command, cwd=None):
     return False
 
 
+def published_sha256(url, timeout=20):
+    """La huella SHA-256 que el autor publica junto a su descarga («archivo.sha256»). Falla si no se puede leer: mejor
+    reintentar luego que ejecutar algo sin comprobar."""
+    import re
+    import urllib.request
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Jayth"}), timeout=timeout) as r:
+        m = re.search(r"\b[0-9a-fA-F]{64}\b", r.read(100_000).decode("utf-8", "replace"))
+    if not m:
+        raise RuntimeError("No se pudo comprobar la descarga: %s no trae una huella." % url)
+    return m.group(0).lower()
+
+
 def run_program(target, args=""):
     """Lanza un programa con argumentos sin esperar a que termine. En Windows, sin pasar por la terminal: con «start» y
     shell=True, unas comillas o un «&» en el nombre ejecutaban otra orden."""
