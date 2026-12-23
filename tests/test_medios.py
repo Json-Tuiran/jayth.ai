@@ -755,6 +755,7 @@ class Dictado(Base):
         self.models.add("medium")
         self.assertEqual(voice.dictation_size(core.SET.snapshot()), 0)
 
+    @unittest.skipUnless(importlib.util.find_spec("PySide6.QtMultimedia"), "sin la parte multimedia de Qt")
     def test_la_grabacion_del_dictado_se_borra(self):
         from PySide6.QtMultimedia import QAudioFormat
         fmt = QAudioFormat()
@@ -919,6 +920,14 @@ class Sonido(Base):
         self.assertAlmostEqual(cruces(a[1::2]), 440, delta=1)
         self.assertEqual(len(video._read_wav16(p, 60)), video.RATE // 2)
 
+    def test_la_mezcla_da_lo_mismo_que_muestra_a_muestra(self):
+        import random
+        random.seed(5)
+        x, y = (array.array("h", [random.randint(-m, m) for _ in range(5000)] + [-m, m, 0, -1]) for m in (32767, 23000))
+        for g, h in ((0.3, 0.7), (0.5, 0.5), (1.0, 0.0), (0.12, 1.2)):
+            for a, b, r in zip(x, y, video._blend((x, g), (y, h))):
+                self.assertLessEqual(abs(a * g + b * h - r), 2)
+
     def test_la_musica_baja_mientras_se_habla(self):
         voz, musica_ = tono(1.0, 300), array.array("h", [8000, -8000] * video.RATE)      # izquierda y derecha opuestas
         mix = video._Mix([voz], [3.0], 6.0, musica_, 0.5)
@@ -940,7 +949,7 @@ class Sonido(Base):
         mix = video._Mix([video._channels(v, 1, 24000, False)], [0.3], 11, video._channels(v, 1, 24000, True), 0.2)
         for i in range(110):
             mix.piece(i * video.RATE // 10, video.RATE // 10)
-        self.assertLess(time.time() - t, 6)                         # 11 s de vídeo: décimas; antes, unos 5 s
+        self.assertLess(time.time() - t, 4)                         # 11 s de vídeo: décimas; antes, más de un segundo
 
 
 class Subtitulos(Base):

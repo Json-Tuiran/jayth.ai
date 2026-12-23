@@ -4,9 +4,7 @@ Usa la parte multimedia de Qt que ya va dentro de Jayth (codifica H.264 + AAC co
 cada escena es una imagen (o un fondo de color) con un movimiento suave, un título y un subtítulo, y su locución; la
 música va de fondo y baja sola mientras alguien habla. Pensado para que el agente combine lo que crea por separado
 (generate_image, generate_speech, generate_music) en un vídeo para redes, una presentación o un anuncio."""
-import array, bisect, math, os, re, shutil, tempfile, time, wave
-from itertools import repeat
-from operator import add, mul
+import array, bisect, functools, math, os, re, shutil, tempfile, time, wave
 from .i18n import tr
 
 RATE = 48000                     # audio del vídeo: 48 kHz, estéreo
@@ -21,10 +19,29 @@ _SPEED = {"px": 0.0}             # píxeles por segundo que monta este equipo (s
 
 
 # ---------------------------------------------------------------- sonido
-# Sin numpy (Jayth no lo lleva): las cuentas van por columnas con map(), que las hace en C. Un minuto de música y voz pasó
-# de unos 25 s de preparación a menos de 3.
-def _ints(it):
-    return array.array("h", map(int, it))
+@functools.lru_cache(8)
+def _ones(n):
+    return int.from_bytes(b"\1\0\0\0" * n, "little")
+
+
+def _blend(*parts):
+    """Suma de varias tiras de muestras, cada una por su volumen: _blend((voz, 1.0), (música, 0.2)). El resultado tiene que
+    caber en 16 bits.
+
+    Jayth no lleva numpy y hacerlo muestra a muestra en Python cuesta segundos por minuto de vídeo. Aquí cada tira entera es
+    un solo número enorme con 32 bits por muestra, así que una multiplicación y una suma (que Python hace en C) valen para
+    todas a la vez: cinco veces más rápido. Se suma 32768 para no tener negativos y se guardan los 16 bits altos."""
+    n = len(parts[0][0])
+    total, bias = 0, 1 << 31
+    for x, g in parts:
+        g = int(g * 65536)
+        wide = array.array("H", bytes(4 * n))
+        wide[0::2] = array.array("H", x.tobytes())
+        total += (int.from_bytes(wide.tobytes(), "little") ^ (_ones(n) << 15)) * g
+        bias -= g << 15
+    high = array.array("H", (total + _ones(n) * bias).to_bytes(4 * n, "little"))[1::2]
+    flip = int.from_bytes(b"\0\x80" * n, "little")
+    return array.array("h", (int.from_bytes(high.tobytes(), "little") ^ flip).to_bytes(2 * n, "little"))
 
 
 def _resample(a, rate):
@@ -42,7 +59,7 @@ def _resample(a, rate):
         f /= up
         cnt = len(range(r, n, up))
         x = a[j::down][:cnt]
-        out[r::up] = x if not f else _ints(map(add, map(mul, x, repeat(1 - f)), map(mul, a[j + 1::down][:cnt], repeat(f))))
+        out[r::up] = _blend((x, 1 - f), (a[j + 1::down][:cnt], f)) if f else x
     return out
 
 
@@ -52,7 +69,7 @@ def _channels(a, ch, rate, stereo):
         a = a[:len(a) // ch * ch]
         left, right = a[0::ch], a[1::ch]
         if not stereo:
-            return _resample(_ints(map(mul, map(add, left, right), repeat(0.5))), rate)
+            return _resample(_blend((left, 0.5), (right, 0.5)), rate) if left else left
     else:
         left = right = a
         if not stereo:
@@ -122,13 +139,10 @@ class _Mix:
             a, b = max(at, st), min(at + n, st + len(v))
             if a >= b:
                 continue
-            x = v[a - st:b - st]
-            if self.k != 1.0:
-                x = _ints(map(mul, x, repeat(self.k)))
-            two = array.array("h", bytes(4 * len(x)))
-            two[0::2] = two[1::2] = x
+            two = array.array("h", bytes(4 * (b - a)))
+            two[0::2] = two[1::2] = v[a - st:b - st]
             i, j = 2 * (a - at), 2 * (b - at)
-            out[i:j] = array.array("h", map(add, out[i:j], two)) if self.music else two
+            out[i:j] = _blend((out[i:j], 1.0), (two, self.k))
         return out
 
     def _music(self, at, n):
@@ -145,7 +159,7 @@ class _Mix:
             x = m[j:j + cnt]
             while len(x) < cnt:                            # vuelve a empezar
                 x += m[:cnt - len(x)]
-            out += _ints(map(mul, x, repeat(g)))
+            out += _blend((x, g))
         return out
 
 
