@@ -252,5 +252,58 @@ class RespuestasAnteriores(unittest.TestCase):
         self.assertEqual(s.data["messages"][-1]["content"], "respuesta a uno")
 
 
+class EditorQueNoEstropea(unittest.TestCase):
+    def setUp(self):
+        from jayth.codeview import EditorTabs
+        self.d = tempfile.mkdtemp(prefix="jayth_editor_")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        core.SET.update({"editor_autosave": "off"})
+        self.addCleanup(core.SET.update, {"editor_autosave": "delay"})
+        self.tabs = EditorTabs()
+
+    def _editar(self, nombre, datos, escribir="X"):
+        p = os.path.join(self.d, nombre)
+        with open(p, "wb") as f:
+            f.write(datos)
+        t = self.tabs.open(p)
+        self.assertIsNotNone(t.editor, "debe abrirse como texto")
+        t.editor.insertPlainText(escribir)                # al principio del archivo
+        self.assertTrue(t.dirty)
+        self.assertTrue(t.save())
+        self.assertFalse(t.dirty or t.changed_on_disk())
+        with open(p, "rb") as f:
+            return f.read()
+
+    def test_archivo_ansi_conserva_las_tildes(self):
+        datos = "canción;año\r\ncamión;5 €\r\n".encode("cp1252")
+        self.assertEqual(self._editar("lista.txt", datos), b"X" + datos)
+
+    def test_saltos_de_linea_bom_y_espacios_duros(self):
+        for nombre, datos, ini in (("a.py", b"uno\r\ndos\r\n", b""), ("b.py", b"uno\ndos\n", b""),
+                                   ("c.txt", "á\u00a0b\r\n".encode("utf-8"), b"\xef\xbb\xbf"),
+                                   ("d.txt", "señal\r\n".encode("utf-16-le"), b"\xff\xfe")):
+            x = "X".encode("utf-16-le") if ini == b"\xff\xfe" else b"X"
+            self.assertEqual(self._editar(nombre, ini + datos), ini + x + datos, nombre)
+
+    def test_un_signo_que_no_cabe_no_se_pierde(self):
+        r = self._editar("e.txt", "año\r\n".encode("cp1252"), "→")
+        self.assertIn("→año", r.decode("utf-8-sig"))
+
+    def test_solo_lectura_avisa_y_no_pierde_lo_escrito(self):
+        p = os.path.join(self.d, "fijo.txt")
+        with open(p, "w") as f:
+            f.write("original")
+        t = self.tabs.open(p)
+        t.editor.insertPlainText("nuevo ")
+        os.chmod(p, 0o444)
+        self.addCleanup(os.chmod, p, 0o666)
+        with mock.patch.object(QMessageBox, "exec"), mock.patch.object(QMessageBox, "clickedButton", return_value=None):
+            self.tabs.save_current()                      # Ctrl+S: antes, una excepción
+        self.assertTrue(t.dirty and t.save_error)
+        self.assertFalse(self.tabs.close_all(), "lo que no se guardó se queda abierto")
+        self.assertEqual(self.tabs.tabs(), [t])
+        self.assertIn("nuevo original", t.text())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

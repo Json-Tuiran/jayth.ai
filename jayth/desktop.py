@@ -5225,11 +5225,8 @@ class CodePage(QWidget):
     def set_project(self, p):
         if self.project and p and self.project["id"] == p["id"]:
             return
-        if self.tabs.has_dirty():
-            self.tabs.close_all()
-        else:
-            while self.tabs.tabs():
-                self.tabs.close_tab(self.tabs.indexOf(self.tabs.tabs()[0]))
+        if not self.tabs.close_all():
+            self.main.toast(tr("Dejé abiertos los archivos que no se pudieron guardar."), icon_name="est_aviso", color=C["warn"], ms=10000)
         self.project = p
         if not p:
             self.stack.setCurrentIndex(0)
@@ -7262,13 +7259,16 @@ class Main(QMainWindow):
             r = QMessageBox.question(self, tr("Cambios sin guardar"), tr("Hay archivos con cambios sin guardar. ¿Guardarlos antes de salir?"),
                                      QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel)
             if r == QMessageBox.StandardButton.Cancel:
+                self._quitting = False           # (si no, el siguiente clic en la × salía del todo en vez de ir a la bandeja)
                 return e.ignore()
             if r == QMessageBox.StandardButton.Save:
                 for t in self.code.tabs.tabs():
-                    if t.dirty:
-                        t.save()
+                    if t.dirty and not t.save() and not self.code.tabs._save_failed(t):
+                        self._quitting = False
+                        return e.ignore()
         busy = [s for s in core.SESSIONS.values() if s.run]
         if busy and QMessageBox.question(self, tr("Salir"), tr("El agente está trabajando. ¿Detenerlo y salir?")) != QMessageBox.StandardButton.Yes:
+            self._quitting = False
             return e.ignore()
         self.code.term.stop()
         self.hide()                                  # guardar lo leído puede tardar unos segundos: sin ventana a la vista

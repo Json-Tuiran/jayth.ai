@@ -271,7 +271,7 @@ class FileTab(QWidget):
             return
         with open(path, "rb") as f:
             head = f.read(4096)
-        if b"\0" in head or size > 3_000_000:
+        if (b"\0" in head and not head.startswith((b"\xff\xfe", b"\xfe\xff"))) or size > 3_000_000:      # (UTF-16 es texto)
             self.kind = "none"
             v.addWidget(self._note(tr("No se muestra: %s (%s).") % (tr("archivo binario") if b"\0" in head else tr("archivo demasiado grande"), _human(size))), 1)
             return
@@ -454,9 +454,8 @@ class FileTab(QWidget):
                 self.render_preview()
             return
         try:
-            with open(self.path, "r", encoding="utf-8", errors="replace", newline="") as f:
-                text = f.read()
-        except OSError:
+            text, self.disk_info = read_keep(self.path)
+        except (OSError, ValueError):    # (ValueError: ahora es un archivo binario)
             return
         if getattr(self, "disk_text", None) == text and self.editor.document().characterCount() > 1:
             return                       # no cambió: no se toca el editor (cada carga cuesta y mueve el cursor)
@@ -468,8 +467,11 @@ class FileTab(QWidget):
         _note_load(self.path, text)
         if self.hl is not None:          # sin resaltado enganchado durante la carga: se aplica después, fuera de esta pila
             self.hl.setDocument(None)
+        # bytes sueltos que no son de su codificación (un registro cortado a media letra): Qt los tiraba. Se enseñan como un
+        # signo raro y, al guardar, vuelven a ser el mismo byte
+        self._loose = any("\udc80" <= c <= "\udcff" for c in text) if not text.isascii() else False
         try:
-            self.editor.setPlainText(text)
+            self.editor.setPlainText(text.translate(_LOOSE) if self._loose else text)
         finally:
             if self.hl is not None:
                 self.hl.setDocument(self.editor.document())
@@ -503,20 +505,29 @@ class FileTab(QWidget):
         mode = autosave_mode()
         if not self.dirty or mode == "off" or (mode == "focus" and when == "delay"):
             return
+        self.save()
+
+    def text(self):
+        """El texto del editor tal cual. (toPlainText cambia los espacios duros por normales: al guardar se perdían.)"""
+        text = self.editor.document().toRawText().replace("\u2029", "\n")
+        return text.translate(_LOOSE_BACK) if getattr(self, "_loose", False) else text
+
+    def save(self):
+        """Guarda el archivo como estaba: con su codificación (un archivo ANSI sigue siéndolo) y sus saltos de línea.
+        Devuelve False si no se pudo (de solo lectura, disco lleno…): el motivo queda en save_error y nada se pierde."""
+        if not self.editor:
+            return True
+        text = self.text()
         try:
-            self.save()
-            self.save_error = ""
+            self.save_note = write_keep(self.path, text, getattr(self, "disk_info", None)) or ""
         except OSError as e:
             self.save_error = tr("No se pudo guardar «%s»: %s") % (os.path.basename(self.path), e.strerror or e)
             self.changed.emit()
-
-    def save(self):
-        if not self.editor:
-            return True
-        text = self.editor.toPlainText()
-        with open(self.path, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
-        self.disk_text = text            # el aviso de «cambió fuera» que provoca este guardado se ignora (no recarga)
+            return False
+        try:                             # (si se escribió un signo que su codificación no tiene, el archivo pasa a UTF-8)
+            self.disk_text, self.disk_info = read_keep(self.path)
+        except (OSError, ValueError):
+            self.disk_text = text        # el aviso de «cambió fuera» que provoca este guardado se ignora (no recarga)
         self.dirty = False
         self.editor.document().setModified(False)
         self.save_error = ""
@@ -528,10 +539,55 @@ class FileTab(QWidget):
         if self.editor is None:
             return True
         try:
-            with open(self.path, "r", encoding="utf-8", errors="replace", newline="") as f:
-                return f.read() != getattr(self, "disk_text", None)
-        except OSError:
+            return tuple(read_keep(self.path)) != (getattr(self, "disk_text", None), getattr(self, "disk_info", None))
+        except (OSError, ValueError):
             return False
+
+
+# ---- leer y guardar sin estropear: cada archivo conserva su codificación, su marca inicial y sus saltos de línea
+_BOMS = ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"))
+_LOOSE = {0xDC80 + i: 0xEF80 + i for i in range(128)}
+_LOOSE_BACK = {v: k for k, v in _LOOSE.items()}
+
+
+def read_keep(path):
+    """(texto con saltos «\\n», cómo estaba escrito). Lo segundo se le da a write_keep para devolverlo igual."""
+    from . import tools as T
+    fn = getattr(T, "read_text_keep", None)
+    if fn is not None and hasattr(T, "write_text_keep"):         # el agente y el editor leen y escriben con lo mismo
+        text, info = fn(path)
+        return text.replace("\r\n", "\n"), info
+    with open(path, "rb") as f:
+        raw = f.read()
+    bom, enc = next(((b, e) for b, e in _BOMS if raw.startswith(b)), (b"", ""))
+    body = raw[len(bom):]
+    import locale
+    for enc in ((enc,) if enc else ("utf-8", locale.getpreferredencoding(False), "cp1252")) + ("latin-1",):
+        try:
+            text = body.decode(enc)
+            break
+        except (UnicodeDecodeError, LookupError):
+            continue                                             # latin-1 lo admite todo y lo devuelve igual
+    crlf, cr = text.count("\r\n"), text.count("\r")
+    lf = text.count("\n") - crlf
+    eol = "\r\n" if crlf and crlf >= lf else "\r" if cr > crlf and not lf else "\n"
+    return text.replace("\r\n", "\n").replace("\r", "\n"), {"enc": enc, "bom": bom, "eol": eol}
+
+
+def write_keep(path, text, info=None):
+    from . import tools as T
+    fn = getattr(T, "write_text_keep", None)
+    if fn is not None and hasattr(T, "read_text_keep"):
+        return fn(path, text, info)
+    info = info or {"enc": "utf-8", "bom": b"", "eol": "\n"}
+    out = text if info["eol"] == "\n" else text.replace("\n", info["eol"])
+    try:
+        raw, note = info["bom"] + out.encode(info["enc"]), ""
+    except UnicodeEncodeError:                                   # un «→» en un archivo ANSI: mejor UTF-8 que perderlo
+        raw, note = out.encode("utf-8", "replace"), tr("Tenía un signo que su codificación no admite: ahora está en UTF-8.")
+    with open(path, "wb") as f:                                  # (ya convertido: un fallo no deja el archivo a medias)
+        f.write(raw)
+    return note
 
 
 AUTOSAVE_MS = 1000
@@ -684,8 +740,9 @@ class EditorTabs(QTabWidget):
         i = self.indexOf(t)
         if i >= 0:
             err = getattr(t, "save_error", "")
+            say = err or getattr(t, "save_note", "")
             self.setTabText(i, ("⚠ " if err else "● " if t.dirty else "") + os.path.basename(t.path))
-            self.setTabToolTip(i, t.path + ("\n" + err if err else ""))
+            self.setTabToolTip(i, t.path + ("\n" + say if say else ""))
 
     def _tab_of(self, path):
         n = os.path.normcase(os.path.normpath(path))
@@ -746,8 +803,33 @@ class EditorTabs(QTabWidget):
 
     def save_current(self):
         w = self.currentWidget()
-        if isinstance(w, FileTab):
-            w.save()
+        if isinstance(w, FileTab) and not w.save():
+            self._save_failed(w)
+
+    def _save_failed(self, t):
+        """No se pudo escribir el archivo: se dice por qué y se ofrece guardar lo que tienes en otro sitio."""
+        box = QMessageBox(QMessageBox.Warning, tr("No se pudo guardar"),
+                          t.save_error + "\n\n" + tr("Tus cambios siguen en el editor."), parent=self)
+        copy = box.addButton(tr("Guardar una copia…"), QMessageBox.AcceptRole)
+        box.addButton(tr("Entendido"), QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is not copy:
+            return False
+        from PySide6.QtWidgets import QFileDialog
+        root, ext = os.path.splitext(t.path)
+        dst, _ = QFileDialog.getSaveFileName(self, tr("Guardar una copia"), tr("%s (copia)") % root + ext)
+        if not dst:
+            return False
+        try:
+            write_keep(dst, t.text(), getattr(t, "disk_info", None))
+        except OSError as e:
+            QMessageBox.warning(self, tr("No se pudo guardar"), str(e))
+            return False
+        t.dirty, t.save_error = False, ""
+        t.editor.document().setModified(False)
+        t.changed.emit()
+        self.open(dst)
+        return True
 
     def close_tab(self, i):
         w = self.widget(i)
@@ -758,8 +840,9 @@ class EditorTabs(QTabWidget):
                                      QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel)
             if r == QMessageBox.StandardButton.Cancel:
                 return
-            if r == QMessageBox.StandardButton.Save:
-                w.save()
+            if r == QMessageBox.StandardButton.Save and not w.save() and not self._save_failed(w):
+                return                           # sin guardar no se cierra: se perdería lo escrito
+            i = self.indexOf(w)
         self.watch.removePath(w.path)
         self.removeTab(i)
         w.deleteLater()
@@ -767,11 +850,12 @@ class EditorTabs(QTabWidget):
             self.addTab(self.welcome, tr("Inicio"))
 
     def close_all(self):
+        """Guarda y cierra todas (al cambiar de proyecto). La que no se pueda guardar se queda abierta, con su aviso."""
         for t in self.tabs():
-            if t.dirty:
-                t.save()
-        while self.tabs():
-            self.close_tab(self.indexOf(self.tabs()[0]))
+            if t.dirty and not t.save():
+                continue
+            self.close_tab(self.indexOf(t))
+        return not self.tabs()
 
     def has_dirty(self):
         return any(t.dirty for t in self.tabs())
