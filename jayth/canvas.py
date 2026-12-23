@@ -89,6 +89,72 @@ def _page_html(title, inner, style=""):
             "<body>\n%s\n</body></html>\n" % (_h.escape(title), style, inner))
 
 
+# ---- red del lienzo: la página la escribe el modelo (a veces con texto de una web o un documento), así que no puede enviar nada
+#      fuera por su cuenta. Se cargan las bibliotecas y tipos de letra de los sitios de siempre; lo demás, si el usuario lo permite.
+LIBRARIES = {"cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com", "esm.sh", "esm.run", "cdn.skypack.dev", "ga.jspm.io", "fonts.googleapis.com",
+             "fonts.gstatic.com", "ajax.googleapis.com", "cdn.tailwindcss.com", "code.jquery.com", "cdn.plot.ly", "d3js.org",
+             "stackpath.bootstrapcdn.com", "maxcdn.bootstrapcdn.com", "use.fontawesome.com", "cdn.babylonjs.com", "threejs.org",
+             "cdn.datatables.net", "cdn.bokeh.org", "cdn.ckeditor.com", "cdn.quilljs.com", "cdn.socket.io", "pyscript.net"}
+PAGE_URL = "https://lienzo.jayth.local/"
+BIG_HTML = 1_400_000             # a partir de aquí la página se carga desde su archivo: Chromium no admite más de 2 MB en setHtml
+
+
+def net_host(url):
+    """«sitio» o «sitio:puerto» de una dirección, para enseñarlo y recordarlo."""
+    u = QUrl(url)
+    return u.host().lower() + (":%d" % u.port() if u.port() > 0 else "")
+
+
+def net_allowed(url, method="GET", document=False, allowed=(), page=""):
+    """¿Puede la página del lienzo pedir esta dirección? `document`: es una página entera (navegar, un iframe), no una pieza."""
+    u = QUrl(url)
+    scheme = u.scheme().lower()
+    if scheme in ("data", "blob", "about", "qrc"):
+        return True
+    if scheme == "file":
+        return bool(page) and os.path.normcase(u.toLocalFile()) == os.path.normcase(page)
+    if scheme not in ("http", "https", "ws", "wss") or u.host() == QUrl(PAGE_URL).host():
+        return scheme == "https" and document and url.split("#")[0] == PAGE_URL
+    if net_host(url) in allowed:
+        return True
+    # (con la dirección corta: una consulta larguísima a un sitio conocido también serviría para sacar datos)
+    return scheme == "https" and not document and method.upper() == "GET" and u.host().lower() in LIBRARIES and len(url) < 1500
+
+
+def net_guard_class():
+    if _GUARD[0] is None:
+        from PySide6.QtWebEngineCore import QWebEngineUrlRequestInterceptor, QWebEngineUrlRequestInfo as I
+        docs = (I.ResourceTypeMainFrame, I.ResourceTypeSubFrame)
+
+        class NetGuard(QWebEngineUrlRequestInterceptor):
+            blocked = Signal(str)
+
+            def __init__(self, parent=None):
+                super().__init__(parent)
+                self.allowed, self.page = set(), ""
+
+            def interceptRequest(self, info):
+                url = bytes(info.requestUrl().toEncoded()).decode("ascii", "replace")
+                if not net_allowed(url, bytes(info.requestMethod().data()).decode("ascii", "replace"), info.resourceType() in docs, self.allowed, self.page):
+                    info.block(True)
+                    self.blocked.emit(url)
+        _GUARD[0] = NetGuard
+    return _GUARD[0]
+
+
+_GUARD = [None]
+
+
+def blocked_note(urls):
+    """Lo mismo para el modelo: que incruste los datos en vez de creer que la página está mal."""
+    hosts = list(dict.fromkeys(net_host(u) or u[:60] for u in urls or []))
+    if not hosts:
+        return ""
+    return (" La página quiso conectarse a %s y el lienzo lo ha bloqueado: solo carga bibliotecas de sitios conocidos (jsdelivr, cdnjs, unpkg, Google "
+            "Fonts…). Incrusta los datos o las imágenes en la página, o dile al usuario que pulse «Permitir» en el lienzo si hace falta."
+            % ", ".join(hosts[:5]))
+
+
 def console_page_class():
     """Página que avisa de lo que escribe en su consola (errores de JavaScript incluidos)."""
     if _CPAGE[0] is None:
@@ -96,6 +162,15 @@ def console_page_class():
 
         class ConsolePage(QWebEnginePage):
             console = Signal(str, str, int)          # nivel (error, warning, info), mensaje, línea
+            guard = None                             # filtro de red (NetGuard)
+
+            def acceptNavigationRequest(self, url, kind, main):
+                """Irse a otra dirección sin permiso dejaba el lienzo en una página de error: así se queda donde está."""
+                g, u = self.guard, bytes(url.toEncoded()).decode("ascii", "replace")
+                if main and g is not None and not net_allowed(u, "GET", True, g.allowed, g.page):
+                    g.blocked.emit(u)
+                    return False
+                return super().acceptNavigationRequest(url, kind, main)
 
             def javaScriptConsoleMessage(self, level, msg, line, source):
                 L = QWebEnginePage.JavaScriptConsoleMessageLevel
@@ -107,6 +182,10 @@ def console_page_class():
 
 def console_note(log, limit=5):
     """Resumen de la consola para el modelo (vacío si no hubo errores ni avisos)."""
+    net = blocked_note([m for k, m, l in log or [] if k == "red"])
+    if net:                                      # sus «Failed to fetch» son consecuencia del bloqueo, no un fallo que arreglar
+        log = [x for x in log if not re.search(r"ERR_BLOCKED_BY_CLIENT|Failed to fetch|Failed to load resource|NetworkError", x[1])]
+        return net + console_note([x for x in log if x[0] != "red"], limit)
     errs = [(m, l) for k, m, l in log or [] if k == "error"]
     warns = [(m, l) for k, m, l in log or [] if k == "warning"]
     if not errs and not warns:
@@ -265,6 +344,7 @@ class CanvasPanel(QWidget):
         self.editing, self._base, self._drafts, self._hl = False, "", {}, []
         self._md_view = None
         self.stage, self.console_log, self.console_by_path, self.expanded = None, [], {}, False
+        self.guard, self.net_ok, self.net_asked = None, {}, []       # sitios permitidos por contenido (mientras Jayth está abierto) y los que faltan
         self._filetab = None
         from PySide6.QtCore import QFileSystemWatcher
         self._watch = QFileSystemWatcher(self)        # un archivo del disco: se vuelve a mostrar si cambia
@@ -359,6 +439,7 @@ class CanvasPanel(QWidget):
         mono.setPointSizeF(10)
         self._web_bar(v)
         self.stack = QStackedWidget()
+        self._net_bar(v)
         v.addWidget(self.stack, 1)
         self._console_box(v, mono)
         # 0: vista previa (se rellena según el tipo)
@@ -468,6 +549,49 @@ class CanvasPanel(QWidget):
         v.addWidget(self.web_line)
         self.device, self.zoom = "auto", 1.0
         self._sync_webbar()
+
+    def _net_bar(self, v):
+        """Aviso de una línea cuando la página quiere conectarse a un sitio que no es de bibliotecas."""
+        self.netbar = QWidget()
+        b = QHBoxLayout(self.netbar)
+        b.setContentsMargins(14, 3, 8, 3)
+        self.net_lbl = ElidedLabel()
+        self.net_lbl.setObjectName("muted")
+        b.addWidget(self.net_lbl, 1)
+        self.b_net = QPushButton(tr("Permitir"))
+        self.b_net.setProperty("kind", "flat")
+        self.b_net.clicked.connect(lambda *_: self.allow_net())
+        b.addWidget(self.b_net)
+        self.netbar.hide()
+        v.addWidget(self.netbar)
+
+    def _net_key(self):
+        it = self.item or {}
+        return os.path.normcase(os.path.dirname(it.get("path") or "")) + "|" + (it.get("slug") or it.get("path") or "")
+
+    def _on_blocked(self, url):
+        host = net_host(url) or url[:60]
+        if host == QUrl(PAGE_URL).host():
+            return                               # un archivo suelto que la página da por hecho (favicon.ico…): no existe, y ya
+        if len(self.console_log) < 2000:
+            self.console_log.append(("red", url[:300], 0))
+        if host not in self.net_asked:
+            self.net_asked.append(host)
+            self.console.appendPlainText("! " + tr("Conexión bloqueada: %s") % host)
+            self._sync_net()
+
+    def _sync_net(self):
+        n = len(self.net_asked)
+        if n:
+            self.net_lbl.setText((tr("Esta página quiere conectarse a %s") if n == 1 else tr("Esta página quiere conectarse a %s y %d sitios más"))
+                                 % (self.net_asked[0] if n == 1 else (self.net_asked[0], n - 1)))
+            self.net_lbl.setToolTip("\n".join(self.net_asked))
+        self.netbar.setVisible(bool(n) and self.stack.currentIndex() in (self.PREVIEW, self.EDIT))
+
+    def allow_net(self):
+        """El usuario deja que este contenido se conecte a los sitios que pidió."""
+        self.net_ok.setdefault(self._net_key(), set()).update(self.net_asked)
+        self.reload()
 
     def _text_btn(self, text, tip, cb):
         b = QToolButton()
@@ -583,11 +707,52 @@ class CanvasPanel(QWidget):
             self.web = web_view_class()()
             page = console_page_class()(self.web)
             page.console.connect(self._on_console)
+            self.guard = page.guard = net_guard_class()(page)
+            self.guard.blocked.connect(self._on_blocked, Qt.QueuedConnection)
+            page.setUrlRequestInterceptor(self.guard)
+            self._close_side_doors(page)
             self.web.setPage(page)
             self.stage = WebStage(self.web)
             self.stage.set_device(self.device)
             self.stage.set_zoom(self.zoom)
         return self.web
+
+    @staticmethod
+    def _close_side_doors(page):
+        """Lo que no pasa por el filtro de peticiones: leer otros archivos del equipo y las conexiones directas de WebRTC."""
+        from PySide6.QtWebEngineCore import QWebEngineSettings, QWebEngineScript
+        page.settings().setAttribute(QWebEngineSettings.LocalContentCanAccessFileUrls, False)
+        page.settings().setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, True)     # las bibliotecas, también en páginas grandes
+        s = QWebEngineScript()
+        s.setName("jayth-red")
+        s.setInjectionPoint(QWebEngineScript.DocumentCreation)
+        s.setWorldId(QWebEngineScript.MainWorld)
+        s.setRunsOnSubFrames(True)
+        s.setSourceCode("for (const k of ['RTCPeerConnection','webkitRTCPeerConnection','WebTransport']) { try { delete window[k]; } catch (e) {} }")
+        page.scripts().insert(s)
+
+    def _load_page(self, html):
+        """Pone la página en el navegador integrado; las grandes (con imágenes dentro) desde un archivo, que no tiene tope de tamaño."""
+        self.guard.allowed = self.net_ok.get(self._net_key(), set())
+        self.net_asked = []
+        self._sync_net()
+        self.guard.page = ""
+        if len(html.encode("utf-8", "replace")) <= BIG_HTML:
+            self.web.setHtml(html, QUrl(PAGE_URL))
+            return
+        from . import paths
+        d = os.path.join(paths.HOME, "cache", "lienzo")
+        os.makedirs(d, exist_ok=True)
+        for old in glob.glob(os.path.join(glob.escape(d), "vista_*.html")):
+            try:
+                if time.time() - os.path.getmtime(old) > 86400:
+                    os.remove(old)
+            except OSError:
+                pass
+        self.guard.page = os.path.join(d, "vista_%d.html" % os.getpid())
+        with open(self.guard.page, "w", encoding="utf-8", errors="replace") as f:
+            f.write(html if re.search(r"<meta[^>]+charset", html[:3000], re.I) else '<meta charset="utf-8">' + html)
+        self.web.setUrl(QUrl.fromLocalFile(self.guard.page))
 
     def _render_into(self, lay, kind, text, key=None):
         """Pinta `text` en `lay` como se verá (documento, página o dibujo). `key`: de qué archivo es la consola."""
@@ -614,7 +779,7 @@ class CanvasPanel(QWidget):
             self._sync_console()
             page = text if kind == "html" else ("<!doctype html><html><body style='margin:0;display:grid;place-items:center;min-height:100vh;"
                                                 "background:#fff'>%s</body></html>" % text)
-            self.web.setHtml(page, QUrl("https://lienzo.jayth.local/"))
+            self._load_page(page)
             lay.addWidget(self.stage)
         elif kind == "svg":
             from PySide6.QtSvgWidgets import QSvgWidget
@@ -729,6 +894,7 @@ class CanvasPanel(QWidget):
     def _show_page(self, i):
         self.stack.setCurrentIndex(i)
         self._sync_webbar()
+        self._sync_net()
         editing = i == self.EDIT
         for w in (self.b_prev, self.b_next, self.b_items, self.b_edit, self.b_view):
             w.setEnabled(not editing and (w is not self.b_prev or self.idx > 0) and (w is not self.b_next or self.idx < len(self.paths) - 1))

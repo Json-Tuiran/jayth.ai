@@ -358,5 +358,29 @@ class DatosQueNoSonOrdenes(Base):
         self.assertEqual(feedback.anonymize(""), "")
 
 
+class LienzoSinRedLibre(Base):
+    """La página la escribe el modelo: no puede enviar datos fuera sin que el usuario lo permita."""
+
+    def test_que_puede_pedir(self):
+        from jayth import canvas as C
+        for url in ("https://cdn.jsdelivr.net/npm/chart.js", "https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap",
+                    "data:image/png;base64,AA", "blob:https://lienzo.jayth.local/1"):
+            self.assertTrue(C.net_allowed(url), url)
+        for url in ("https://malo.example/?d=secreto", "http://127.0.0.1:8080/x", "http://cdn.jsdelivr.net/x.js", "https://cdn.jsdelivr.net.malo.example/x",
+                    "ws://malo.example/", "file:///etc/passwd", "https://unpkg.com/x?" + "a" * 2000, "ftp://unpkg.com/x"):
+            self.assertFalse(C.net_allowed(url), url)
+        self.assertFalse(C.net_allowed("https://unpkg.com/x", "POST"))
+        self.assertFalse(C.net_allowed("https://unpkg.com/x", document=True))
+        self.assertTrue(C.net_allowed("http://localhost:3000/api", "POST", allowed={"localhost:3000"}))
+        self.assertFalse(C.net_allowed("http://localhost:3001/api", allowed={"localhost:3000"}))
+
+    def test_el_modelo_se_entera_del_bloqueo_y_no_de_sus_consecuencias(self):
+        from jayth import canvas as C
+        nota = C.console_note([("red", "https://api.example/x", 0), ("error", "TypeError: Failed to fetch", 3), ("error", "x is not defined", 9)])
+        self.assertIn("api.example", nota)
+        self.assertIn("x is not defined", nota)
+        self.assertNotIn("Failed to fetch", nota)
+
+
 if __name__ == "__main__":
     unittest.main()
