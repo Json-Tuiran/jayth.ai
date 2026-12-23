@@ -147,6 +147,17 @@ def engine_tag(b):
         return ""
 
 
+def stamp_engine(b):
+    """Versión instalada; si no la tiene anotada (instalada a mano o muy antigua), se le pone una con la fecha, para poder
+    guardarla aparte y volver a ella por ese nombre."""
+    tag = engine_tag(b)
+    if not tag and os.path.isdir(engine_dir(b)):
+        tag = time.strftime("%Y%m%d%H%M")
+        with open(os.path.join(engine_dir(b), "version.txt"), "w", encoding="utf-8") as fh:
+            fh.write(tag)
+    return tag
+
+
 def install_engine(b, progress=None, stop=None, rel=None, keep=False):
     """Descarga e instala stable-diffusion.cpp (la última compilación o `rel`) al lado del que haya y lo cambia al
     terminar. Con keep, el anterior se guarda en _anteriores/<motor>-<versión> para poder volver a él."""
@@ -170,15 +181,21 @@ def install_engine(b, progress=None, stop=None, rel=None, keep=False):
         raise RuntimeError(tr("El paquete del generador de imágenes no trae sd-cli."))
     with open(os.path.join(new, "version.txt"), "w", encoding="utf-8") as fh:
         fh.write(rel["tag"])
+    # el que hay se aparta antes de poner el nuevo: si el cambio falla (una imagen en marcha), se queda como estaba
+    old = ""
     if os.path.isdir(dest):
-        if keep:
-            old = os.path.join(os.path.dirname(dest), "_anteriores", "%s-%s" % (b, engine_tag(b) or time.strftime("%Y%m%d%H%M")))
-            os.makedirs(os.path.dirname(old), exist_ok=True)
-            shutil.rmtree(old, ignore_errors=True)
-            os.replace(dest, old)
-        else:
-            shutil.rmtree(dest, ignore_errors=True)
-    os.replace(new, dest)
+        old = os.path.join(os.path.dirname(dest), "_anteriores", "%s-%s" % (b, stamp_engine(b)))
+        os.makedirs(os.path.dirname(old), exist_ok=True)
+        shutil.rmtree(old, ignore_errors=True)
+        os.replace(dest, old)
+    try:
+        os.replace(new, dest)
+    except OSError:
+        if old:
+            os.replace(old, dest)
+        raise
+    if old and not keep:
+        shutil.rmtree(old, ignore_errors=True)
     shutil.rmtree(tmp, ignore_errors=True)
     return rel["tag"]
 
