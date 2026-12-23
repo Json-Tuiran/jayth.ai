@@ -18,6 +18,7 @@ estadísticas de uso.** Tus conversaciones, archivos, memoria y ajustes se queda
 | Si **conectas un servicio** (Gmail, Drive, Notion…) o un conector tuyo | Ese servicio | Lo que el agente lea o haga allí, con el permiso que concediste al conectarlo. Lo que lea llega también al modelo que uses. |
 | Si eliges las **voces de Microsoft Azure** para leer en voz alta (Ajustes › Personalización › Voz) | Microsoft (Azure Speech), con tu clave | El texto que se lee en voz alta. Las voces naturales de tu equipo (Kokoro) y las del sistema no envían nada. |
 | Si **prestas este equipo** a otro Jayth (Ajustes › Rendimiento) | El equipo de tu red que lo use | Los datos del modelo que ese equipo le pide calcular. La conexión no lleva contraseña: solo en redes de confianza. |
+| Si **compartes el modelo** con tus otros equipos (Ajustes › Rendimiento) | De los otros equipos al tuyo | Las conversaciones de quien lo use llegan a este equipo para responderlas; Jayth no las guarda. Pide una clave, pero dentro de tu red viajan sin cifrar: solo en redes de confianza. |
 | Si **envías un comentario o un informe de error** | Un repositorio privado del autor (a través de un servicio de Cloudflare) | Solo el texto que ves antes de enviarlo. Nunca se envía nada sin tu clic. |
 
 Con un **modelo local** y sin pedir búsquedas en internet, Jayth funciona sin conexión y nada de tu trabajo sale del
@@ -42,7 +43,8 @@ Para cualquier duda sobre privacidad: «Hacer una pregunta» dentro de Jayth o u
 Jayth is a desktop app with **no accounts, no server storing your data and no usage analytics.** Your conversations,
 files, memory and settings stay on your computer. Data leaves it only when you use an API model (sent to that provider),
 when the agent searches or browses the web, when you connect a service, when you choose the Microsoft Azure voices for
-reading aloud (the text read goes to Azure Speech with your key; the local Kokoro and system voices send nothing), when a
+reading aloud (the text read goes to Azure Speech with your key; the local Kokoro and system voices send nothing), when you share
+this computer's model (the other computers on your network send it their conversations, protected by a key but not encrypted), when a
 canvas page loads a library or font from a well-known CDN (any other site only if you click *Allow*), when it checks for updates
 or downloads engines, models or components (GitHub, Hugging Face, PyPI, PyTorch; nothing personal), when something online fails
 and it checks whether the connection works (it opens a connection to Cloudflare, Google, OpenDNS or Hugging Face and sends
