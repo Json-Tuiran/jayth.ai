@@ -603,6 +603,11 @@ class TextosCiertos(unittest.TestCase):
     def test_las_grabaciones_de_voz_no_se_quedan(self):
         from jayth import voces_ui as VU, voces as VS
         import glob
+        aparte = tempfile.mkdtemp(prefix="jayth_prueba_")               # (en la carpeta temporal común puede haber restos de otros)
+        self.addCleanup(shutil.rmtree, aparte, True)
+        t = mock.patch.object(tempfile, "tempdir", aparte)
+        t.start()
+        self.addCleanup(t.stop)
         d = VU.CreateVoiceDialog(None, "es")
         self.addCleanup(d.deleteLater)
         d.rec = mock.Mock()
@@ -620,7 +625,7 @@ class TextosCiertos(unittest.TestCase):
             d.reject()
         self.assertFalse(os.path.exists(antes))
         self.assertFalse(os.path.exists(os.path.join(VS.VOICE_DIR, "_grabacion.wav")))
-        self.assertEqual(glob.glob(os.path.join(tempfile.gettempdir(), "jayth_voz_*", "voz.wav")), [])
+        self.assertEqual(glob.glob(os.path.join(aparte, "jayth_voz_*")), [])
 
 
 class Asistente(unittest.TestCase):
