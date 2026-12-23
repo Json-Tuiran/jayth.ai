@@ -5,7 +5,7 @@ de Reality Engine, con verdes más sutiles), en claro y oscuro. Incluye el logo,
 tooltips propios y el pulido de ventanas emergentes (esquinas redondeadas y sombra nativas de Windows 11)."""
 import os, re, ctypes
 from PySide6.QtCore import Qt, QRectF, QObject, QEvent
-from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QPalette, QGuiApplication, QImage
+from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QPalette, QGuiApplication, QImage, QTransform
 from PySide6.QtWidgets import QProxyStyle, QStyle, QWidget
 from . import paths, osys
 from . import i18n as _i18n
@@ -349,14 +349,19 @@ def restyle(w):
     w.style().polish(w)
 
 
+_MIRROR = {"ui_chevron_izquierda": "ui_chevron_derecha"}         # iconos que son otro visto en un espejo
+
+
 def pix(name, color=None, size=18):
     """Glifo de assets/icons/<name>.png teñido del color indicado (los originales son blancos)."""
     key = (name, color or C["tx"], size)
     if key in _cache:
         return _cache[key]
-    src = QPixmap(os.path.join(ICON_DIR, name + ".png"))
+    src = QPixmap(os.path.join(ICON_DIR, _MIRROR.get(name, name) + ".png"))
     if src.isNull():
         return QPixmap()
+    if name in _MIRROR:
+        src = src.transformed(QTransform().scale(-1, 1))
     dpr = 2.0
     src = src.scaled(int(size * dpr), int(size * dpr), Qt.KeepAspectRatio, Qt.SmoothTransformation)
     out = QPixmap(src.size())

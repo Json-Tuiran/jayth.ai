@@ -1957,6 +1957,35 @@ class ListenMark(QWidget):
         QTimer.singleShot(1200, lambda: self.b_copy.setIcon(icon("acc_copiar", C["mut"], self.SPEAK_ICON)))
 
 
+class AltBar(QWidget):
+    """«‹ 1/2 ›»: pasa de una respuesta a otra cuando pediste regenerarla."""
+
+    def __init__(self, on_pick=None):
+        super().__init__()
+        self.on_pick, self.n, self.total = on_pick, 1, 1
+        h = QHBoxLayout(self)
+        h.setContentsMargins(4, 0, 4, 0)
+        h.setSpacing(0)
+        self.b_prev = tbtn("ui_chevron_izquierda", tr("Respuesta anterior"), lambda: self._go(-1), size=12)
+        self.lab = QLabel()
+        self.lab.setObjectName("faint")
+        self.b_next = tbtn("ui_chevron_derecha", tr("Respuesta siguiente"), lambda: self._go(1), size=12)
+        for w in (self.b_prev, self.lab, self.b_next):
+            h.addWidget(w)
+
+    def _go(self, d):
+        if self.on_pick and 1 <= self.n + d <= self.total:
+            self.on_pick(self.n + d - 1)
+
+    def set(self, n, total, on_pick):
+        self.n, self.total, self.on_pick = n, total, on_pick
+        self.lab.setText("%d/%d" % (n, total))
+        self.lab.setToolTip(tr("Respuesta %d de %d a tu mensaje") % (n, total))
+        self.b_prev.setEnabled(n > 1)
+        self.b_next.setEnabled(n < total)
+        self.show()
+
+
 class AssistantBlock(QWidget):
     """Un paso del modelo. Arriba, una línea animada con lo que está haciendo («Leyendo tu mensaje…», «Revisando la
     salida…», «Pensando… 12 s»); si razonó, queda «Pensó durante 12 s ›» y un clic despliega el pensamiento. Debajo, su
@@ -1998,7 +2027,7 @@ class AssistantBlock(QWidget):
     # conversación larga eran miles de piezas ocultas y la mayor parte del tiempo que tardaba en abrirse.
     _PARTS = {"think_view": "_make_think", "think_fold": "_make_think", "prep": "_make_prep", "quiet_line": "_make_quiet",
               "actions": "_make_actions", "b_copy": "_make_actions", "b_regen": "_make_actions", "b_report": "_make_actions",
-              "b_undo_all": "_make_actions", "b_speak": "_make_actions", "stats": "_make_actions"}
+              "b_undo_all": "_make_actions", "b_speak": "_make_actions", "stats": "_make_actions", "alts": "_make_actions"}
 
     def __getattr__(self, name):
         make = AssistantBlock._PARTS.get(name)
@@ -2059,6 +2088,9 @@ class AssistantBlock(QWidget):
         # visible u oculto, pero ya colocado: una pieza sin sitio que se hace visible es, por un instante, una ventanita suelta
         b_speak.setVisible(speaker_available())
         ah.addWidget(b_regen)
+        alts = AltBar()                      # «‹ 1/2 ›»: las otras respuestas a este mensaje, si lo regeneraste
+        alts.hide()
+        ah.addWidget(alts)
         ah.addWidget(b_report)
         ah.addWidget(b_undo_all)
         ah.addStretch(1)
@@ -2069,7 +2101,7 @@ class AssistantBlock(QWidget):
         actions.hide()
         self.layout().addWidget(actions)     # al final: lo que va «sobre los botones» ya está antes
         self.__dict__.update(actions=actions, b_copy=b_copy, b_regen=b_regen, b_report=b_report, b_undo_all=b_undo_all,
-                             b_speak=b_speak, stats=stats)
+                             b_speak=b_speak, stats=stats, alts=alts)
         if self._stats:
             stats.set_options(*self._stats)
 
@@ -2084,6 +2116,7 @@ class AssistantBlock(QWidget):
         if on or self.has("actions"):
             self.actions.setVisible(on)
             self.b_regen.hide()
+            self.alts.hide()
             self.b_undo_all.hide()
 
     def _above_actions(self):
@@ -3740,6 +3773,8 @@ class ChatPanel(QWidget):
                 b.set_actions(getattr(b, "final", True) and bool((b.text or "").strip()))
             if self.blocks and self.blocks[-1].has("actions"):
                 self.blocks[-1].b_regen.show()      # solo la ultima respuesta se puede regenerar
+            self._show_alts(tb[-1] if tb else None)
+            if self.blocks and self.blocks[-1].has("actions"):
                 if self.turn_undo and not getattr(self, "_turn_card", None):   # (con tarjeta de cambios, va en ella)
                     last = self.blocks[-1]
                     last.b_undo_all.show()
@@ -3751,6 +3786,37 @@ class ChatPanel(QWidget):
                 if q.inputs.isVisible():
                     q.answered("")
             QTimer.singleShot(0, self.main.sync)          # el estado de arriba vuelve a «Listo»
+
+    # ---- las otras respuestas a tu último mensaje (al regenerar, la anterior se conserva)
+    def _show_alts(self, block):
+        """Pone «‹ 1/2 ›» en los botones de la respuesta; si la nueva falló y no hay respuesta, en su lugar."""
+        from . import respuestas as RS
+        s = self.session()
+        if s is None or any(e["t"] == "user" for e in s.events[self._cur_i + 1:]):
+            return                                       # (al abrir la conversación: este turno no es el último)
+        n = RS.count(s)
+        if not n:
+            return
+        if block is not None and block.has("actions") and not block.actions.isHidden():
+            return block.alts.set(n[0], n[1], self.pick_answer)
+        bar = AltBar()
+        bar.set(n[0], n[1], self.pick_answer)
+        row = note(tr("Tu respuesta anterior sigue guardada."))
+        row.layout().addWidget(bar)
+        self.add(row)
+
+    def pick_answer(self, n):
+        from . import respuestas as RS
+        s = self.can_rewind()
+        if s is None:
+            return
+        try:
+            at = RS.switch(s, n)
+        except ValueError as e:
+            return QMessageBox.information(self, APP_NAME, str(e))
+        if at is not None:
+            self.reload_quiet(at)
+            self.pump()
 
     # ---- puntos de escucha (ListenMark): partes de una respuesta larga que se pueden escuchar por separado
     def _seg_reset(self):
@@ -4286,14 +4352,27 @@ class ChatPanel(QWidget):
         return True
 
     def regenerate(self):
-        s = self.session()
-        if s:
-            last = s.last_user()
-            at = last["i"] if last else None
-            err = s.regenerate()
-            if err:
-                QMessageBox.information(self, APP_NAME, err)
-            self.reload_quiet(at)
+        """Pide otra respuesta al mismo mensaje. La que había no se pierde: se vuelve a ella con «‹ 1/2 ›»."""
+        from . import respuestas as RS
+        s = self.can_rewind()
+        if s is None:
+            return
+        if not core.SET.ready():
+            return self.main.fix_not_ready()
+        if not self._model_on():
+            return
+        last = s.last_user()
+        at = last["i"] if last else None
+        RS.keep(s)
+        err = s.regenerate()
+        if s.temp:                               # un chat temporal no deja nada en el disco
+            try:
+                os.remove(s.epath)
+            except OSError:
+                pass
+        if err:
+            QMessageBox.information(self, APP_NAME, err)
+        self.reload_quiet(at)
 
     # ---- tus mensajes: editar y reenviar, reintentar, volver a un punto, conversación nueva desde aquí
     def can_rewind(self):

@@ -198,5 +198,59 @@ class NoPerderLoEscrito(unittest.TestCase):
         self.w.toggle_temp(False)
 
 
+class RespuestasAnteriores(unittest.TestCase):
+    def setUp(self):
+        self.w = ventana()
+        self.p = self.w.chat
+
+    def _responder(self, s, texto):
+        """Hace de agente: contesta al último mensaje con ese texto."""
+        def send(ses, text, images=(), files=(), attach_text=None, marker=None, **k):
+            ses.data["messages"] += [{"role": "user", "content": text}, {"role": "assistant", "content": texto}]
+            ses.add_event({"t": "user", "text": text, "images": list(images), "files": []})
+            ses.add_event({"t": "turn_start", "step": 1})
+            for x in (texto[:4], texto[4:]):
+                ses.add_event({"t": "delta", "kind": "content", "text": x})
+            ses.add_event({"t": "assistant_end", "text": texto})
+            ses.add_event({"t": "turn_end"})
+        return mock.patch.object(core.Session, "send", send)
+
+    def test_regenerar_conserva_la_anterior(self):
+        s = charla("Con alternativas", "uno", "dos")
+        self.p.open_session(s.id)
+        with self._responder(s, "otra respuesta"):
+            self.p.regenerate()
+        self.p.pump()
+        ult = self.p.blocks[-1]
+        self.assertEqual(ult.text, "otra respuesta")
+        self.assertFalse(ult.alts.isHidden(), "debe poder volverse a la anterior")
+        self.assertEqual(ult.alts.lab.text(), "2/2")
+        self.p.pick_answer(0)
+        self.assertEqual(self.p.blocks[-1].text, "respuesta a dos")
+        self.assertEqual(self.p.blocks[-1].alts.lab.text(), "1/2")
+        self.assertEqual([m["content"] for m in s.data["messages"]], ["uno", "respuesta a uno", "dos", "respuesta a dos"])
+        self.assertEqual([e["i"] for e in s.events], list(range(len(s.events))))
+        self.p.pick_answer(1)
+        self.assertEqual(self.p.blocks[-1].text, "otra respuesta")
+        self.assertEqual(s.data["messages"][-1]["content"], "otra respuesta")
+        core.SESSIONS.pop(s.id)                          # y sigue ahí al volver a abrir Jayth
+        core.load_sessions()
+        self.p.open_session(None)
+        self.p.open_session(s.id)
+        vueltas(hasta=lambda: self.p._loading is None)
+        self.assertEqual(self.p.blocks[-1].alts.lab.text(), "2/2")
+
+    def test_regenerar_con_el_modelo_apagado_no_borra_nada(self):
+        s = charla("Apagado", "uno")
+        self.p.open_session(s.id)
+        core.SET.update({"llm_mode": "local"})
+        self.addCleanup(core.SET.update, {"llm_mode": "external"})
+        self.w.llm = {"state": "off"}
+        with mock.patch.object(core.SET, "ready", lambda: True), Enviados() as env:
+            self.p.regenerate()
+            self.assertEqual(env, [])
+        self.assertEqual(s.data["messages"][-1]["content"], "respuesta a uno")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
