@@ -34,7 +34,8 @@ def engine_caps(exe):
     if sig in _CAPS:
         return _CAPS[sig]
     saved = core.SET.snapshot().get("engine_caps") or {}
-    if saved.get("sig") == sig and "slots" in (saved.get("caps") or {}):     # (sin «slots»: guardado por una versión anterior)
+    # (sin «moe»: guardado por una versión anterior; sin «ok»: aquella ayuda pudo salir vacía y se dio por buena)
+    if saved.get("sig") == sig and "moe" in (saved.get("caps") or {}):
         _CAPS[sig] = saved["caps"]
         return saved["caps"]
     try:
@@ -43,8 +44,12 @@ def engine_caps(exe):
     except Exception:
         out = ""
     m = re.search(r"--spec-type\s+([\w,.-]+)", out)
-    caps = {"spec": m.group(1).split(",") if m else [], "fit": "--fit" in out, "cram": "--cache-ram" in out,
-            "slots": "--slot-save-path" in out}
+    caps = {"spec": m.group(1).split(",") if m else [], "fit": bool(re.search(r"--fit\b(?!-)", out)), "cram": "--cache-ram" in out,
+            "slots": "--slot-save-path" in out, "moe": "fit" if "--moe-cache-fit" in out else "mib" if "--moe-cache-mib" in out else ""}
+    if "--port" not in out:
+        # el programa no llegó a contestar (el antivirus lo revisaba, el equipo estaba ocupado…): no se guarda, que un motor
+        # moderno quedaría para siempre como si no supiera repartir el modelo ni conservar lo leído. Se vuelve a preguntar
+        return dict(caps, fit=True)
     _CAPS[sig] = caps
     core.SET.update({"engine_caps": {"sig": sig, "caps": caps}})
     return caps

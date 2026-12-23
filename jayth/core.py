@@ -1,7 +1,7 @@
 # Jayth · Copyright (C) 2026 Ing. Jeison Tuiran · Licencia GPL-3.0 (ver LICENSE y MARCA.md)
 # SPDX-License-Identifier: GPL-3.0-only
 """Nucleo compartido por la app de escritorio y la interfaz web: ajustes, conversaciones y el proceso del modelo."""
-import os, re, json, time, uuid, threading, subprocess, http.client
+import os, re, sys, json, time, uuid, shutil, threading, subprocess, http.client
 from . import paths, osys
 from . import agent as A
 from . import i18n
@@ -50,6 +50,10 @@ DEFAULTS = {
     "rpc_port": 50052,           # puerto en el que este equipo se presta a otro Jayth
     "llama_extra_args": "",      # argumentos extra para llama-server (equipos grandes: -sm, -ts, -ot, --numa…)
     "spec_type": "auto",         # decodificación especulativa: auto (lo que eligió el ajuste medido) | none | draft-mtp | ngram-mod | …
+    "share_model": False,        # otros equipos y programas de tu red pueden usar el modelo local (siempre con clave)
+    "share_key": "",             # esa clave: se crea sola y va a la bóveda
+    "memory_warned": [],         # modelos con los que ya se avisó de que la memoria va justa (no se repite)
+    "rpc_mem": {},               # memoria libre que presta cada uno (lo dice el motor al cargar un modelo)
     "tuning": {},                # último ajuste medido (ajuste.py): hilos, flash attention, velocidades y aceleración elegida
     "engine_caps": {},           # qué admite el llama-server instalado (se lee de su ayuda una vez por versión)
     "warmup": True,              # precalentar instrucciones y herramientas al encender el modelo
@@ -128,8 +132,9 @@ DEFAULTS = {
     "mode": "auto",              # readonly | plan | ask | edits | auto (por defecto el agente decide solo)
     "thinking": False,           # se deriva del esfuerzo (se conserva por compatibilidad)
     "effort": "",                # low | medium | high: cuanto razona el modelo antes de responder ("" = segun 'thinking')
-    "max_tokens": 4096,
-    "max_steps": 30,
+    # estos cuatro: 0 = automático, según lo que admite el modelo en uso (capacidad.py); un valor puesto a mano manda siempre
+    "max_tokens": 0,
+    "max_steps": 0,
     "spend_alert_conv": 0.0,     # modelos por API: avisar al superar estos US$ en una conversación (0 = nunca)
     "spend_alert_day": 0.0,      # …o en el día, sumando todas
     "spend_alert_pause": False,  # al avisar, la tarea espera a que digas si sigue
@@ -137,8 +142,9 @@ DEFAULTS = {
     "top_p": 0.9,
     "top_k": 20,
     "vision": True,
-    "keep_images": 1,
-    "max_tool_output": 8000,
+    "keep_images": 0,
+    "max_tool_output": 0,
+    "limits_auto_migrated": False,   # los topes fijos de fábrica de antes ya pasaron a automáticos
     "command_timeout": 60,
     "auto_allow_commands": [],   # prefijos de comandos que se permiten sin preguntar (p. ej. "git status")
     "always_allow": [],          # permisos que el usuario dijo «Permitir siempre»: cat:exec, peligro:instalar… (agent._perm_info)
@@ -164,7 +170,7 @@ DEFAULTS = {
 
 # Ajustes que solo se aplican al reiniciar el motor
 RESTART_KEYS = {"threads", "threads_batch", "n_ctx", "gpu_layers", "batch_size", "flash_attn", "cache_type", "mmap", "mlock", "llm_port", "vision", "backend", "llama_exe",
-                "rpc_servers", "llama_extra_args",
+                "rpc_servers", "llama_extra_args", "share_model",
                 "spec_type", "tuning"}
 LAST_USE = [time.time()]   # ultima actividad del agente (para apagar el modelo por inactividad)
 SLOT_DIR = os.path.join(paths.HOME, "cache", "slots")   # lo que el motor ya leyó de cada conversación
@@ -256,13 +262,13 @@ BACKUPS_KEPT = 10        # copias diarias de los ajustes en data/respaldos
 # Claves de API: en settings.json (y en sus respaldos) solo queda esta marca; la clave va cifrada en la bóveda
 # (boveda.py: DPAPI en Windows, atada a la cuenta del usuario). Antes iban en claro y una herramienta del agente que
 # leyera los ajustes las veía (y las mandaba al modelo). En memoria los ajustes siguen teniendo la clave.
-SECRET_KEYS = ("external_key", "brave_key", "azure_speech_key", "tts_api_key")
+SECRET_KEYS = ("external_key", "brave_key", "azure_speech_key", "tts_api_key", "share_key")
 VAULT_REF = "@boveda"
 _VAULT_SEEN = {}         # nombre en la bóveda -> último valor leído o escrito (para no reescribirla en cada guardado)
 
 
 def _vault_name(k, pid=None):
-    return "ajustes:" + k if pid is None else "ajustes:proveedor:" + str(pid)
+    return "ajustes:" + k if pid is None else ("ajustes:conector:" if k == "mcp" else "ajustes:proveedor:") + str(pid)
 
 
 def _vault_get(name):
@@ -287,6 +293,46 @@ def _vault_put(name, value):
     _VAULT_SEEN[name] = value
 
 
+# Los conectores propios llevan sus claves en las cabeceras (Authorization…) o en las variables de su programa (…_TOKEN):
+# todos esos valores van juntos a la bóveda, y en el archivo queda la marca en cada uno.
+MCP_SECRETS = ("headers", "env")
+
+
+def _mcp_reveal(m):
+    if not isinstance(m, dict) or not any(VAULT_REF in (m.get(part) or {}).values() for part in MCP_SECRETS if isinstance(m.get(part), dict)):
+        return m
+    try:
+        kept = json.loads(_vault_get(_vault_name("mcp", m.get("name"))))
+    except ValueError:                           # (no se pudo leer: se queda la marca y no se pierde nada al guardar)
+        return m
+    m = dict(m)
+    for part in MCP_SECRETS:
+        if isinstance(m.get(part), dict):
+            m[part] = {k: (kept.get(part) or {}).get(k, x) if x == VAULT_REF else x for k, x in m[part].items()}
+    return m
+
+
+def _mcp_hide(m):
+    if not isinstance(m, dict):
+        return m
+    vals = {part: {k: x for k, x in m[part].items() if x not in ("", None)} for part in MCP_SECRETS if isinstance(m.get(part), dict)}
+    if not any(vals.values()):
+        return m
+    if not any(x == VAULT_REF for d in vals.values() for x in d.values()):        # con alguna marca suelta: no se pudo leer; no se pisa
+        _vault_put(_vault_name("mcp", m.get("name")), json.dumps(vals, ensure_ascii=False, sort_keys=True))
+    elif not all(x == VAULT_REF for d in vals.values() for x in d.values()):
+        try:
+            kept = json.loads(_vault_get(_vault_name("mcp", m.get("name"))))
+        except ValueError:
+            return m                             # sin poder leer lo guardado no se puede mezclar: lo nuevo se queda donde está
+        for part, d in vals.items():
+            for k, x in d.items():
+                if x == VAULT_REF:
+                    d[k] = (kept.get(part) or {}).get(k, "")
+        _vault_put(_vault_name("mcp", m.get("name")), json.dumps(vals, ensure_ascii=False, sort_keys=True))
+    return dict(m, **{part: {k: (VAULT_REF if x not in ("", None) else x) for k, x in m[part].items()} for part in vals})
+
+
 def _reveal(d):
     """Lo leído del disco, con las claves sacadas de la bóveda."""
     if not isinstance(d, dict):
@@ -298,6 +344,8 @@ def _reveal(d):
     if isinstance(d.get("providers"), list):
         d["providers"] = [dict(p, key=_vault_get(_vault_name("key", p.get("id"))))
                           if isinstance(p, dict) and p.get("key") == VAULT_REF else p for p in d["providers"]]
+    if isinstance(d.get("mcp_servers"), list):
+        d["mcp_servers"] = [_mcp_reveal(m) for m in d["mcp_servers"]]
     return d
 
 
@@ -322,6 +370,12 @@ def _hide(d, before=None):
         for p in (before or {}).get("providers") or []:
             if isinstance(p, dict) and p.get("id") not in now:
                 _vault_put(_vault_name("key", p.get("id")), "")
+    if isinstance(d.get("mcp_servers"), list):
+        d["mcp_servers"] = [_mcp_hide(m) for m in d["mcp_servers"]]
+        now = {m.get("name") for m in d["mcp_servers"] if isinstance(m, dict)}
+        for m in (before or {}).get("mcp_servers") or []:
+            if isinstance(m, dict) and m.get("name") not in now and any(m.get(part) for part in MCP_SECRETS):
+                _vault_put(_vault_name("mcp", m.get("name")), "")
     return d
 
 
@@ -331,7 +385,9 @@ def _plain_secrets(d):
         return False
     return (any(isinstance(d.get(k), str) and d[k] not in ("", VAULT_REF) for k in SECRET_KEYS)
             or any(isinstance(p, dict) and isinstance(p.get("key"), str) and p["key"] not in ("", VAULT_REF)
-                   for p in d.get("providers") or [] if isinstance(d.get("providers"), list)))
+                   for p in d.get("providers") or [] if isinstance(d.get("providers"), list))
+            or any(x not in ("", None, VAULT_REF) for m in (d.get("mcp_servers") if isinstance(d.get("mcp_servers"), list) else [])
+                   if isinstance(m, dict) for part in MCP_SECRETS if isinstance(m.get(part), dict) for x in m[part].values()))
 
 
 def _scrub_copies():
@@ -353,12 +409,24 @@ def _scrub_copies():
                     data[k] = VAULT_REF
             if isinstance(data.get("providers"), list):
                 data["providers"] = [dict(p, key=VAULT_REF) if isinstance(p, dict) and p.get("key") else p for p in data["providers"]]
+            if isinstance(data.get("mcp_servers"), list):
+                data["mcp_servers"] = [dict(m, **{part: {k: VAULT_REF if x else x for k, x in m[part].items()}
+                                                  for part in MCP_SECRETS if isinstance(m.get(part), dict)})
+                                       if isinstance(m, dict) else m for m in data["mcp_servers"]]
             tmp = f + ".tmp"
             with open(tmp, "w", encoding="utf-8") as h:
                 h.write(json.dumps(data, indent=2, ensure_ascii=False))
             os.replace(tmp, f)
         except (OSError, ValueError):
             pass
+
+
+LOAD_PROBLEMS = []           # lo que no se pudo leer bien (textos para el usuario): al arrancar o al abrir una conversación
+
+
+def _load_problem(text):
+    if text not in LOAD_PROBLEMS:
+        LOAD_PROBLEMS.append(text)
 
 
 class Settings:
@@ -372,6 +440,7 @@ class Settings:
     def __init__(self):
         self.path = os.path.join(paths.DATA, "settings.json")
         self.lock = threading.Lock()
+        self._ws_bad = ("", 0.0)               # carpeta de trabajo que no está (disco desconectado) y cuándo se comprobó
         self.v = dict(DEFAULTS)
         self.load_error = ""
         self.save_error = ""                   # último guardado fallido (la ventana lo avisa y se reintenta)
@@ -379,6 +448,7 @@ class Settings:
         self._base = _plain(self.v)            # lo que había en el disco la última vez que se leyó o se escribió
         self._sig = None
         self._checked = 0.0
+        disk = {}
         if os.path.isfile(self.path):
             for attempt in range(3):          # otro proceso podria estar escribiendolo en ese instante
                 try:
@@ -409,6 +479,14 @@ class Settings:
             if int(self.v.get("n_ctx") or 0) == 16384:
                 self.v["n_ctx"] = 0
             self.v["ctx_auto_migrated"] = True
+        if not self.v.get("limits_auto_migrated"):
+            # topes de fábrica de antes, iguales para un modelo de 1 000 millones de parámetros y para el mejor por API
+            for k, old in (("max_tokens", 4096), ("max_steps", 30), ("keep_images", 1), ("max_tool_output", 8000)):
+                if self.v.get(k) == old:
+                    self.v[k] = 0
+                elif k == "keep_images" and disk.get(k) == 0:
+                    self.v[k] = 1                # («ninguna» era un 0, que ahora es automático: lo más parecido)
+            self.v["limits_auto_migrated"] = True
         old_ws = os.path.join(os.path.dirname(paths.WORKSPACE_DEFAULT), "AgenteLocal")
         if os.path.normcase(os.path.normpath(self.v["workspace"])) == os.path.normcase(old_ws):
             self.v["workspace"] = paths.WORKSPACE_DEFAULT   # carpeta del nombre provisional anterior (Documentos\AgenteLocal)
@@ -580,8 +658,24 @@ class Settings:
         with self.lock:
             self._refresh()
             v = dict(self.v)
-        os.makedirs(v["workspace"], exist_ok=True)
+        v["workspace"] = self._workspace(v["workspace"])
         return v
+
+    def _workspace(self, want):
+        """La carpeta de trabajo, o la de fábrica mientras la elegida no esté (un disco externo o de red desconectado: antes
+        Jayth no arrancaba). El ajuste no se toca: en cuanto vuelva el disco, se usa otra vez."""
+        bad, t = self._ws_bad
+        if want != bad or time.monotonic() - t > 20:         # (mirar un disco de red que no responde tarda: no en cada consulta)
+            try:
+                os.makedirs(want, exist_ok=True)
+                self._ws_bad = ("", 0.0)
+                return want
+            except OSError:
+                self._ws_bad = (want, time.monotonic())
+                _load_problem(tr("La carpeta de trabajo «%s» no está disponible (¿un disco desconectado?). Mientras tanto se "
+                                 "usa «%s».") % (want, paths.WORKSPACE_DEFAULT))
+        os.makedirs(paths.WORKSPACE_DEFAULT, exist_ok=True)
+        return paths.WORKSPACE_DEFAULT
 
     def ready(self):
         """True si hay un proveedor de modelo utilizable."""
@@ -708,6 +802,25 @@ def _file_sig(path):
         return ""
 
 
+def model_files(path):
+    """Todos los archivos de un modelo: los muy grandes vienen partidos («…-00001-of-00004.gguf») y se abre el primero."""
+    m = re.search(r"^(.*-)(\d{5})(-of-)(\d{5})(\.gguf)$", path or "", re.I)
+    if not m:
+        return [path] if path else []
+    return ["%s%05d%s%s%s" % (m.group(1), i, m.group(3), m.group(4), m.group(5)) for i in range(1, int(m.group(4)) + 1)]
+
+
+def _weight(path):
+    """Lo que pesa un modelo, con todas sus partes (contando solo la primera, uno de 135 GB parecía de 5 MB)."""
+    n = 0
+    for p in model_files(path):
+        try:
+            n += os.path.getsize(p)
+        except OSError:
+            pass
+    return n
+
+
 def read_caps(m):
     """Lee del propio GGUF (sin internet) si el modelo usa herramientas y si razona; la visión depende de que tenga
     instalado su proyector (mmproj). Tarda ~1-2 s por el vocabulario: el resultado se guarda en el modelo."""
@@ -720,7 +833,7 @@ def read_caps(m):
         think = bool(P._THINK_TPL.search(tpl)) if tpl else False
         caps["params_b"], caps["active_b"] = model_size(meta, path)
         caps.update(tools=bool(P._TOOLS_TPL.search(tpl)) if tpl else bool(P._TOOLS_NAME.search(m.get("repo") or path)),
-                    think=think, think_style=think_style(tpl, think), arch=str(meta.get("general.architecture") or ""),
+                    think=think, think_style=think_style(tpl, think), efforts=A.API.template_levels(tpl) if think else [], arch=str(meta.get("general.architecture") or ""),
                     ctx=next((int(v) for k, v in meta.items() if k.endswith(".context_length") and isinstance(v, int)), 0),
                     kv=_kv_elems(meta), source="gguf")
     except (OSError, ValueError):
@@ -737,10 +850,7 @@ def model_size(meta, path=""):
     active = [float(x) for x in re.findall(r"(?<![A-Za-z0-9])A(\d+(?:\.\d+)?)B(?![A-Za-z])", names)]
     t = max(total) if total else 0.0
     if not t:
-        try:
-            t = round(os.path.getsize(path) * 8 / 4.8 / 1e9, 1)
-        except OSError:
-            t = 0.0
+        t = round(_weight(path) * 8 / 4.8 / 1e9, 1)
     a = min(active) if active else t
     return t, a
 
@@ -823,10 +933,11 @@ def _kv_elems(meta):
     return int(sum(per_layer) * (int(k) + int(v)))
 
 
-CAPS_V = 5                      # sube al cambiar lo que se lee del modelo: las capacidades guardadas se vuelven a leer
+CAPS_V = 6                      # sube al cambiar lo que se lee del modelo: las capacidades guardadas se vuelven a leer
 
 
 CTX_FLOOR = 16384               # lo que se usaba antes por defecto: el automático nunca baja de aquí (si el modelo llega)
+CTX_GPU = 24576                 # conversación con la que ya se trabaja bien: si cabe en la gráfica junto al modelo, no se saca de ella
 _KV_BYTES = {"f16": 2.0, "q8_0": 34 / 32, "q4_0": 18 / 32}
 _HW = []
 
@@ -878,19 +989,38 @@ def effective_ctx(cfg, m=None):
     per_token = kv + 2048
     hw = _hardware()
     GB = 1 << 30
-    used = GB // 2
-    for p in ((m or {}).get("path"), (m or {}).get("mmproj") if cfg.get("vision", True) else None):
-        try:
-            used += os.path.getsize(p) if p else 0
-        except OSError:
-            pass
+    used = GB // 2 + _model_weight(cfg, m)
     ram = hw.get("ram", 0)
     reserve = max(4 * GB, ram * 0.2)                 # para el sistema y los demás programas abiertos
-    vram = hw.get("vram", 0) if gpu_engine(cfg) else 0   # la memoria de vídeo solo cuenta si el motor la usa
+    gpu = gpu_engine(cfg)
+    vram = hw.get("vram", 0) if gpu else 0           # la memoria de vídeo solo cuenta si el motor la usa
     free = ram + max(0, vram - GB) - used - reserve
+    if gpu and cfg.get("backend") == "metal":        # un Mac solo deja a la gráfica unos dos tercios (tres cuartos si tiene mucha)
+        free = min(free, ram * (0.67 if ram <= 36 * GB else 0.75) - used)
+    free += sum(rpc_memory(cfg).values())            # lo que prestan otros equipos (se sabe tras encenderlo una vez)
     fits = int(free / per_token) if free > 0 else 0
+    if vram:
+        # Con el modelo entero en la gráfica va de 5 a 20 veces más rápido que repartido con la RAM, así que la
+        # conversación crece hasta llenar la gráfica y no más: 24 000 tokens bastan para trabajar con holgura
+        inside = int((vram + hw.get("gpu_shared", 0) - GB - used) / per_token)
+        if inside >= CTX_GPU // 2:
+            fits = min(max(fits, CTX_FLOOR), max(inside, CTX_GPU))
     ctx = min(native, max(min(native, CTX_FLOOR), fits))
     return max(2048, ctx // 1024 * 1024)
+
+
+def _model_weight(cfg, m):
+    """Lo que pesan el modelo y su proyector de visión (si se usa)."""
+    m = m or {}
+    return _weight(m.get("path")) + (_weight(m.get("mmproj")) if cfg.get("vision", True) else 0)
+
+
+def rpc_memory(cfg):
+    """{equipo: memoria libre que presta} de los equipos con los que se reparte el modelo. La dice el motor al cargar."""
+    if LLM_MGR.cpu_only:
+        return {}
+    known = cfg.get("rpc_mem") or {}
+    return {s: int(known.get(s) or 0) for s in rpc_list(cfg)}
 
 
 def gpu_engine(cfg):
@@ -961,21 +1091,19 @@ def memory_plan(cfg, m=None):
     GB = 1 << 30
     c = model_caps(m, compute=False) or {}
     kv = int(c.get("kv") or 0) * _KV_BYTES.get(kv_type(cfg, m), 2.0)
-    need = GB // 2 + (kv + 2048) * effective_ctx(cfg, m) if kv else GB
-    for p in (m.get("path"), m.get("mmproj") if cfg.get("vision", True) else None):
-        try:
-            need += os.path.getsize(p) if p else 0
-        except OSError:
-            pass
+    need = (GB // 2 + (kv + 2048) * effective_ctx(cfg, m) if kv else GB) + _model_weight(cfg, m)
     hw = _hardware()
     ram = hw.get("ram", 0)
     gpu = max(0, hw.get("vram", 0) - GB) if gpu_engine(cfg) and cfg.get("backend") != "metal" else 0
-    room = ram + gpu
+    others = rpc_memory(cfg)                        # otros equipos de la red que prestan su memoria
+    room = ram + gpu + sum(others.values())
     reserve = max(4 * GB, ram * 0.2)
     level = "ok" if need <= room - reserve else "tight" if need <= room - 1.5 * GB else "no"
+    if level == "no" and not all(others.values()):
+        level = "tight"                             # no se sabe cuánta prestan: se sabrá al encenderlo
     try:                                            # memoria libre ahora mismo (con el modelo aún apagado)
         from . import hardware as HW
-        free = HW.ram()[1] + gpu
+        free = HW.ram()[1] + gpu + sum(others.values())
     except Exception:
         free = 0
     if level == "ok" and free and not LLM_MGR.mine() and need > free + GB // 2:
@@ -1015,13 +1143,37 @@ def caps_text(c, short=False):
 
 EFFORTS = [("low", tr("Bajo"), tr("Responde directo, sin razonar antes. Lo más rápido.")),
            ("medium", tr("Medio"), tr("Razona antes de responder. Mejor en tareas con varios pasos.")),
-           ("high", tr("Alto"), tr("Razona a fondo y con más margen de respuesta. Para lo difícil; es lo más lento."))]
+           ("high", tr("Alto"), tr("Razona a fondo y con más margen de respuesta. Para lo difícil; es lo más lento.")),
+           ("max", tr("Máximo"), tr("Todo lo que da el modelo, tarde lo que tarde. Solo algunos lo ofrecen."))]
+
+
+def effort_levels(cfg=None):
+    """Los niveles de esfuerzo que tienen sentido con el modelo elegido: los tres de siempre y, si lo ofrece, «max»."""
+    cfg = cfg or SET.snapshot()
+    if cfg.get("llm_mode") == "external":
+        return A.API.effort_levels(cfg.get("external_url") or "", cfg.get("external_model") or "")
+    c = model_caps(active_model(cfg), compute=False) or {}
+    if c.get("think_style") == "levels" and c.get("efforts"):
+        return A.API.levels_for(c["efforts"])
+    return ["low", "medium", "high"]
 
 
 def effort_of(cfg):
-    """Esfuerzo efectivo: el elegido o, si no hay, el que corresponde al antiguo ajuste 'Pensar'."""
+    """Esfuerzo efectivo: el elegido (o el más alto que admita el modelo, si se eligió «Máximo» con otro) o, si no hay, el que
+    corresponde al antiguo ajuste 'Pensar'."""
     e = cfg.get("effort") or ""
+    if e == "max":
+        return "max" if "max" in effort_levels(cfg) else "high"
     return e if e in ("low", "medium", "high") else ("medium" if cfg.get("thinking") else "low")
+
+
+def think_cfg(cfg):
+    """Añade a los ajustes lo que hace falta saber del modelo local para pedirle un esfuerzo (agent.local_think)."""
+    c = model_caps(active_model(cfg), compute=False) or {}
+    cfg["_think_style"] = c.get("think_style") or ""
+    cfg["_think_levels"] = c.get("efforts") or []
+    cfg["_think_budget"] = think_budgets(c.get("params_b"), cfg["n_ctx"])
+    return cfg
 
 
 def set_effort(e):
@@ -1060,7 +1212,9 @@ def effort_support(cfg):
     c = model_caps(m, compute=False) or {}
     st = c.get("think_style")
     if st == "levels":
-        return "levels", tr("Este modelo trae tres niveles de razonamiento de fábrica, y se usan tal cual.")
+        if not c.get("efforts") or {"low", "medium", "high"} <= set(c["efforts"]):
+            return "levels", tr("Este modelo trae tres niveles de razonamiento de fábrica, y se usan tal cual.")
+        return "levels", tr("Este modelo trae sus propios niveles de razonamiento: se usa el más parecido al que eliges.")
     if st in ("toggle", "always"):
         b = think_budgets(c.get("params_b"), effective_ctx(cfg, m))
         tps = float((m or {}).get("tps") or 0)
@@ -1078,13 +1232,6 @@ def effort_support(cfg):
     return "unknown", ""
 
 
-def llm_base(cfg):
-    """URL base /v1 del proveedor activo."""
-    if cfg["llm_mode"] == "external":
-        return cfg["external_url"].rstrip("/")
-    return "http://127.0.0.1:%d/v1" % int(cfg["llm_port"])
-
-
 SET = Settings()
 
 
@@ -1094,11 +1241,99 @@ DEFAULT_TITLE = tr("Nueva conversación")
 DEFAULT_TITLES = {DEFAULT_TITLE, "Nueva conversación", "New conversation", "Nova conversa"}
 
 
+_UNSAVED = {}                # id de la conversación → (título, error) mientras no se pueda guardar
+_RETRY = [0.0]
+class NoFolder(Exception):
+    """La carpeta del proyecto no está (un disco desconectado)."""
+
+
+# avances en directo: no se guardan ni dicen nada al reabrir la conversación
+LIVE_ONLY = ("reading", "quiet", "tool_prep")
+
+
+def save_problem():
+    """Por qué no se está guardando lo último ("" si todo está guardado). Mientras dure se reintenta solo cada poco."""
+    if _UNSAVED:
+        if time.time() - _RETRY[0] > 15:
+            _RETRY[0] = time.time()
+            threading.Thread(target=retry_saves, daemon=True).start()
+        title, e = next(iter(_UNSAVED.values()), ("", None))
+        if getattr(e, "errno", 0) == 28 or getattr(e, "winerror", 0) in (39, 112):
+            return tr("El disco está lleno: lo último de «%s» aún no se ha guardado. Libera espacio y se guardará solo.") % title
+        return tr("No se pudo guardar lo último de «%s» (%s). Se reintenta solo.") % (title, e)
+    return tr("No se pudieron guardar los ajustes (%s). Se reintenta solo.") % SET.save_error if SET.save_error else ""
+
+
+def retry_saves():
+    for sid in list(_UNSAVED):
+        s = SESSIONS.get(sid)
+        if s is None:
+            _UNSAVED.pop(sid, None)
+        else:
+            s.save()
+    if SET.save_error:
+        SET.retry_save()
+
+
+def _join_deltas(events):
+    """Los mismos eventos con los trozos seguidos de un mismo texto unidos en uno (la hora, la del primero: de ella sale
+    cuánto pensó) y sin los avances en directo. Se ve igual y son una pequeña parte de los que llegaron."""
+    out = []
+    for e in events:
+        if e["t"] in LIVE_ONLY:
+            continue
+        if e["t"] == "delta" and out and out[-1]["t"] == "delta" and out[-1].get("kind") == e.get("kind") \
+                and not e.get("hidden") and not out[-1].get("hidden"):
+            out[-1]["_p"].append(e.get("text") or "")
+            continue
+        e = dict(e)
+        if e["t"] == "delta":
+            e["_p"] = [e.get("text") or ""]
+        out.append(e)
+    for e in out:
+        if "_p" in e:
+            e["text"] = "".join(e.pop("_p"))
+    return out
+
+
+def _write_atomic(path, text):
+    """Escribe un archivo entero o nada: un corte de luz a mitad deja el anterior, no uno a medias."""
+    tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        for k in range(8):
+            try:
+                return os.replace(tmp, path)
+            except PermissionError:            # Windows: el antivirus o el indexador lo tienen abierto un momento
+                if k == 7:
+                    raise
+                time.sleep(0.02 * (k + 1))
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 class Session:
-    def __init__(self, sid, title=DEFAULT_TITLE, created=None, data=None):
+    """Una conversación. Al arrancar solo se conoce su ficha (título, fechas, proyecto): los mensajes (`data`) y lo que se ve
+    en el chat (`events`) se leen del disco la primera vez que se usan. Para quien los usa son un dict y una lista normales."""
+
+    def __init__(self, sid, title=DEFAULT_TITLE, created=None, data=None, light=None):
         self.id, self.title, self.created = sid, title, created or time.time()
-        self.data = data or {"messages": [], "allowed": []}
-        self.events = []
+        self._light = light                      # ficha de una conversación guardada cuyos mensajes aún no se han leído
+        self._data = None if light is not None else (data or {"messages": [], "allowed": []})
+        self._events = None if light is not None else []
+        self._out, self._out_t = [], 0.0         # eventos aún sin escribir (los trozos de texto se escriben unidos)
+        self._search = None
+        self._save_lock = threading.Lock()
         self.cond = threading.Condition()
         self.run = None
         self.updated = self.created
@@ -1106,6 +1341,100 @@ class Session:
         self.leftover = []           # mensajes en cola que el agente no llegó a ver
         self.jpath = os.path.join(paths.SESS_DIR, sid + ".json")
         self.epath = os.path.join(paths.SESS_DIR, sid + ".events.jsonl")
+
+    # ---- lo que se lee del disco al usarse
+    @property
+    def data(self):
+        if self._data is None:
+            with self.cond:
+                if self._data is None:
+                    try:
+                        with open(self.jpath, "r", encoding="utf-8") as f:
+                            self._data = json.load(f)["data"]
+                    except Exception as e:
+                        self._data = self._rebuild(e)
+        return self._data
+
+    @data.setter
+    def data(self, v):
+        self._data = v
+
+    @property
+    def events(self):
+        if self._events is None:
+            with self.cond:
+                if self._events is None:
+                    self._events = self._read_events()
+        return self._events
+
+    @events.setter
+    def events(self, v):
+        self._events = v
+
+    @property
+    def project(self):
+        """Id de su proyecto (sin leer la conversación entera)."""
+        return (self._data if self._data is not None else self._light).get("project") or None
+
+    @property
+    def project_info(self):
+        return (self._data if self._data is not None else self._light).get("project_info") or {}
+
+    def _rebuild(self, why):
+        """El archivo con los mensajes está dañado: se conserva una copia y se rehace con lo que se ve en el chat."""
+        copy = "%s.danado-%d" % (self.jpath[:-5], int(time.time()))
+        try:
+            if os.path.isfile(self.jpath):
+                shutil.copy2(self.jpath, copy)
+        except OSError:
+            pass
+        msgs = []
+        for e in self.events:
+            role = {"user": "user", "assistant_end": "assistant"}.get(e["t"])
+            if role and (e.get("text") or "").strip():
+                if msgs and msgs[-1]["role"] == role:
+                    msgs[-1]["content"] += "\n\n" + e["text"]
+                else:
+                    msgs.append({"role": role, "content": e["text"]})
+        if msgs:
+            _load_problem(tr("La conversación «%s» estaba dañada en el disco: se recuperó lo que se ve en el chat y se guardó una "
+                             "copia del archivo original.") % self.title)
+        else:
+            _load_problem(tr("No se pudo leer una conversación guardada (%s). Queda una copia en %s.") % (why, copy))
+        return {"messages": msgs, "allowed": [], "title_auto": None}
+
+    def _read_events(self):
+        """El registro del chat. Una línea a medias (corte de luz, disco lleno) se salta: antes, una sola ocultaba la
+        conversación entera. Se guarda una copia del original y el registro queda limpio."""
+        out, bad = [], 0
+        try:
+            with open(self.epath, "rb") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        e = json.loads(line)
+                        out.append(e) if isinstance(e, dict) and "t" in e else None
+                    except ValueError:
+                        bad += 1
+        except FileNotFoundError:
+            return out
+        except OSError as e:
+            _load_problem(tr("No se pudo leer la conversación «%s»: %s") % (self.title, e))
+            return out
+        out = _join_deltas(out)
+        # el número de cada evento es su posición: sin esto reintentar o volver a un mensaje cortaba la conversación por otro sitio
+        for k, e in enumerate(out):
+            e["i"] = k
+        try:         # (recién escrito: puede ser otra copia de Jayth a mitad de una línea; no se toca)
+            if bad and time.time() - os.path.getmtime(self.epath) > 10:
+                shutil.copy2(self.epath, "%s.danado-%d" % (self.epath[:-6], int(time.time())))
+                _write_atomic(self.epath, "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in out))
+                _load_problem(tr("La conversación «%s» tenía una parte dañada: se recuperó el resto y se guardó una copia del "
+                                 "archivo original.") % self.title)
+        except OSError:
+            pass
+        return out
 
     def meta(self):
         return {"id": self.id, "title": self.title, "created": self.created, "updated": self.updated, "busy": self.run is not None}
@@ -1116,36 +1445,70 @@ class Session:
             ev["i"] = len(self.events)
             ev["ts"] = round(time.time(), 2)
             self.events.append(ev)
-            try:
-                # el chat temporal vive solo en memoria; los avisos de avance en directo tampoco se guardan
-                if not self.temp and ev["t"] not in ("reading", "quiet"):
-                    with open(self.epath, "a", encoding="utf-8") as f:
-                        f.write(json.dumps(ev, ensure_ascii=False) + "\n")
-            except Exception:
-                pass
+            if not self.temp and ev["t"] not in LIVE_ONLY:       # el chat temporal vive solo en memoria
+                if not self._out:
+                    self._out_t = time.time()
+                self._out.append(ev)
+                # los trozos de texto se escriben juntos cada par de segundos; lo demás, al momento
+                if ev["t"] != "delta" or time.time() - self._out_t > 2:
+                    self._flush_events()
             self.updated = time.time()
             self.cond.notify_all()
         if ev["t"] in ("assistant_end", "tool_result", "turn_end", "user"):
             self.save()
 
+    def _flush_events(self):
+        """Escribe los eventos pendientes al final del registro. Si no se puede (disco lleno), siguen pendientes."""
+        with self.cond:
+            if not self._out or self.temp:
+                return
+            text = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in _join_deltas(self._out))
+            try:
+                with open(self.epath, "ab") as f:
+                    size = f.tell()
+                    try:
+                        f.write(text.encode("utf-8", "replace"))
+                        f.flush()
+                    except OSError:
+                        try:
+                            f.truncate(size)             # sin media línea al final
+                        except OSError:
+                            pass
+                        raise
+                self._out = []
+            except Exception as e:
+                _UNSAVED[self.id] = (self.title, e)
+
     def save(self):
-        if self.temp:
+        if self.temp or (self._data is None and not self._out):
             return
-        try:
-            tmp = self.jpath + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"id": self.id, "title": self.title, "created": self.created, "updated": self.updated, "data": self.data}, f, ensure_ascii=False)
-            os.replace(tmp, self.jpath)
-        except Exception:
-            pass
+        self._flush_events()
+        failed = bool(self._out)
+        for attempt in range(4):
+            try:
+                with self._save_lock:
+                    _write_atomic(self.jpath, json.dumps({"id": self.id, "title": self.title, "created": self.created,
+                                                          "updated": self.updated, "data": self.data}, ensure_ascii=False))
+                    _index_put(self)
+                if not failed:
+                    _UNSAVED.pop(self.id, None)
+                return
+            except RuntimeError:                         # el agente añadía algo a la conversación justo en ese instante
+                time.sleep(0.01)
+            except Exception as e:
+                _UNSAVED[self.id] = (self.title, e)
+                return
 
     def send(self, text, images=(), files=(), mode=None, attach_text=None, marker=None):
         """Lanza el agente en un hilo. files: rutas de documentos adjuntos (su texto se incluye en el mensaje);
         attach_text: el texto de los adjuntos ya preparado (al reenviar un mensaje anterior). Devuelve None o un mensaje de error."""
         if self.run is not None:
             return tr("El agente sigue trabajando en esta conversación.")
-        cfg = self._run_cfg(mode)
-        attach = attach_text if attach_text is not None else attachments_text(files)
+        try:
+            cfg = self._run_cfg(mode)
+        except NoFolder as e:
+            return str(e)
+        attach = attach_text if attach_text is not None else attachments_text(files, attach_limit(cfg, len(files or [])))
         if cfg["mode"] == "plan":
             self.data["plan"] = []
         with self.cond:                          # si Jayth se cerró a mitad de un turno, el chat sabe cómo acabó cada acción
@@ -1179,7 +1542,11 @@ class Session:
         """«Resumir ahora»: el modelo resume lo antiguo de la conversación para liberar memoria. None o un error."""
         if self.run is not None:
             return tr("El agente sigue trabajando en esta conversación.")
-        run = A.Run(self.data, self._run_cfg(), self.add_event, paths.IMG_DIR)
+        try:
+            cfg = self._run_cfg()
+        except NoFolder as e:
+            return str(e)
+        run = A.Run(self.data, cfg, self.add_event, paths.IMG_DIR)
         self.run = run
 
         def go():
@@ -1205,7 +1572,11 @@ class Session:
             if proj.get("instructions"):
                 extra += "\nInstrucciones del proyecto:\n" + proj["instructions"]
             cfg["custom_instructions"] = (cfg["custom_instructions"] + "\n\n" + extra).strip()
-            os.makedirs(proj["path"], exist_ok=True)
+            try:
+                os.makedirs(proj["path"], exist_ok=True)
+            except OSError:              # (trabajar en otra carpeta sería peor: el agente cambiaría lo que no es)
+                raise NoFolder(tr("La carpeta del proyecto «%s» no está disponible (%s). Si está en un disco externo o de red, "
+                                  "conéctalo y vuelve a intentarlo.") % (proj["name"], proj["path"]))
         if self.data.get("assistant"):       # la conversación usa un asistente: sus instrucciones y archivos de referencia
             from . import assistants as AS
             a = AS.get(self.data["assistant"], cfg)
@@ -1221,9 +1592,9 @@ class Session:
         cfg["_model_title"] = model_title(active_model(cfg)) if cfg["llm_mode"] == "local" else (cfg.get("external_model") or "")
         if cfg["llm_mode"] == "local":                   # qué control de razonamiento trae el modelo (el esfuerzo lo usa)
             am = active_model(cfg)
-            c = model_caps(am, compute=False) or {}
-            cfg["_think_style"] = c.get("think_style") or ""
-            cfg["_think_budget"] = think_budgets(c.get("params_b"), cfg["n_ctx"])
+            think_cfg(cfg)
+            # (si se comparte con la red, el motor pide clave también a Jayth: el suyo o el que quedó de otra sesión)
+            cfg["_local_key"] = LLM_MGR.key or (cfg.get("share_key") if cfg.get("share_model") else "") or ""
             if am:
                 cfg["_note_speed"] = lambda tps, mid=am.get("id"): note_speed(mid, tps)
         return cfg
@@ -1345,23 +1716,18 @@ class Session:
         self._forget_turn_state()
         with self.cond:
             del self.events[ev["i"]:]
-            try:
-                with open(self.epath, "w", encoding="utf-8") as f:
-                    for e in self.events:
-                        f.write(json.dumps(e, ensure_ascii=False) + "\n")
-            except Exception:
-                pass
+            self._rewrite_events()
         return self.send(ev["text"], ev.get("images") or [], attach_text=attach, marker=ev.get("marker"))
 
     # ---- volver a un mensaje anterior (editar, reintentar, rebobinar, ramificar)
     def _rewrite_events(self):
+        if self.temp:
+            return
         try:
-            if not self.temp:
-                with open(self.epath, "w", encoding="utf-8") as f:
-                    for e in self.events:
-                        f.write(json.dumps(e, ensure_ascii=False) + "\n")
-        except Exception:
-            pass
+            _write_atomic(self.epath, "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in _join_deltas(self.events)))
+            self._out = []
+        except Exception as e:
+            _UNSAVED[self.id] = (self.title, e)
 
     def _user_event(self, ev_i):
         if not (0 <= ev_i < len(self.events)) or self.events[ev_i]["t"] != "user":
@@ -1447,46 +1813,141 @@ class Session:
                 self._rewrite_events()
 
     def search_text(self):
-        """Texto de la conversacion para el buscador (titulo + mensajes)."""
-        parts = [self.title]
-        for e in self.events:
-            if e["t"] in ("user", "assistant_end"):
-                parts.append(e.get("text") or "")
-        return "\n".join(parts).lower()
+        """Texto de la conversacion para el buscador (titulo + mensajes). De una que no se ha abierto se lee solo eso, sin
+        dejarla entera en memoria."""
+        evs = self._events
+        try:
+            st = None if evs is not None else os.stat(self.epath)
+            key = (self.title, len(evs)) if evs is not None else (self.title, st.st_mtime_ns, st.st_size)
+        except OSError:
+            return self.title.lower()
+        if self._search is None or self._search[0] != key:
+            parts = [self.title]
+            if evs is not None:
+                parts += [e.get("text") or "" for e in evs if e["t"] in ("user", "assistant_end")]
+            else:
+                try:
+                    with open(self.epath, "rb") as f:
+                        for line in f:
+                            if line.startswith((b'{"t": "user"', b'{"t": "assistant_end"')):
+                                try:
+                                    parts.append(json.loads(line).get("text") or "")
+                                except ValueError:
+                                    pass
+                except OSError:
+                    pass
+            self._search = (key, "\n".join(parts).lower())
+        return self._search[1]
 
     def delete(self):
         if self.run:
             self.run.request_stop()
         SESSIONS.pop(self.id, None)
+        _UNSAVED.pop(self.id, None)
+        INDEX.pop(self.id, None)
         LLM_MGR.slot_forget(self.id)
-        for fp in (self.jpath, self.epath):
-            try:
-                os.remove(fp)
-            except OSError:
-                pass
+        with self.cond:
+            self._events, self._out = list(self._events or []), []
+            self._data = self._data if self._data is not None else {"messages": [], "allowed": []}
+        self.temp = True                         # lo que aún llegue del agente al detenerse no vuelve a crear los archivos
+        try:                                     # con ella se van las copias de sus archivos dañados y las de «Deshacer»
+            for fn in os.listdir(paths.SESS_DIR):
+                if fn.startswith(self.id + "."):
+                    try:
+                        os.remove(os.path.join(paths.SESS_DIR, fn))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        from . import harness
+        harness.drop_snapshots(self.id)
 
 
 SESSIONS = {}
+# Ficha de cada conversación (título, fechas, proyecto) con el tamaño y la fecha de su archivo: al arrancar no hace falta
+# leerlas enteras. Si falta o no coincide se lee la conversación y se rehace: perder este archivo no pierde nada.
+INDEX = {}
+_INDEX_FILE = os.path.join(paths.SESS_DIR, "indice.lista")
+_INDEX_T = [0.0]
+
+
+def _index_put(s, light=None):
+    st = os.stat(s.jpath)
+    INDEX[s.id] = {"sig": [st.st_mtime_ns, st.st_size], "title": s.title, "created": s.created, "updated": s.updated,
+                   "project": s.project, "project_info": s.project_info}
+    if time.time() - _INDEX_T[0] > 60:
+        save_index()
+
+
+def save_index():
+    _INDEX_T[0] = time.time()
+    try:
+        _write_atomic(_INDEX_FILE, json.dumps({"v": 1, "s": dict(INDEX)}, ensure_ascii=False))
+    except Exception:
+        pass
 
 
 def load_sessions():
-    for fn in os.listdir(paths.SESS_DIR):
-        if fn.endswith(".json"):
+    try:
+        with open(_INDEX_FILE, "r", encoding="utf-8") as f:
+            idx = json.load(f)
+        idx = idx["s"] if idx.get("v") == 1 else {}
+    except Exception:
+        idx = {}
+    INDEX.clear()
+    _INDEX_T[0] = time.time()
+    fresh = 0
+    for ent in list(os.scandir(paths.SESS_DIR)):
+        if not ent.name.endswith(".json"):
+            continue
+        sid = ent.name[:-5]
+        try:
+            st = os.stat(ent.path)
+        except OSError:
+            continue
+        c = idx.get(sid)
+        if isinstance(c, dict) and c.get("sig") == [st.st_mtime_ns, st.st_size]:
+            s = Session(sid, c["title"], c["created"], light=c)
+            s.updated = c["updated"]
+            INDEX[sid] = c
+        else:
+            fresh += 1
             try:
-                with open(os.path.join(paths.SESS_DIR, fn), "r", encoding="utf-8") as f:
+                with open(ent.path, "r", encoding="utf-8") as f:
                     j = json.load(f)
-                s = Session(j["id"], j["title"], j["created"], j["data"])
+                d = j["data"]
+                s = Session(j["id"], j["title"], j["created"], light={"project": d.get("project"), "project_info": d.get("project_info")})
                 s.updated = j.get("updated", s.created)
-                if os.path.isfile(s.epath):
-                    with open(s.epath, "r", encoding="utf-8") as f:
-                        s.events = [json.loads(l) for l in f if l.strip()]
-                    # el número de cada evento es su posición: los avisos en directo no se guardan pero ocupaban número,
-                    # y sin esto reintentar o volver a un mensaje cortaba la conversación por otro sitio
-                    for k, e in enumerate(s.events):
-                        e["i"] = k
-                SESSIONS[s.id] = s
-            except Exception:
-                continue
+                _index_put(s)
+            except Exception as e:               # archivo dañado: antes la conversación desaparecía sin decir nada
+                s = Session(sid, tr("Conversación recuperada"), st.st_mtime)
+                s._events = None
+                s._data = s._rebuild(e)
+                if not s._data["messages"]:      # nada que enseñar: queda solo la copia (y no se avisa en cada arranque)
+                    try:
+                        os.remove(ent.path)
+                    except OSError:
+                        pass
+                    continue
+                first = next((m["content"] for m in s._data["messages"] if m["role"] == "user"), "")
+                s.title = re.sub(r"\s+", " ", first).strip()[:48] or s.title
+                s.save()
+        SESSIONS[s.id] = s
+    if fresh or len(idx) != len(INDEX):
+        save_index()
+    threading.Thread(target=_housekeeping, daemon=True).start()
+
+
+def _housekeeping():
+    """Limpieza de fondo al arrancar: copias para deshacer y consumo de hace mucho (nadie los limpiaba)."""
+    time.sleep(20)
+    try:
+        from . import harness, consumo
+        # (también las que están en el disco aunque no se hayan podido cargar: sus copias siguen haciendo falta)
+        harness.prune_snapshots(set(SESSIONS) | {n.split(".")[0] for n in os.listdir(paths.SESS_DIR)})
+        consumo.prune()
+    except Exception:
+        pass
 
 
 def new_session(project_id=None, temp=False):
@@ -1521,14 +1982,14 @@ def recover_projects():
     cfg = SET.snapshot()
     projs = {p["id"]: p for p in cfg["projects"]}
     for s in list(SESSIONS.values()):        # conversaciones de antes de esto: se les anota su proyecto una vez
-        p = projs.get(s.data.get("project"))
-        if p and not s.temp and s.data.get("project_info") != _project_info(p):
+        p = projs.get(s.project)
+        if p and not s.temp and s.project_info != _project_info(p):
             s.data["project_info"] = _project_info(p)
             s.save()
     have = set(projs) | set(cfg.get("projects_removed") or [])
     found = {}
     for s in sorted(SESSIONS.values(), key=lambda s: s.created):
-        pid, info = s.data.get("project"), s.data.get("project_info") or {}
+        pid, info = s.project, s.project_info
         if not pid or pid in have or pid in found or s.temp:
             continue
         path = info.get("path") or ""
@@ -1540,8 +2001,8 @@ def recover_projects():
             SET.v["projects"] = SET.v["projects"] + [p for k, p in found.items() if k not in {x["id"] for x in SET.v["projects"]}]
             SET._save()
         for s in list(SESSIONS.values()):    # las demás conversaciones de esos proyectos también quedan anotadas
-            p = found.get(s.data.get("project"))
-            if p and not s.temp and s.data.get("project_info") != _project_info(p):
+            p = found.get(s.project)
+            if p and not s.temp and s.project_info != _project_info(p):
                 s.data["project_info"] = _project_info(p)
                 s.save()
     return [p["name"] for p in found.values()]
@@ -1549,7 +2010,7 @@ def recover_projects():
 
 def sessions_for(project_id=None):
     """Conversaciones del modo Chat (project_id=None) o de un proyecto."""
-    return [s for s in sorted_sessions() if (s.data.get("project") or None) == (project_id or None) and not s.temp]
+    return [s for s in sorted_sessions() if s.project == (project_id or None) and not s.temp]
 
 
 def sorted_sessions():
@@ -1577,6 +2038,9 @@ def gpu_info_from_log(text):
         if m:
             devs.append(m.group(1).strip())
     info = {"devices": devs}
+    rpc = {m.group(1).strip(): int(m.group(2)) << 20 for m in re.finditer(r"using device RPC\S* \(([^)]+)\).*?- (\d+) MiB free", text)}
+    if rpc:
+        info["rpc"] = rpc                       # lo que prestan los otros equipos de la red
     m = list(re.finditer(r"offloaded (\d+)/(\d+) layers to GPU", text))
     if m:
         info["layers"] = (int(m[-1].group(1)), int(m[-1].group(2)))
@@ -1592,17 +2056,33 @@ class LLM:
         self.gpu_info = {}            # qué gráfica y cuántas capas usa el modelo encendido
         self.gpu_events = []          # avisos para la ventana (se vuelve al procesador…)
         self._gpu_key = ""
+        self.key = ""                 # clave que pide el motor en marcha (solo cuando se comparte con la red)
+        self.share_note = ""          # por qué no se pudo compartir
+        self._no_moe = ""             # motor y modelo con los que la caché de expertos no arrancó
+        self._ext = {}                # último estado del servicio por API: {"k", "t", "st"}
+
+    OTHER = -1                        # en ese puerto contesta otro programa, no llama-server
 
     def _health(self, port):
+        """200 (listo), 503 (cargando), OTHER (ahí hay otro programa) o None (no contesta nadie)."""
         try:
             c = http.client.HTTPConnection("127.0.0.1", port, timeout=1.5)
-            c.request("GET", "/health")
-            r = c.getresponse()
-            r.read()
-            c.close()
-            return r.status
+            try:
+                c.request("GET", "/health")
+                r = c.getresponse()
+                body = r.read(4000)
+            finally:
+                c.close()
+        except (http.client.HTTPException, ValueError):
+            return self.OTHER                    # contestó algo que ni siquiera es HTTP
         except Exception:
             return None
+        try:                                     # llama-server contesta {"status": "ok"} o {"error": {"message": "Loading model"…}}
+            d = json.loads(body)
+            ok = isinstance(d, dict) and ("status" in d or "error" in d)
+        except ValueError:
+            ok = False
+        return r.status if ok and r.status in (200, 503) else self.OTHER
 
     def status(self):
         cfg = SET.snapshot()
@@ -1612,30 +2092,69 @@ class LLM:
         mine = self.proc is not None and self.proc.poll() is None
         if h == 200:
             return {"state": "ready", "external": not mine, "warm": self.warm}
-        if h == 503 or (mine and h is None):
+        if h == 503 or (mine and h != 200):
             return {"state": "loading"}
         if self.proc is not None and self.proc.poll() not in (None, 0):
             return {"state": "off", "error": tr("El modelo se cerró (código %s). Revisa el registro.") % self.proc.poll()}
         return {"state": "off"}
 
+    # cada cuánto se vuelve a preguntar a un servicio por API si está (la ventana lo mira cada pocos segundos): uno en la nube,
+    # rara vez; un servidor propio se puede encender o apagar en cualquier momento
+    ASK_CLOUD, ASK_OWN, ASK_AGAIN = 180.0, 15.0, 5.0
+
     def _external_status(self, cfg):
+        url = (cfg.get("external_url") or "").rstrip("/")
+        k, now, last = (url, cfg.get("external_key") or ""), time.time(), self._ext
+        if last.get("k") == k and now - last["t"] < last["for"]:
+            return dict(last["st"])
+        own = A.API.is_local(url)
+        st = self._ask_external(url, k[1])
+        wait = (self.ASK_OWN if own else self.ASK_CLOUD) if st["state"] == "ready" else self.ASK_AGAIN if own else self.ASK_OWN
+        self._ext = {"k": k, "t": now, "for": wait, "st": st}
+        return dict(st)
+
+    def _ask_external(self, url, key):
         import urllib.request, urllib.error
         try:
-            req = urllib.request.Request(cfg["external_url"].rstrip("/") + "/models",
-                                         headers={"Authorization": "Bearer " + (cfg["external_key"] or "local")})
-            urllib.request.urlopen(req, timeout=4).read(200)
+            req = urllib.request.Request(url + "/models", headers={"Authorization": "Bearer " + (key or "local")})
+            with A.API._open(req, 4) as r:
+                r.read(200)
             return {"state": "ready", "external": True}
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):
                 return {"state": "off", "external": True, "error": tr("El servicio rechazó la clave de API (HTTP %d).") % e.code}
             return {"state": "ready", "external": True}      # contesta, aunque no ofrezca la lista de modelos
-        except Exception as e:
+        except Exception:
             return {"state": "off", "external": True, "error": tr("Servidor externo no disponible")}
 
-    def command(self, cfg=None):
+    def _moe_cache(self, cfg, m):
+        """Argumentos para que la gráfica guarde los expertos más usados de un modelo por expertos que no cabe entero en ella
+        ([] si no toca). Solo si el motor instalado sabe hacerlo y el usuario no reparte el modelo a su manera."""
+        if self.cpu_only or not gpu_engine(cfg) or cfg.get("backend") == "metal" or int(cfg["gpu_layers"]) >= 0 or rpc_list(cfg):
+            return []
+        if self._no_moe == "%s|%s" % (cfg["llama_exe"], m.get("path")) or \
+                re.search(r"moe|-ot\b|override-tensor|--fit", str(cfg.get("llama_extra_args") or "")):
+            return []
+        from . import ajuste
+        how = ajuste.engine_caps(cfg["llama_exe"]).get("moe")
+        c = model_caps(m, compute=False) or {}
+        if not how or not c.get("active_b") or c["active_b"] > 0.6 * float(c.get("params_b") or 0):
+            return []
+        GB = 1 << 30
+        vram = int(_hardware().get("vram") or 0)
+        kv = (int(c.get("kv") or 0) * _KV_BYTES.get(kv_type(cfg, m), 2.0) + 2048) * effective_ctx(cfg, m)
+        if not vram or _model_weight(cfg, m) + kv <= vram - GB:
+            return []                               # cabe entero: ya va todo en la gráfica
+        if how == "fit":
+            return ["--moe-cache-fit"]              # el motor calcula cuánto, según la memoria libre
+        # sin ese cálculo: los expertos en la RAM, lo demás en la gráfica y, de lo que quede en ella, la mitad para guardarlos
+        return ["--cpu-moe", "-ngl", "999", "--moe-cache-mib", str(int(max(512 << 20, (vram - GB - kv) / 2)) >> 20)]
+
+    def command(self, cfg=None, share=False):
+        """La orden para encender el modelo. share: abierto a la red (start() le pone clave; sin ella no se abre nunca)."""
         cfg = cfg or SET.snapshot()
         m = active_model(cfg) or {}
-        cmd = [cfg["llama_exe"], "-m", m.get("path", ""), "--host", "127.0.0.1", "--port", str(cfg["llm_port"]),
+        cmd = [cfg["llama_exe"], "-m", m.get("path", ""), "--host", "0.0.0.0" if share else "127.0.0.1", "--port", str(cfg["llm_port"]),
                "-t", str(cfg["threads"]), "-c", str(effective_ctx(cfg, m)), "--jinja", "--no-warmup",
                "-np", "1",                       # una sola ranura: todo el contexto disponible y la cache de prompt siempre se reutiliza
                "-b", str(cfg["batch_size"])]
@@ -1654,11 +2173,12 @@ class LLM:
                 try:
                     from . import ajuste
                     fit = ajuste.engine_caps(cfg["llama_exe"]).get("fit", True)
+                    moe = self._moe_cache(cfg, m)
                 except Exception:
-                    fit = True
+                    fit, moe = True, []
                 # reparte capas (y expertos) entre la gráfica y la RAM según la memoria libre; un motor antiguo sin
                 # --fit: todas a la gráfica (si no caben, falla y se vuelve al procesador)
-                cmd += ["--fit", "on"] if fit else ["-ngl", "999"]
+                cmd += moe or (["--fit", "on"] if fit else ["-ngl", "999"])
         fa = cfg["flash_attn"]
         kt = kv_type(cfg, m)
         if kt != "f16":
@@ -1716,12 +2236,16 @@ class LLM:
         sid = re.sub(r"[^\w-]", "", str(sid))
         return os.path.join(SLOT_DIR, sid + ".bin"), os.path.join(SLOT_DIR, sid + ".json")
 
+    def headers(self):
+        """Cabeceras de las peticiones de Jayth a su propio motor."""
+        return dict({"Content-Type": "application/json"}, **({"Authorization": "Bearer " + self.key} if self.key else {}))
+
     def _slot_call(self, action, sid, timeout):
         cfg = SET.snapshot()
         c = http.client.HTTPConnection("127.0.0.1", int(cfg["llm_port"]), timeout=timeout)
         try:
             c.request("POST", "/slots/0?action=" + action, json.dumps({"filename": os.path.basename(self._slot_files(sid)[0])}).encode("utf-8"),
-                      {"Content-Type": "application/json"})
+                      self.headers())
             r = c.getresponse()
             body = r.read()
             return json.loads(body) if r.status == 200 else None
@@ -1920,12 +2444,14 @@ class LLM:
                 return
             self.slot_other()
             cfg = session._run_cfg() if session is not None else SET.snapshot()
+            if session is None:
+                cfg = think_cfg(dict(cfg, n_ctx=effective_ctx(cfg)))
             groups = list((session.data.get("tool_groups") or []) if session is not None else [])
             payload = {"model": "local", "stream": False, "max_tokens": 1, "cache_prompt": True, "temperature": 0,
                        "messages": [{"role": "system", "content": A.system_prompt(cfg, session.data.get("_sys") if session is not None else None)},
                                     {"role": "user", "content": "hola"}],
-                       "tools": A.tool_schemas(cfg, groups), "chat_template_kwargs": {"enable_thinking": effort_of(cfg) != "low",
-                                                                                       "reasoning_effort": effort_of(cfg)}}
+                       "tools": A.tool_schemas(cfg, groups),      # (los mismos argumentos de la plantilla que usará el agente)
+                       "chat_template_kwargs": A.local_think(effort_of(cfg), cfg["_think_style"], None, cfg["_think_levels"])[0]}
             # las mismas instrucciones y herramientas ya se leyeron otra vez con este modelo: se recuperan del disco
             import hashlib
             base = "base_" + hashlib.sha1(json.dumps([payload["messages"], payload["tools"], payload["chat_template_kwargs"]],
@@ -1937,7 +2463,7 @@ class LLM:
             c.connect()
             c.sock.settimeout(None)
             self._warm_sock = c.sock
-            c.request("POST", "/v1/chat/completions", json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json"})
+            c.request("POST", "/v1/chat/completions", json.dumps(payload).encode("utf-8"), self.headers())
             # la respuesta llega cuando el motor termina de leer. Se espera a trozos cortos para poder ceder el paso:
             # cerrar el enchufe desde otro hilo no despierta en Windows una lectura bloqueada
             import socket
@@ -2006,12 +2532,42 @@ class LLM:
         if key != self._gpu_key:                     # otro modelo u otro motor: se vuelve a intentar con la gráfica
             self.cpu_only, self.gpu_note, self._gpu_key = False, "", key
         self.gpu_info = {}
-        cmd = self.command(cfg)
+        port = self._free_port(int(cfg["llm_port"]))
+        if port != int(cfg["llm_port"]):             # ese puerto lo usa otro programa: se toma el siguiente libre
+            SET.update({"llm_port": port})
+            cfg = SET.snapshot()
+        self.key = share_key() if cfg.get("share_model") else ""
+        if self.key:                                 # por el entorno y no en la orden: así no la ven los demás programas
+            env["LLAMA_API_KEY"] = self.key
+        cmd = self.command(cfg, share=bool(self.key))
         self.proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                      cwd=bindir, env=env, **osys.popen_kwargs())
         self._slots_on, self.slot_sid, self.slot_fresh, self.slot_tokens, self.slot_saved = "--slot-save-path" in cmd, "", False, 0, 0
         threading.Thread(target=self._watch_load, args=(self.proc, cfg), daemon=True).start()
         return None
+
+    @staticmethod
+    def _free_port(port):
+        """`port`, o el siguiente en el que no escuche nadie."""
+        import socket
+        for p in range(port, min(port + 40, 65536)):
+            try:
+                socket.create_connection(("127.0.0.1", p), 0.4).close()
+            except OSError:
+                return p
+        return port
+
+    def _asks_key(self, port):
+        """¿El motor abierto a la red rechaza de verdad a quien no trae la clave?"""
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                c.request("GET", "/props")
+                return c.getresponse().status in (401, 403)
+            finally:
+                c.close()
+        except Exception:
+            return False
 
     def _watch_load(self, proc, cfg):
         """Mientras se carga el modelo: si la gráfica falla (sin memoria, controlador…), se vuelve a encender en el
@@ -2032,6 +2588,11 @@ class LLM:
                         self.proc = None
                         self.start()
                         return
+                k = "%s|%s" % (cfg["llama_exe"], (active_model(cfg) or {}).get("path"))
+                if code != 0 and any(str(a).startswith("--moe-cache") for a in proc.args or []) and self._no_moe != k:
+                    self._no_moe, self.proc = k, None      # sin la caché de expertos, antes de dar por perdida la gráfica
+                    self.start()
+                    return
                 if code != 0 and cfg["backend"] in ("cuda", "vulkan", "metal") and not self.cpu_only:
                     text = self.tail(200) if hasattr(self, "tail") else ""
                     if GPU_FAIL.search(text or ""):
@@ -2042,9 +2603,17 @@ class LLM:
                         self.start()
                 return
             if self._health(port) == 200:
+                if self.key and not self._asks_key(port):          # abierto a la red y sin clave: se cierra ahora mismo
+                    self.stop()
+                    self.share_note = tr("El motor instalado no admite clave: actualízalo para compartir el modelo.")
+                    SET.update({"share_model": False})
+                    self.start()
+                    return
                 try:
                     with open(self.log, "r", encoding="utf-8", errors="replace") as f:
                         self.gpu_info = gpu_info_from_log(f.read(2_000_000))
+                    if self.gpu_info.get("rpc"):
+                        SET.update({"rpc_mem": dict(SET.snapshot().get("rpc_mem") or {}, **self.gpu_info["rpc"])})
                 except OSError:
                     pass
                 return
@@ -2063,6 +2632,7 @@ class LLM:
             except Exception:
                 pass
         self.proc = None
+        self.key = ""
         self.warm = ""
         self._slots_on, self.slot_sid, self.slot_fresh, self.slot_tokens, self.slot_saved = False, "", False, 0, 0
 
@@ -2214,6 +2784,34 @@ class RpcHost:
 RPC_HOST = RpcHost()
 
 
+# ---------------------------------------------------------------- compartir el modelo con otros Jayth de la red
+def share_key():
+    """La clave para usar el modelo de este equipo desde otro (en la bóveda; se crea la primera vez)."""
+    k = SET.snapshot().get("share_key") or ""
+    if not k:
+        import secrets
+        k = "jayth-" + secrets.token_urlsafe(24)
+        SET.update({"share_key": k})
+    return k
+
+
+def share_info(cfg=None):
+    """Para la fila de Ajustes: {'on': ¿se está compartiendo ahora?, 'urls': direcciones que poner en el otro equipo, 'key':
+    su clave, 'why': por qué no, si se pidió y no se está compartiendo}."""
+    cfg = cfg or SET.snapshot()
+    want, on = bool(cfg.get("share_model")), bool(LLM_MGR.mine() and LLM_MGR.key)
+    why = ""
+    if want and not on:
+        why = tr("Estás usando un modelo por API: solo se comparten los de este equipo.") if cfg.get("llm_mode") == "external" else \
+            tr("Se compartirá cuando enciendas el modelo.") if not LLM_MGR.mine() else tr("Se compartirá al volver a encender el modelo.")
+    elif not want:
+        why = LLM_MGR.share_note
+    urls = ["http://%s:%d/v1" % (ip, int(cfg["llm_port"])) for ip in RpcHost.addresses()] if want else []
+    if want and not urls:
+        why = why or tr("Este equipo no está conectado a ninguna red.")
+    return {"on": on and bool(urls), "urls": urls, "key": share_key() if want else "", "why": why}
+
+
 def shutdown():
     from . import harness
     for s in SESSIONS.values():
@@ -2221,36 +2819,57 @@ def shutdown():
             s.run.request_stop()
     LLM_MGR.stop()
     RPC_HOST.stop()
-    try:                                        # el proceso de las voces naturales y el servidor de voz (si se usaron)
-        from . import voice, voces
-        voice.KOKORO.close()
-        voces.LLAMA.close()
-    except Exception:
-        pass
+    # los programas auxiliares que haya abierto este Jayth (voces, dictado, música, buscador): cada uno, por su propio
+    # proceso. Antes el buscador (~1 GB) y el de música (5-16 GB) seguían ocupando memoria después de cerrar
+    for mod, obj, fn in (("voice", "KOKORO", "close"), ("voice", "DICTATION", "close"), ("voces", "LLAMA", "close"),
+                         ("musica", "SERVER", "close"), ("conocimiento", "ENGINE", "stop")):
+        m = sys.modules.get(__package__ + "." + mod)
+        try:
+            if m is not None:                   # si no se cargó, no abrió nada
+                getattr(getattr(m, obj), fn)()
+        except Exception:
+            pass
     harness.bg_stop_all()
     harness.mcp_stop_all()
+    for s in list(SESSIONS.values()):           # lo último que quedara por escribir
+        if s._out:
+            s.save()
+    save_index()
 
 
 TEXT_LIMIT = 40000
 
 
-def attachments_text(files):
-    """Texto de los documentos adjuntos para incluirlo en el mensaje (con su nombre como encabezado)."""
+def attach_limit(cfg, n):
+    """Caracteres que se incluyen de cada adjunto: entre todos, hasta un tercio de lo que cabe en la conversación."""
+    from . import capacidad
+    return int(max(4000, min(400000, capacidad.contexto(cfg) * capacidad.CHARS_PER_TOKEN / 3 / max(1, n))))
+
+
+def attachments_text(files, limit=TEXT_LIMIT):
+    """Texto de los documentos adjuntos para incluirlo en el mensaje (con su nombre como encabezado). De cada uno, `limit`
+    caracteres como mucho; si no cabe entero se dice y se explica cómo leer el resto (antes se cortaba sin avisar, y el
+    agente contestaba como si lo hubiera leído todo)."""
     from . import harness
     out = []
     for p in files or []:
-        name = os.path.basename(p)
+        name, more = os.path.basename(p), ""
         try:
             if os.path.splitext(p)[1].lower() in (".docx", ".docm", ".pptx", ".xlsx", ".xlsm", ".pdf"):
-                txt = harness.read_document(p, TEXT_LIMIT)
+                txt = harness.read_document(p, limit + 1)
+                if len(txt) > limit:
+                    more = "solo se ve el principio de este documento: lee el resto con read_document"
             else:
                 with open(p, "rb") as f:
-                    raw = f.read(TEXT_LIMIT * 2)
+                    raw = f.read(limit * 4 + 4)
                 if b"\0" in raw[:4096]:
                     txt = "(archivo binario: no se puede leer como texto; ruta %s)" % p
                 else:
-                    txt = raw.decode("utf-8", "replace")[:TEXT_LIMIT]
+                    txt = raw.decode("utf-8", "replace")
+                    if len(txt) > limit:
+                        txt = txt[:limit].rsplit("\n", 1)[0] if "\n" in txt[:limit] else txt[:limit]
+                        more = "solo se ve hasta la línea %d: lee el resto con read_file desde ahí" % (txt.count("\n") + 1)
         except Exception as e:
             txt = "(no se pudo leer: %s)" % e
-        out.append("### %s\nRuta: %s\n```\n%s\n```" % (name, p, txt))
+        out.append("### %s\nRuta: %s\n```\n%s\n```%s" % (name, p, txt[:limit], "\n(Cortado: %s.)" % more if more else ""))
     return "\n\n".join(out)

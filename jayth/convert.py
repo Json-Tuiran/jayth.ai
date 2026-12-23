@@ -9,9 +9,9 @@
 - Ollama, LM Studio y Magnitude guardan sus modelos en GGUF: se usan tal cual, sin copiarlos.
 - AWQ, GPTQ, EXL2, ONNX o MLX ya cuantizados no los lee llama.cpp: se explica que motor los ejecuta (servidor externo).
 """
-import os, re, sys, json, glob, time, shutil, platform, subprocess, threading
+import os, re, json, glob, time, shutil, platform, subprocess
 from . import paths, osys
-from .provision import download, extract_archive, get_json, Cancelled, pretty_name
+from .provision import download, extract_archive, Cancelled, pretty_name
 from . import i18n
 from .i18n import tr
 

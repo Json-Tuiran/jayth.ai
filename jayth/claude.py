@@ -11,7 +11,7 @@ contexto: con ella el esfuerzo elegido en Jayth era decoración y cada paso de u
 
 Recibe y devuelve lo mismo que agent.llm_stream (formato OpenAI), así el resto de Jayth no cambia. Lo que un modelo no
 admite (p. ej. el esfuerzo en los antiguos) se aprende de su error 400 y deja de enviarse."""
-import re, json, time, threading, http.client, urllib.parse
+import re, json, time, threading, urllib.parse
 
 HOSTS = ("api.anthropic.com",)
 VERSION = "2023-06-01"
@@ -159,22 +159,25 @@ def learn(model, error):
 
 
 def _stream_once(base, key, payload, holder, on_delta, err):
-    u = urllib.parse.urlparse(base)
-    from .agent import tls_context
-    if u.scheme == "https":
-        conn = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=10, context=tls_context())
-    else:                                       # (un intermediario local o las pruebas)
-        conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=10)
+    from . import apis
+    conn, prefix, via = apis.connection(base)   # (por el proxy del sistema, si lo hay)
     holder["conn"] = conn
     body, extra = body_for(payload)
     try:
         conn.connect()
         conn.sock.settimeout(None)
         holder["sock"] = conn.sock
+        if holder.get("stop") is not None and holder["stop"].is_set():
+            raise ConnectionAbortedError("stop")   # «Parar» llegó mientras se conectaba
         heads = dict({"Content-Type": "application/json", "x-api-key": key or "", "anthropic-version": VERSION,
-                      "Accept": "text/event-stream"}, **extra)
-        conn.request("POST", "/v1/messages", json.dumps(body).encode("utf-8"), heads)
-        resp = conn.getresponse()
+                      "Accept": "text/event-stream"}, **dict(extra, **via))
+        conn.request("POST", prefix + "/v1/messages", json.dumps(body).encode("utf-8"), heads)
+        try:
+            resp = conn.getresponse()
+        except Exception:
+            if holder.get("cut"):                     # aún no había contestado nada y Jayth dejó de esperar
+                return {"content": "", "reasoning": "", "tool_calls": [], "finish": "cut", "timings": None, "usage": None, "headers": {}}
+            raise
         if resp.status != 200:
             body = resp.read(4000).decode("utf-8", "replace")
             try:
@@ -182,7 +185,7 @@ def _stream_once(base, key, payload, holder, on_delta, err):
             except TypeError:                         # un tipo de error que no admite esos datos
                 raise err("HTTP %d: %s" % (resp.status, body[:2000]))
         rl = {k.lower(): v for k, v in resp.getheaders() if "ratelimit" in k.lower() or k.lower() == "retry-after"}
-        blocks, content, reasoning = {}, [], []
+        blocks, content, reasoning, closed, ended, plain = {}, [], [], set(), False, []
         usage, out_tok, finish = {}, 0, None
         holder["rx"], holder["rx_n"], holder["t_gen"] = time.time(), 0, None
 
@@ -204,6 +207,8 @@ def _stream_once(base, key, payload, holder, on_delta, err):
                 break
             line = line.decode("utf-8", "replace").strip()
             if not line.startswith("data:"):
+                if line[:1] in "{[" and line and len(plain) < 50:     # contestó sin flujo: quizá un error dentro de un 200
+                    plain.append(line)
                 continue
             try:
                 ev = json.loads(line[5:].strip())
@@ -241,12 +246,14 @@ def _stream_once(base, key, payload, holder, on_delta, err):
                     seen()
             elif t == "content_block_stop":
                 b = blocks.get(ev.get("index"))
+                closed.add(ev.get("index"))
                 if b is not None and b.get("type") == "tool_use":
                     try:
                         b["input"] = json.loads(b.get("_json") or "{}")
                     except ValueError:
                         b["input"] = {"_raw": b.get("_json") or ""}
             elif t == "message_delta":
+                ended = ended or bool((ev.get("delta") or {}).get("stop_reason"))
                 finish = FINISH.get((ev.get("delta") or {}).get("stop_reason"), (ev.get("delta") or {}).get("stop_reason")) or finish
                 out_tok = int((ev.get("usage") or {}).get("output_tokens") or out_tok)
             elif t == "error":
@@ -257,10 +264,19 @@ def _stream_once(base, key, payload, holder, on_delta, err):
                 except TypeError:
                     raise err("%s: %s" % (e.get("type", "error"), e.get("message", "")))
             elif t == "message_stop":
+                ended = True
                 break
+        if plain and not blocks:
+            text = "\n".join(plain)
+            if '"error"' in text:
+                raise err("HTTP 200: %s" % text[:2000])
+        if not ended and finish != "cut":
+            finish = "broken"                             # la conexión se cerró sin su final: lo último puede estar a medias
         raw = []
         calls = []
         for k in sorted(blocks):
+            if not ended and k not in closed:             # un bloque a medias (sin firma, sin sus datos): Claude lo rechazaría
+                continue                                  # si se le devolviera, y una acción así no se ejecuta
             b = {x: y for x, y in blocks[k].items() if x != "_json"}
             raw.append(b)
             if b.get("type") == "tool_use":

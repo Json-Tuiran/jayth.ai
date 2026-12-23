@@ -18,10 +18,13 @@ _QUOTA = re.compile(r"insufficient[_ ]quota|exceeded your current quota|quota ex
 _BUSY = re.compile(r"overload|high demand|unavailable|capacity|try again later|temporarily|busy|no instances|"
                    r"service is currently|loading model|model is loading", re.I)
 _RATE = re.compile(r"rate[ _-]?limit|too many requests|requests per (minute|second)|tokens per minute|rpm|tpm", re.I)
-_CTX = re.compile(r"context[_ ]length|context window|maximum context|too many tokens|prompt is too long|input is too long|"
-                  r"exceeds the (maximum|context)|max_tokens.*exceed", re.I)
+_CTX = re.compile(r"context[_ ]length|context window|context size|maximum context|too many tokens|prompt is too long|input is too long|"
+                  r"exceeds the (maximum|context)|max_tokens.*exceed|request too large|exceed_context_size", re.I)
 _MODEL = re.compile(r"model[^.]{0,40}(not found|does not exist|not available|unknown|no access|not supported)|"
                     r"no such model|invalid model|model_not_found|is not found for api version", re.I)
+
+
+_TOO_BIG = re.compile(r"request too large|request (entity|body) too large", re.I)
 
 
 def message(body):
@@ -83,6 +86,8 @@ def kind(status, body=""):
     text = message(body) + " " + (body if isinstance(body, str) else "")
     s = int(status or 0)
     w = hinted_wait(body)
+    if s == 413 or (s in (400, 429) and _TOO_BIG.search(text)):       # una sola petición ya pasa del límite por minuto
+        return "context"                          # (Groq: «Limit 8000, Requested 17342»): esperar no sirve, hay que enviar menos
     if s == 429 and w is not None and w <= 120:   # un límite por minuto (aunque hable de «cuota»): esperar lo que dice
         return "rate"
     if s in (401, 403) and not _QUOTA.search(text):
