@@ -351,9 +351,9 @@ class Conversaciones(Ajustes):
     def test_adjuntos_cortados_lo_dicen(self):
         p = escribe(os.path.join(carpeta(), "largo.txt"), "\n".join("línea %d" % i for i in range(5000)))
         t = core.attachments_text([p], 2000)
-        self.assertIn("Cortado", t)
+        self.assertIn("Aviso de Jayth", t)
         self.assertIn("read_file", t)
-        self.assertNotIn("Cortado", core.attachments_text([p], 10 ** 6))
+        self.assertNotIn("Aviso de Jayth", core.attachments_text([p], 10 ** 6))
 
 
     def test_la_limpieza_no_toca_las_copias_de_una_conversacion_que_no_cargo(self):

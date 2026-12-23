@@ -1,10 +1,19 @@
 # Lo que cruza de una parte de Jayth a otra: adjuntos, imágenes por acción y ayudas entre el agente y sus herramientas.
 import os, sys, zipfile, tempfile, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_agente import ConModelo, carpeta, escribe      # noqa: E402  (pone el perfil de pruebas)
+import test_agente      # noqa: E402  (pone el perfil de pruebas)
+from test_agente import ConModelo, carpeta, escribe      # noqa: E402
 from jayth import agent as A, core, office, tools as T, lectura      # noqa: E402
 
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000001e221bc330000000049454e44ae426082")
+
+
+def setUpModule():
+    os.makedirs(test_agente.TMP, exist_ok=True)          # (test_agente la borra al terminar las suyas)
+
+
+def tearDownModule():
+    test_agente.tearDownModule()
 
 
 class Adjuntos(unittest.TestCase):
