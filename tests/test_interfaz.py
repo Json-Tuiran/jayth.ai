@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("JAYTH_LANG", "es")
 os.environ["JAYTH_NO_HOTKEY"] = "1"
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget, QVBoxLayout
 from PySide6.QtCore import Qt, QEvent, QCoreApplication
 APP = QApplication.instance() or QApplication([])
 from jayth import core, paths, theme, desktop as D
@@ -569,9 +569,26 @@ class TextosCiertos(unittest.TestCase):
         core.SET.update({"voice_model": "large-v3"})
         self.addCleanup(core.SET.update, {"voice_model": "auto"})
         with mock.patch.object(voice, "stt_ready", return_value=False), mock.patch.object(voice, "model_ready", return_value=False), \
-                mock.patch.object(QMessageBox, "question", return_value=B.No) as q:
+                mock.patch.object(QMessageBox, "question", return_value=B.No) as q, mock.patch.object(core, "_HW", []), \
+                mock.patch.object(core, "_hardware", side_effect=lambda: core._HW.append({"gpus": [], "ram_total": 16.0, "cpu_cores": 8}) or core._HW[0]) as mira:
             self.w.chat._prepare_dictation()
+            self.assertFalse(q.called, "el equipo se detecta aparte (tarda segundos): la ventana no espera")
+            vueltas(hasta=lambda: q.called)
+            self.assertEqual(mira.call_count, 1)
         self.assertIn("3.2 GB", q.call_args[0][2].replace(",", "."))
+
+    def test_los_dialogos_se_borran_al_cerrarlos(self):
+        from PySide6.QtWidgets import QDialog
+        vistos = []
+
+        def exec_(d):
+            vistos.append(d)
+            d.destroyed.connect(lambda *_: vistos.append("borrado"))
+            return 0
+        with mock.patch.object(QDialog, "exec", exec_):
+            self.w.tasks()
+        vueltas(3)
+        self.assertEqual(vistos[-1], "borrado", "quedaba vivo, con sus temporizadores, hasta cerrar Jayth")
 
     def test_las_grabaciones_de_voz_no_se_quedan(self):
         from jayth import voces_ui as VU, voces as VS
@@ -1125,6 +1142,222 @@ class HojasDeCalculo(unittest.TestCase):
         with mock.patch("jayth.docview.QGuiApplication") as app:
             g.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_C, Qt.ControlModifier))
             app.clipboard().setText.assert_called_once_with("n2\t2")
+
+
+class Teclado(unittest.TestCase):
+    """Sin ratón y con lector de pantalla: se ve dónde está el teclado, todo tiene nombre y Entrar hace lo que un clic."""
+
+    def test_se_ve_en_que_boton_esta_el_teclado(self):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QFocusEvent
+        w = QWidget()
+        self.addCleanup(w.deleteLater)
+        v = QVBoxLayout(w)
+        a, b = D.tbtn("acc_ajustes", "Ajustes"), D.tbtn("acc_buscar", "Buscar")
+        v.addWidget(a)
+        v.addWidget(b)
+        w.show()
+        APP.sendEvent(a, QFocusEvent(QEvent.FocusIn, Qt.TabFocusReason))
+        self.assertIs(theme._ring[0].widget(), a)
+        self.assertTrue(theme._ring[0].isVisible())
+        APP.sendEvent(a, QFocusEvent(QEvent.FocusOut, Qt.TabFocusReason))
+        self.assertIsNone(theme._ring[0].widget())
+        APP.sendEvent(b, QFocusEvent(QEvent.FocusIn, Qt.MouseFocusReason))
+        self.assertIsNone(theme._ring[0].widget(), "tras un clic no hace falta marco")
+
+    def test_todo_lo_que_se_puede_pulsar_tiene_nombre(self):
+        from PySide6.QtGui import QAccessible
+        from PySide6.QtWidgets import QAbstractButton, QAbstractItemView, QAbstractSpinBox, QComboBox, QLineEdit, QPlainTextEdit
+        from jayth.assistants import AssistantsDialog
+        from jayth.tasks_ui import TasksDialog
+        w = ventana()
+        s = charla("Nombres", ("pregunta", "respuesta\n\n```python\nx = 1\n```"))
+        w.chat.open_session(s.id)
+        montada(w.chat)
+        w.set_sidebar(True)
+        w.show()
+        self.addCleanup(w.hide)
+        vueltas(3)
+        ds = [TasksDialog(w), AssistantsDialog(w, 0)]
+        for d in ds:
+            self.addCleanup(d.deleteLater)
+            d.show()
+        vueltas(3)
+        faltan = []
+        for raiz in [w] + ds:
+            for x in raiz.findChildren(QWidget):
+                if isinstance(x, (QAbstractButton, QAbstractItemView, QComboBox, QAbstractSpinBox, QLineEdit, QPlainTextEdit)) \
+                        and x.isVisibleTo(raiz) and x.objectName() != "qt_spinbox_lineedit":
+                    i = QAccessible.queryAccessibleInterface(x)
+                    if not (i and i.text(QAccessible.Name).strip()):
+                        faltan.append((type(raiz).__name__, type(x).__name__, x.objectName(), x.toolTip()))
+        self.assertEqual(faltan, [])
+        w.chat.send_btn.setToolTip("Detener")                                # el nombre sigue a lo que hace el botón
+        self.assertEqual(w.chat.send_btn.accessibleName(), "Detener")
+
+    def test_entrar_abre_la_conversacion_elegida(self):
+        from PySide6.QtTest import QTest
+        w = ventana()
+        s = charla("Elegida con el teclado", ("a", "b"))
+        w.set_sidebar(True)
+        w.show()
+        self.addCleanup(w.hide)
+        w._sig_chat = None
+        w.refresh_lists()
+        it = next(w.list.item(i) for i in range(w.list.count()) if w.list.item(i).data(Qt.UserRole) == s.id)
+        w.list.setCurrentItem(it)
+        w.activateWindow()
+        w.list.setFocus()
+        vueltas(3)
+        QTest.keyClick(w.list, Qt.Key_Return)
+        self.assertEqual(w.chat.sid, s.id)
+
+
+class Agente014(unittest.TestCase):
+    """Lo nuevo del agente en la ventana. Lo que aún no exista en esta copia no enseña nada."""
+
+    def setUp(self):
+        self.w = ventana()
+
+    def test_nivel_maximo_solo_si_el_modelo_lo_ofrece(self):
+        from PySide6.QtWidgets import QMenu
+        cfg = core.SET.snapshot()
+        with mock.patch.object(core, "effort_levels", lambda c=None: ["low", "medium", "high"], create=True):
+            self.assertEqual([k for k, _l, _d in D.efforts(cfg)], ["low", "medium", "high"])
+        with mock.patch.object(core, "effort_levels", lambda c=None: ["low", "medium", "high", "max"], create=True), \
+                mock.patch.object(core, "effort_of", lambda c: "max"):
+            self.assertEqual(D.effort_now(cfg)[:2], ("max", "Máximo"))
+            m = QMenu()
+            self.w._fill_model_menu(m)
+            niveles = next(a.menu() for a in m.actions() if a.menu() and a.text().startswith("Esfuerzo"))
+            self.assertIn("Máximo", " ".join(a.text() for a in niveles.actions()))
+            self.w.chat.sync()
+            self.assertIn("máximo", self.w.chat._chip_label)
+        with mock.patch.object(core, "effort_of", lambda c: "max"):          # se eligió con otro modelo que sí lo tenía
+            self.assertIn(D.effort_now(cfg)[0], ("high", "max"))
+
+    def test_responde_ya_solo_mientras_piensa(self):
+        s = charla("Piensa")
+        p = self.w.chat
+        p.open_session(s.id)
+        montada(p)
+        run = mock.Mock()
+        run.can_answer_now.return_value = True
+        with mock.patch.object(type(p), "NOW_AFTER", 0):
+            p._sync_now(run)
+            self.assertFalse(p.now_btn.isHidden())
+            s.run = run
+            self.addCleanup(setattr, s, "run", None)
+            p.answer_now()
+            run.answer_now.assert_called_once()
+            self.assertTrue(p.now_btn.isHidden())
+            run.can_answer_now.return_value = False
+            p._sync_now(run)
+            self.assertTrue(p.now_btn.isHidden())
+        p._sync_now(object())                                                # una copia del agente que aún no lo tiene
+        self.assertTrue(p.now_btn.isHidden())
+
+    def test_lo_que_no_se_pudo_leer_o_guardar_se_dice_una_vez(self):
+        with mock.patch.object(core, "LOAD_PROBLEMS", ["«Facturas» no se pudo abrir"], create=True), \
+                mock.patch.object(core, "save_problem", return_value="El disco está lleno", create=True) as guarda, \
+                mock.patch.object(self.w, "toast") as aviso:
+            self.w._check_core()
+            self.w._check_core()
+            self.assertEqual([c[0][0] for c in aviso.call_args_list], ["«Facturas» no se pudo abrir", "El disco está lleno"])
+            guarda.return_value = ""
+            self.w._check_core()
+            self.assertIn("guardado", aviso.call_args[0][0])
+
+
+@unittest.skipUnless(shutil.which("git"), "sin Git")
+class CambiosDeGit(unittest.TestCase):
+    def setUp(self):
+        import subprocess
+        self.d = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d, True)
+        # sin la configuración de Git de este equipo: la prueba no depende de ella
+        vacio = os.path.join(self.d, "vacio")
+        open(vacio, "w").close()
+        x = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": vacio, "GIT_CONFIG_NOSYSTEM": "1"})
+        x.start()
+        self.addCleanup(x.stop)
+        self.p = os.path.join(self.d, "proyecto")
+        os.makedirs(os.path.join(self.p, "sub"))
+        self.git = lambda *a: subprocess.run(["git", "-C", self.p, *a], check=True, capture_output=True, text=True, encoding="utf-8").stdout
+        self.git("init", "-q")
+        self._pon("año.txt", "uno\ndos\n")
+        self._pon("borrar.txt", "x\n")
+        self._pon("aparte.txt", "a\n")
+        self.git("add", "-A")
+        self.git("-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "-m", "primera")
+        self._pon("año.txt", "uno\nDOS\ntres\n")
+        self._pon("sub/nuevo [1].py", "print(1)\n")
+        self._pon("aparte.txt", "b\n")
+        os.remove(os.path.join(self.p, "borrar.txt"))
+
+    def _pon(self, n, t):
+        with open(os.path.join(self.p, n), "w", encoding="utf-8", newline="\n") as f:
+            f.write(t)
+
+    def test_que_cambio_y_guardar_una_version(self):
+        from jayth import cambios as G
+        st = G.status(self.p)
+        por = {f["path"]: f for f in st["files"]}
+        self.assertEqual({k: f["kind"] for k, f in por.items()}, {"año.txt": "M", "sub/nuevo [1].py": "A", "aparte.txt": "M", "borrar.txt": "D"})
+        self.assertEqual((por["año.txt"]["add"], por["año.txt"]["rem"]), (2, 1))
+        dif = G.diff(st["root"], por["año.txt"])
+        self.assertIn("-dos", dif)
+        self.assertIn("+DOS", dif)
+        self.assertEqual(G.diff(st["root"], por["sub/nuevo [1].py"]), "+print(1)")
+        elegidos = [f for f in st["files"] if f["path"] != "aparte.txt"]
+        with self.assertRaises(G.NoIdentity):
+            G.commit(st["root"], elegidos, "segunda")
+        G.commit(st["root"], elegidos, "segunda: con «comillas»", "Ana", "ana@example.com")
+        self.assertEqual(self.git("log", "-1", "--format=%s|%an").strip(), "segunda: con «comillas»|Ana")
+        self.assertEqual([f["path"] for f in G.status(self.p)["files"]], ["aparte.txt"], "lo no elegido sigue pendiente")
+
+    def test_sin_repositorio_no_ensena_nada(self):
+        from jayth import cambios as G
+        self.assertIsNone(G.status(self.d))
+        with mock.patch.object(G.shutil, "which", return_value=None):
+            self.assertIsNone(G.status(self.p))
+
+    def test_un_repositorio_recien_creado(self):
+        import subprocess
+        from jayth import cambios as G
+        d = os.path.join(self.d, "otro")
+        os.makedirs(d)
+        subprocess.run(["git", "-C", d, "init", "-q"], check=True)
+        with open(os.path.join(d, "a.txt"), "w") as f:
+            f.write("hola")
+        st = G.status(d)
+        self.assertEqual([f["path"] for f in st["files"]], ["a.txt"])
+        G.commit(st["root"], st["files"], "primera", "Ana", "ana@example.com")
+        self.assertEqual(G.status(d)["files"], [])
+
+    def test_el_explorador_avisa_y_el_dialogo_guarda(self):
+        from jayth import cambios as G
+        from jayth.explorer import ExplorerPanel
+        e = ExplorerPanel(D.tbtn)
+        self.addCleanup(e.deleteLater)
+        e.set_project("Proyecto", self.p)
+        vueltas(hasta=lambda: e.git, tope=20)
+        self.assertFalse(e.b_git.isHidden())
+        self.assertIn("4 cambios", e.b_git.text())
+        d = G.ChangesDialog(None, self.p, e.git)
+        self.addCleanup(d.deleteLater)
+        d.show()
+        self.assertFalse(d.b_save.isEnabled(), "falta decir qué cambió")
+        d.msg.setText("cambios de hoy")
+        d._save()
+        vueltas(hasta=lambda: not d._busy, tope=20)
+        self.assertFalse(d.who.isHidden(), "Git no sabe quién eres: lo pregunta")
+        d.name.setText("Ana")
+        d.mail.setText("ana@example.com")
+        d._save()
+        vueltas(hasta=lambda: not d._busy, tope=20)
+        self.assertEqual(d.head.text(), "Todo está guardado")
+        self.assertIn("cambios de hoy", self.git("log", "-1", "--format=%s"))
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineE
                                QComboBox, QTimeEdit, QDateEdit, QCheckBox, QSpinBox, QMessageBox)
 from . import APP_NAME, core, schedule as SC
 from .wizard import btn, lbl, Form
+from .widgets import named, title_help
 from .i18n import tr
 
 MODES = [("auto", tr("Automático: actúa sin preguntar (lo delicado siempre pide permiso)")),
@@ -31,9 +32,11 @@ class TasksDialog(QDialog):
         lv.setContentsMargins(10, 14, 10, 10)
         t = QLabel(tr("Tus tareas"))
         t.setObjectName("h1")
-        lv.addWidget(t)
+        lv.addLayout(title_help(t, tr("%s hace el encargo solo a su hora y te avisa al terminar. Las tareas se ejecutan mientras %s esté abierto "
+                                      "(también minimizado en la bandeja); si a esa hora estaba cerrado, se hacen al abrirlo.") % (APP_NAME, APP_NAME)))
         self.lst = QListWidget()
         self.lst.setObjectName("history")
+        self.lst.setAccessibleName(tr("Tus tareas"))
         self.lst.setWordWrap(True)
         self.lst.currentRowChanged.connect(self._pick)
         lv.addWidget(self.lst, 1)
@@ -43,19 +46,17 @@ class TasksDialog(QDialog):
         v = QVBoxLayout(right)
         v.setContentsMargins(22, 16, 22, 14)
         v.setSpacing(7)
-        v.addWidget(lbl(tr("%s hace el encargo solo a su hora y te avisa al terminar. Las tareas se ejecutan mientras %s esté abierto "
-                        "(también minimizado en la bandeja); si a esa hora estaba cerrado, se hacen al abrirlo.") % (APP_NAME, APP_NAME), "faint"))
-        v.addWidget(QLabel(tr("Nombre")))
         self.e_name = QLineEdit()
+        v.addWidget(named(self.e_name, tr("Nombre")))
         self.e_name.setPlaceholderText(tr("Ej.: Resumen de noticias"))
         v.addWidget(self.e_name)
-        v.addWidget(QLabel(tr("Qué debe hacer")))
         self.e_prompt = QPlainTextEdit()
+        v.addWidget(named(self.e_prompt, tr("Qué debe hacer")))
         self.e_prompt.setPlaceholderText(tr("Ej.: Busca las noticias de hoy sobre inteligencia artificial y hazme un resumen de 5 puntos con sus enlaces."))
         v.addWidget(self.e_prompt, 1)
         row = QHBoxLayout()
-        row.addWidget(QLabel(tr("Cuándo")))
         self.kind = QComboBox()
+        row.addWidget(named(self.kind, tr("Cuándo")))
         for k, l in SC.KINDS:
             self.kind.addItem(l, k)
         self.kind.currentIndexChanged.connect(self._sync_kind)
@@ -64,10 +65,12 @@ class TasksDialog(QDialog):
         row.addWidget(self.l_at)
         self.time = QTimeEdit(QTime(9, 0))
         self.time.setDisplayFormat("HH:mm")
+        self.time.setAccessibleName(tr("Hora"))
         row.addWidget(self.time)
         self.date = QDateEdit(QDate.currentDate())
         self.date.setDisplayFormat("dd/MM/yyyy")
         self.date.setCalendarPopup(True)
+        self.date.setAccessibleName(tr("Fecha"))
         row.addWidget(self.date)
         self.every = QSpinBox()
         self.every.setRange(5, 10080)
@@ -82,12 +85,13 @@ class TasksDialog(QDialog):
         for i, d in enumerate(SC.DAYS):
             cb = QCheckBox(d[:3])
             cb.setToolTip(d)
+            cb.setAccessibleName(d)
             dl.addWidget(cb)
             self.days.append(cb)
         dl.addStretch(1)
         v.addWidget(self.days_w)
-        v.addWidget(QLabel(tr("Cómo actúa")))
         self.mode = QComboBox()
+        v.addWidget(named(self.mode, tr("Cómo actúa")))
         for k, l in MODES:
             self.mode.addItem(l, k)
         v.addWidget(self.mode)

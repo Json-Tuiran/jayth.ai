@@ -317,6 +317,7 @@ class SettingsDialog(QDialog):
         self._marked = []
         self.nav = QListWidget()
         self.nav.setObjectName("setNav")
+        self.nav.setAccessibleName(tr("Secciones de Ajustes"))
         self.nav.setIconSize(QSize(17, 17))
         sv.addWidget(self.nav, 1)
         root.addWidget(side)
@@ -1490,12 +1491,14 @@ class SettingsDialog(QDialog):
         title.setStyleSheet("font-weight:600")
         g.addWidget(title, 0, 0)
         self.mcp_tpl = narrow(ElideCombo())
+        self.mcp_tpl.setAccessibleName(tr("Plantillas"))
         self.mcp_tpl.addItem(tr("Plantillas…"), None)
         for t in MCP_TEMPLATES:
             self.mcp_tpl.addItem(t["label"], t)
         self.mcp_tpl.activated.connect(self._mcp_template)
         g.addWidget(self.mcp_tpl, 0, 1)
         self.mcp_kind = narrow(ElideCombo())
+        self.mcp_kind.setAccessibleName(tr("Tipo de conector"))
         self.mcp_kind.addItem(tr("Programa de este equipo"), "local")
         self.mcp_kind.addItem(tr("Servicio remoto (dirección web)"), "remote")
         self.mcp_kind.currentIndexChanged.connect(self._mcp_kind_changed)

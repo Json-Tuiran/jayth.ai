@@ -5,8 +5,10 @@ de Reality Engine, con verdes más sutiles), en claro y oscuro. Incluye el logo,
 tooltips propios y el pulido de ventanas emergentes (esquinas redondeadas y sombra nativas de Windows 11)."""
 import os, re, ctypes
 from PySide6.QtCore import Qt, QRectF, QObject, QEvent
-from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QPalette, QGuiApplication, QImage, QTransform
-from PySide6.QtWidgets import QProxyStyle, QStyle, QWidget, QComboBox, QAbstractSpinBox, QLineEdit
+from shiboken6 import isValid
+from PySide6.QtGui import QIcon, QPixmap, QPainter, QPen, QColor, QPalette, QGuiApplication, QImage, QTransform
+from PySide6.QtWidgets import (QProxyStyle, QStyle, QWidget, QComboBox, QAbstractSpinBox, QLineEdit, QAbstractButton, QFocusFrame,
+                               QPlainTextEdit, QTextEdit)
 from . import paths, osys
 from . import i18n as _i18n
 
@@ -316,11 +318,62 @@ def _calm_wheel(obj, t, e):
 _WHEEL = (QEvent.Wheel, QEvent.Polish, QEvent.MouseButtonPress, QEvent.FocusOut)
 
 
+class _Ring(QFocusFrame):
+    """El borde verde del botón que tiene el teclado. Solo se enseña si se llegó a él con el teclado (Tab): tras un clic, un
+    marco alrededor sobraría. Va por encima, así que nada cambia de tamaño al aparecer."""
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(QColor(C["acc"]), 2))
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 7, 7)
+
+
+_ring = []
+_KEYS = (Qt.TabFocusReason, Qt.BacktabFocusReason, Qt.ShortcutFocusReason)
+
+
+def _show_ring(obj, on):
+    try:
+        if on:
+            if not _ring or not isValid(_ring[0]):       # se destruye con la ventana en la que estaba
+                _ring[:] = [_Ring(obj.window())]
+            _ring[0].setWidget(obj)
+        elif _ring and isValid(_ring[0]) and _ring[0].widget() is obj:
+            _ring[0].setWidget(None)
+            _ring[0].hide()
+    except RuntimeError:
+        _ring.clear()
+
+
+def _name(obj):
+    """Nombre para los lectores de pantalla de lo que no lleva texto: el de su aviso flotante (botones de solo icono) o el de su
+    texto de ejemplo (casillas). Si alguien ya le puso uno, se respeta."""
+    if isinstance(obj, QAbstractButton):
+        if obj.text():
+            return
+        text = obj.toolTip()
+    elif isinstance(obj, (QLineEdit, QPlainTextEdit, QTextEdit)):
+        text = obj.placeholderText()
+    else:
+        return
+    text = re.sub(r"<[^>]+>", " ", text.split("  ·  ")[0]).strip().split("\n")[0]
+    now = obj.accessibleName()
+    if text and text != now and (not now or now == obj.property("autoName")):
+        obj.setProperty("autoName", text)
+        obj.setAccessibleName(text)
+
+
 class _Polisher(QObject):
     def eventFilter(self, obj, e):
         t = e.type()
-        if t in _WHEEL:
-            return _calm_wheel(obj, t, e)
+        if t in _WHEEL and _calm_wheel(obj, t, e):
+            return True
+        if t in _FOCUS:
+            if t != QEvent.FocusOut:
+                _name(obj)
+            if isinstance(obj, QAbstractButton) and t in (QEvent.FocusIn, QEvent.FocusOut):
+                _show_ring(obj, t == QEvent.FocusIn and e.reason() in _KEYS)
         if t == QEvent.Show and isinstance(obj, QWidget) and obj.isWindow():
             cls = obj.metaObject().className()
             if cls in ("QMenu", "QComboBoxPrivateContainer"):
@@ -334,6 +387,7 @@ class _Polisher(QObject):
 
 
 _polisher = None
+_FOCUS = {QEvent.FocusIn, QEvent.FocusOut, QEvent.ToolTipChange, QEvent.Show}
 
 
 def resolve(name):

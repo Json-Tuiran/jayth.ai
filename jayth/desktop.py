@@ -24,13 +24,27 @@ from .wizard import ModelsDialog, btn, lbl, set_icon, run_bg, ok_to_cut, where_r
 from .settings_ui import SettingsDialog
 from .codeview import EditorTabs, FileTree, Terminal, ProjectDialog
 from .feedback import FeedbackDialog
-from .widgets import TextView, FlowLayout, OptionRow, ElidedLabel, FitLabel, Collapsible, elide_list
+from .widgets import TextView, FlowLayout, OptionRow, ElidedLabel, FitLabel, Collapsible, elide_list, run_dialog, by_keyboard
 from . import updater
 from . import chatview as CV
 from . import overlay as OV
 
 MODE_LABEL = {k: re.split("[:：]", v)[0] for k, v in A.MODES.items()}       # japonés y chino usan «：»
-EFFORT_CHIP = {"low": tr("esfuerzo bajo"), "medium": tr("esfuerzo medio"), "high": tr("esfuerzo alto")}
+EFFORT_CHIP = {"low": tr("esfuerzo bajo"), "medium": tr("esfuerzo medio"), "high": tr("esfuerzo alto"), "max": tr("esfuerzo máximo")}
+
+
+def efforts(cfg):
+    """(nivel, nombre, explicación) de los niveles de esfuerzo que ofrece el modelo elegido: tres y, algunos, «Máximo»."""
+    known = {k: (l, d) for k, l, d in core.EFFORTS}
+    known.setdefault("max", (tr("Máximo"), tr("Todo lo que da el modelo, tarde lo que tarde.")))
+    f = getattr(core, "effort_levels", None)
+    return [(k, *known[k]) for k in (f(cfg) if f else ("low", "medium", "high")) if k in known]
+
+
+def effort_now(cfg):
+    """El nivel en uso, como lo da efforts()."""
+    ls, k = efforts(cfg), core.effort_of(cfg)
+    return next((x for x in ls if x[0] == k), ls[-1])
 MODE_ICON = {"readonly": "est_bloqueado", "plan": "ui_menu_hamburguesa", "ask": "ui_ayuda", "edits": "acc_renombrar", "auto": "hub_lanzar"}
 
 
@@ -59,8 +73,7 @@ def tbtn(ico, tip="", cb=None, color=None, size=18, name=None):
     b = QToolButton()
     b.setIcon(icon(ico, color or C["mut"], size))
     b.setIconSize(QSize(size, size))
-    b.setToolTip(tip)
-    b.setAccessibleName(tip.split("  ·  ")[0] if tip else (name or ico))   # los lectores de pantalla dicen qué es (sin el atajo)
+    b.setToolTip(tip)                  # (de aquí sale también su nombre para los lectores de pantalla: theme._name)
     b.setCursor(Qt.PointingHandCursor)
     if name:
         b.setObjectName(name)
@@ -2358,7 +2371,7 @@ class AssistantBlock(QWidget):
 
     def report(self):
         excerpt = self.text if len(self.text) < 1500 else self.text[:1500] + "…"
-        FeedbackDialog(self.window(), "error", tr("Respuesta con problemas:\n\n> %s\n\nQué esperaba: ") % excerpt.replace("\n", "\n> ")).exec()
+        run_dialog(FeedbackDialog(self.window(), "error", tr("Respuesta con problemas:\n\n> %s\n\nQué esperaba: ") % excerpt.replace("\n", "\n> ")))
 
 
 class UserMessage(QWidget):
@@ -2864,6 +2877,7 @@ class ChatPanel(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
         self.scroll = QScrollArea()
+        self.scroll.setAccessibleName(tr("Mensajes"))
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         holder = QWidget()
@@ -2898,6 +2912,26 @@ class ChatPanel(QWidget):
         self.pump_t.start()
         self.tick_t = QTimer(self, interval=1000, timeout=lambda: self.cur and self.cur.tick(time.time()))
         self.tick_t.start()
+
+    # ---- «Responde ya»: el modelo lleva un rato pensando y no hace falta que siga
+    NOW_AFTER = 3.0               # segundos pensando antes de ofrecerlo (si acaba enseguida, el botón solo parpadearía)
+
+    def _sync_now(self, run):
+        can = bool(run is not None and getattr(run, "can_answer_now", bool)())
+        if not can:
+            self._now_t0 = None
+        elif self._now_t0 is None:
+            self._now_t0 = time.time()
+        show = can and time.time() - self._now_t0 >= self.NOW_AFTER
+        if show == self.now_btn.isHidden():
+            self.now_btn.setVisible(show)
+
+    def answer_now(self):
+        s = self.session()
+        if s is not None and s.run is not None and getattr(s.run, "answer_now", bool)():
+            self.now_btn.hide()
+            self._now_t0 = time.time() + 30          # ya se le ha pedido: no se ofrece otra vez mientras corta
+        self.input.setFocus()
 
     # ---- buscar en la conversación (Ctrl+F)
     def find(self):
@@ -3073,6 +3107,12 @@ class ChatPanel(QWidget):
         self.queue_btn.clicked.connect(lambda: self.send())
         self.queue_btn.hide()
         row.addWidget(self.queue_btn, 0, Qt.AlignBottom)
+        self.now_btn = tbtn("hub_lanzar", tr("Responde ya: deja de pensar y contesta con lo que lleva"), self.answer_now, size=16, name="round")
+        self.now_btn.setFixedSize(32, 32)
+        self.now_btn.setAccessibleName(tr("Responde ya"))
+        self.now_btn.hide()
+        self._now_t0 = None
+        row.addWidget(self.now_btn, 0, Qt.AlignBottom)
         self.send_btn = QToolButton()
         self.send_btn.setObjectName("sendBtn")
         self.send_btn.setFixedSize(32, 32)
@@ -3188,6 +3228,7 @@ class ChatPanel(QWidget):
         self._loading = None
         if sid != self.sid:
             self.finder.close_()
+            self._sync_now(None)
         self._plan_late = None
         nxt = core.SESSIONS.get(sid) if sid else None
         if nxt is None or not nxt.events:                        # vacía: no hay nada que esconder
@@ -3495,6 +3536,7 @@ class ChatPanel(QWidget):
                     except Exception as e:
                         print("avance", cid, e, file=sys.stderr)
         busy = s.run is not None
+        self._sync_now(s.run)
         if busy != self.busy:
             self.busy = busy
             if not busy:
@@ -4936,10 +4978,12 @@ class ChatPanel(QWidget):
         mb = 0 if voice.model_ready(m) else voice.DICT_MODELS[m]["mb"]
         return i18n.size((mb + (0 if voice.stt_ready() else 300)) * 1000 * 1000)
 
-    def _prepare_dictation(self):
+    def _prepare_dictation(self, looked=False):
         from . import voice
         if getattr(self.main, "_voice_setup", False):
             return self.main.toast(tr("El dictado se está preparando; te aviso cuando esté listo."), icon_name="est_info")
+        if not core._HW and not looked:      # mirar el equipo puede tardar: la ventana no espera
+            return run_bg(core._hardware, lambda _r: self._prepare_dictation(True))
         if QMessageBox.question(self, tr("Preparar el dictado"),
                                 tr("Para dictar, %s descarga una sola vez el reconocimiento de voz (%s). "
                                    "Funciona en tu equipo, sin enviar tu voz a ningún sitio.\n\n¿Prepararlo ahora?") % (APP_NAME, self._dictation_size())) \
@@ -5024,8 +5068,7 @@ class ChatPanel(QWidget):
                 if f.bold() != (k == cfg["mode"]):
                     f.setBold(k == cfg["mode"])
                     a.setFont(f)
-        eff = core.effort_of(cfg)
-        label, desc = next((l, d) for k, l, d in core.EFFORTS if k == eff)
+        eff, label, desc = effort_now(cfg)
         ext = cfg["llm_mode"] == "external"
         m = core.active_model(cfg)
         name = ((cfg["external_model"] or tr("servidor externo")).split("/")[-1]) if ext else (core.model_title(m) if m else tr("Elegir modelo"))
@@ -5097,6 +5140,7 @@ class CodePage(QWidget):
         self.tree = left.tree
         self.proj_lbl = left.name
         left.open_file.connect(lambda p: self.tabs.open(p))
+        left.show_changes.connect(self._changes)
         self.split.addWidget(left)
         QShortcut(QKeySequence("Ctrl+P"), self, activated=lambda: (self.toggle_tree(True), self.explorer.focus_finder()))
         center = panels.Splitter(Qt.Vertical, "codeCenter")
@@ -5116,6 +5160,10 @@ class CodePage(QWidget):
         self.chat.file_written.connect(self.tabs.refresh)
         self.chat.file_written.connect(lambda _p: OV.glow(self.tabs, 1.4))      # el agente acaba de escribir aquí
         self.chat.file_written.connect(self.tree.mark_changed)                   # y en el árbol queda marcado
+        self.chat.file_written.connect(lambda _p: left.look_git())
+        self.chat.changed.connect(left.look_git)                                 # el agente terminó: pudo cambiar cosas con comandos
+        self.tabs.file_saved.connect(lambda _p: left.look_git())
+        QApplication.instance().applicationStateChanged.connect(lambda st: st == Qt.ApplicationActive and left.look_git())
         self.tabs.currentChanged.connect(lambda i: getattr(self.tabs.widget(i), "path", None) and self.tree.reveal(self.tabs.widget(i).path))
         self.chat.setMinimumWidth(320)
         self.chat.setProperty("foldable", True)
@@ -5128,6 +5176,13 @@ class CodePage(QWidget):
         self._sized = False
         self._squeezed = False          # los paneles laterales miden menos de lo que quiere el usuario porque no caben
         self._fitting = False
+
+    def _changes(self, st):
+        from .cambios import ChangesDialog
+        d = ChangesDialog(self.window(), self.project["path"], st)
+        d.open_file.connect(lambda p: (d.accept(), self.tabs.open(p)))
+        run_dialog(d)
+        self.explorer.look_git()
 
     # ---- distribucion de paneles
     PANELS = (("left", "tree", "w_tree"), ("chat", "agent", "w_agent"))
@@ -5384,6 +5439,7 @@ class Main(QMainWindow):
         if self.frameless:
             self.setWindowFlag(Qt.FramelessWindowHint, True)   # Qt no reserva bordes; Windows recupera sus estilos en showEvent
         self.update_info = None
+        self._told_core, self._save_told = set(), False
         self.model_news = []
         self.folded, self.chat_width, self._side_sized = set(), 780, False
         self._build()
@@ -5692,6 +5748,8 @@ class Main(QMainWindow):
         self.list = QListWidget()
         self.list.setObjectName("history")
         elide_list(self.list)
+        self.list.setAccessibleName(tr("Conversaciones"))
+        by_keyboard(self.list, lambda it: self._history_click(it, self.chat))
         self.list.itemClicked.connect(lambda it: self._history_click(it, self.chat))
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(lambda pos: self._session_menu(self.list, pos, self.chat))
@@ -5710,6 +5768,8 @@ class Main(QMainWindow):
         self.plist = QListWidget()
         self.plist.setObjectName("history")
         elide_list(self.plist)
+        self.plist.setAccessibleName(tr("Proyectos"))
+        by_keyboard(self.plist, lambda it: it.data(Qt.UserRole) and self.select_project(it.data(Qt.UserRole)))
         self.plist.setMaximumHeight(170)
         self.plist.itemClicked.connect(lambda it: it.data(Qt.UserRole) and self.select_project(it.data(Qt.UserRole)))
         self.plist.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -5729,6 +5789,8 @@ class Main(QMainWindow):
         self.clist = QListWidget()
         self.clist.setObjectName("history")
         elide_list(self.clist)
+        self.clist.setAccessibleName(tr("Conversaciones del proyecto"))
+        by_keyboard(self.clist, lambda it: self._history_click(it, self.code.chat))
         self.clist.itemClicked.connect(lambda it: self._history_click(it, self.code.chat))
         self.clist.setContextMenuPolicy(Qt.CustomContextMenu)
         self.clist.customContextMenuRequested.connect(lambda pos: self._session_menu(self.clist, pos, self.code.chat))
@@ -5771,8 +5833,8 @@ class Main(QMainWindow):
         pm.addAction(icon("hub_conectar"), tr("Modelos por API…"), self.providers)
         pm.addSeparator()
         pm.addAction(icon("inp_teclado"), tr("Atajos de teclado"), lambda: self.settings("Atajos de teclado"))
-        pm.addAction(icon("mat_comentario"), tr("Enviar comentarios…"), lambda: FeedbackDialog(self, "idea").exec())
-        pm.addAction(icon("est_error"), tr("Informar de un error…"), lambda: FeedbackDialog(self, "error").exec())
+        pm.addAction(icon("mat_comentario"), tr("Enviar comentarios…"), lambda: run_dialog(FeedbackDialog(self, "idea")))
+        pm.addAction(icon("est_error"), tr("Informar de un error…"), lambda: run_dialog(FeedbackDialog(self, "error")))
         pm.addAction(icon("mat_corazon"), tr("Apoyar a %s") % APP_NAME, self.open_support)
         pm.addAction(icon("acc_refrescar"), tr("Buscar actualizaciones"), lambda: (self.check_news(manual=True), self.check_components(manual=True)))
         pm.addAction(icon("est_info"), tr("Acerca de %s") % APP_NAME, lambda: self.settings("Acerca de"))
@@ -6172,6 +6234,20 @@ class Main(QMainWindow):
         if osys.WIN:                          # Windows no deja que una ventana de fondo se ponga delante sola: parpadea
             QApplication.alert(self, 2000)
 
+    def _check_core(self):
+        """Lo que no se pudo leer o guardar bien: se dice una vez, y otra cuando ya está arreglado."""
+        for text in list(getattr(core, "LOAD_PROBLEMS", ())):
+            if text not in self._told_core:
+                self._told_core.add(text)
+                self.toast(text, ms=20000, icon_name="est_aviso", color=C["warn"])
+        self._check_settings_saved()
+        err = getattr(core, "save_problem", str)() if not core.SET.save_error else ""
+        if err and not self._save_told:
+            self.toast(err, ms=20000, icon_name="est_aviso", color=C["warn"])
+        elif self._save_told and not err:
+            self.toast(tr("Ya está todo guardado."), ms=3000, icon_name="ui_check", color=C["ok"])
+        self._save_told = bool(err)
+
     def _check_settings_saved(self):
         """Si un guardado de ajustes falló (archivo bloqueado por otro programa), se reintenta y se avisa una vez:
         los cambios siguen en memoria, no se pierden en silencio como antes."""
@@ -6217,7 +6293,7 @@ class Main(QMainWindow):
         FB.mark_offered()
         text = tr("La última vez %s tuvo un error inesperado. Si nos envías el informe, podremos corregirlo.") % APP_NAME if previous else \
             tr("%s tuvo un error inesperado. Si nos envías el informe, podremos corregirlo.") % APP_NAME
-        self.toast(text, tr("Enviar informe…"), lambda: FeedbackDialog(self, "cierre", FB.crash_text(d), title=FB.crash_title(d)).exec(),
+        self.toast(text, tr("Enviar informe…"), lambda: run_dialog(FeedbackDialog(self, "cierre", FB.crash_text(d), title=FB.crash_title(d))),
                    ms=20000, icon_name="est_aviso", color=C["warn"])
 
     def notify_pending(self, text, ts, sid=None):
@@ -6661,7 +6737,7 @@ class Main(QMainWindow):
     # ---- proyectos
     def new_project(self):
         d = ProjectDialog(self)
-        if d.exec() and d.result_project:
+        if run_dialog(d) and d.result_project:
             self.select_project(d.result_project["id"])
 
     def open_folder_project(self):
@@ -6695,7 +6771,7 @@ class Main(QMainWindow):
         a = m.exec(self.plist.mapToGlobal(pos))
         if a == a_edit:
             d = ProjectDialog(self, p)
-            if d.exec() and self.code.project and self.code.project["id"] == p["id"]:
+            if run_dialog(d) and self.code.project and self.code.project["id"] == p["id"]:
                 self.code.project = None
                 self.code.set_project(d.result_project)
         elif a == a_os:
@@ -6833,8 +6909,7 @@ class Main(QMainWindow):
             na.setEnabled(False)
         m.addSeparator()
         # esfuerzo: cuanto razona el modelo antes de responder
-        eff = core.effort_of(cfg)
-        label = next(l for k, l, d in core.EFFORTS if k == eff)
+        eff, label, _d = effort_now(cfg)
         em = m.addMenu(icon("ia_memoria"), tr("Esfuerzo\t%s") % label)
         em.setToolTipsVisible(True)
         kind, why = core.effort_support(cfg)
@@ -6849,9 +6924,9 @@ class Main(QMainWindow):
             em.addAction(note)
             em.addSeparator()
         eg = QActionGroup(em)
-        hints = {"low": tr("más rápido"), "medium": tr("equilibrado"), "high": tr("más preciso")}
-        for k, l, d in core.EFFORTS:
-            a = em.addAction("%s\t%s" % (l, hints[k]))
+        hints = {"low": tr("más rápido"), "medium": tr("equilibrado"), "high": tr("más preciso"), "max": tr("sin prisa")}
+        for k, l, d in efforts(cfg):
+            a = em.addAction("%s\t%s" % (l, hints.get(k, "")))
             a.setCheckable(True)
             a.setChecked(k == eff)
             a.setToolTip(d)
@@ -6895,7 +6970,7 @@ class Main(QMainWindow):
 
     def tasks(self):
         from .tasks_ui import TasksDialog
-        TasksDialog(self).exec()
+        run_dialog(TasksDialog(self))
 
     def _model_ready(self):
         """True si se puede lanzar al agente ya; si el modelo local está apagado, lo enciende y devuelve False."""
@@ -6995,13 +7070,13 @@ class Main(QMainWindow):
 
     def assistants(self, tab=0):
         from .assistants import AssistantsDialog
-        AssistantsDialog(self, tab).exec()
+        run_dialog(AssistantsDialog(self, tab))
         for p in (self.chat, self.code.chat):
             p._render_thumbs()
 
     def providers(self):
         from .providers import ProvidersDialog
-        ProvidersDialog(self).exec()
+        run_dialog(ProvidersDialog(self))
         self.poll()
         self.sync()
 
@@ -7132,7 +7207,7 @@ class Main(QMainWindow):
 
     def poll(self):
         self.refresh_lists()
-        self._check_settings_saved()
+        self._check_core()
         if self._polling:
             return
         self._polling = True
@@ -7411,15 +7486,13 @@ class Main(QMainWindow):
         self.sync()
 
     def models(self):
-        ModelsDialog(self).exec()
+        run_dialog(ModelsDialog(self))
         self.poll()
         self.sync()
 
     def settings(self, page="General"):
         b = core.SET.snapshot()
-        d = SettingsDialog(self, page)
-        d.exec()
-        d.deleteLater()                      # (si no, cada visita a Ajustes dejaba sus quince páginas vivas)
+        run_dialog(SettingsDialog(self, page))
         a = core.SET.snapshot()
         if a.get("quick_hotkey") != b.get("quick_hotkey"):
             self._apply_hotkey(tell=True)

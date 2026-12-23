@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineE
                                QTabWidget, QFileDialog, QMessageBox, QCheckBox, QMenu)
 from . import APP_NAME, core, paths
 from .wizard import btn, lbl, Form
+from .widgets import named, title_help
 from .i18n import tr
 
 SKILLS_DIR = os.path.join(paths.DATA, "skills")
@@ -290,18 +291,20 @@ class AssistantsDialog(QDialog):
         self.a_list.setObjectName("history")
         self.a_list.setFixedWidth(230)
         self.a_list.currentRowChanged.connect(self._a_pick)
+        left.addLayout(title_help(lbl(tr("Asistentes"), "section", wrap=False), tr(
+            "Un asistente es %s con unas instrucciones y unos archivos de referencia fijos: un corrector de estilo, "
+            "un experto en tu producto, un tutor… Se elige al empezar una conversación.") % APP_NAME))
+        self.a_list.setAccessibleName(tr("Asistentes"))
         left.addWidget(self.a_list, 1)
         left.addWidget(btn(tr("Nuevo asistente"), None, self._a_new, "acc_anadir"))
         h.addLayout(left)
         f = QVBoxLayout()
-        f.addWidget(lbl(tr("Un asistente es %s con unas instrucciones y unos archivos de referencia fijos: un corrector de estilo, "
-                        "un experto en tu producto, un tutor… Se elige al empezar una conversación.") % APP_NAME, "faint"))
-        f.addWidget(QLabel(tr("Nombre")))
         self.a_name = QLineEdit()
+        f.addWidget(named(self.a_name, tr("Nombre")))
         self.a_name.setPlaceholderText(tr("Ej.: Corrector de estilo"))
         f.addWidget(self.a_name)
-        f.addWidget(QLabel(tr("Instrucciones")))
         self.a_inst = QPlainTextEdit()
+        f.addWidget(named(self.a_inst, tr("Instrucciones")))
         self.a_inst.setPlaceholderText(tr("Qué hace, cómo responde, qué debe evitar…"))
         f.addWidget(self.a_inst, 1)
         row = QHBoxLayout()
@@ -311,6 +314,7 @@ class AssistantsDialog(QDialog):
         self.a_files = QListWidget()
         self.a_files.setObjectName("history")
         self.a_files.setFixedHeight(96)
+        self.a_files.setAccessibleName(tr("Archivos de referencia"))
         self.a_files.setToolTip(tr("Doble clic para quitar un archivo"))
         self.a_files.itemDoubleClicked.connect(lambda it: self.a_files.takeItem(self.a_files.row(it)))
         f.addWidget(self.a_files)
@@ -423,6 +427,10 @@ class AssistantsDialog(QDialog):
         self.s_list.setObjectName("history")
         self.s_list.setFixedWidth(230)
         self.s_list.currentRowChanged.connect(self._s_pick)
+        left.addLayout(title_help(lbl(tr("Habilidades"), "section", wrap=False), tr(
+            "Una habilidad son instrucciones para un tipo de tarea (cómo hacer un informe, cómo revisar código…). "
+            "El agente ve la lista y carga la que encaje con lo que le pidas, sin gastar memoria con las demás.")))
+        self.s_list.setAccessibleName(tr("Habilidades"))
         left.addWidget(self.s_list, 1)
         left.addWidget(btn(tr("Nueva habilidad"), None, self._s_new, "acc_anadir"))
         self.s_imp = btn(tr("Importar…"), None, self._s_import, "acc_descargar")
@@ -432,17 +440,15 @@ class AssistantsDialog(QDialog):
         left.addWidget(self.s_ex)
         h.addLayout(left)
         f = QVBoxLayout()
-        f.addWidget(lbl(tr("Una habilidad son instrucciones para un tipo de tarea (cómo hacer un informe, cómo revisar código…). "
-                        "El agente ve la lista y carga la que encaje con lo que le pidas, sin gastar memoria con las demás."), "faint"))
-        f.addWidget(QLabel(tr("Nombre")))
         self.s_name = QLineEdit()
+        f.addWidget(named(self.s_name, tr("Nombre")))
         f.addWidget(self.s_name)
-        f.addWidget(QLabel(tr("Cuándo usarla (el agente decide con esta descripción)")))
         self.s_desc = QLineEdit()
+        f.addWidget(named(self.s_desc, tr("Cuándo usarla (el agente decide con esta descripción)")))
         self.s_desc.setPlaceholderText(tr("Ej.: Redactar informes ejecutivos y entregarlos en Word"))
         f.addWidget(self.s_desc)
-        f.addWidget(QLabel(tr("Instrucciones")))
         self.s_body = QPlainTextEdit()
+        f.addWidget(named(self.s_body, tr("Instrucciones")))
         f.addWidget(self.s_body, 1)
         row = QHBoxLayout()
         self.s_on = QCheckBox(tr("Activa"))

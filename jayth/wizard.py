@@ -1513,6 +1513,7 @@ class ModelsDialog(QDialog):
         self.t.setHorizontalHeaderLabels(["", tr("Modelo"), tr("Tipo"), tr("Variante"), tr("Tamaño"), tr("Archivo")])
         self.t.horizontalHeader().setSectionResizeMode(5, QHeaderView.Stretch)
         self.t.verticalHeader().setVisible(False)
+        self.t.setAccessibleName(tr("Modelos instalados"))
         self.t.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.t.setSelectionMode(QAbstractItemView.SingleSelection)
         self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)

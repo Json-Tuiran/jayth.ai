@@ -241,6 +241,7 @@ class FileTab(QWidget):
     editarlo); HTML, SVG y CSV con vista previa; Word, Excel, PowerPoint y PDF en modo lectura; imágenes con zoom; audio y
     vídeo con su reproductor."""
     changed = Signal()
+    saved = Signal(str)            # se escribió en el disco
     open_file = Signal(str)        # un enlace de la vista previa lleva a otro archivo del proyecto
 
     def __init__(self, path, parent=None):
@@ -587,6 +588,7 @@ class FileTab(QWidget):
         self.editor.document().setModified(False)
         self.save_error = ""
         self.changed.emit()
+        self.saved.emit(self.path)
         return True
 
     def changed_on_disk(self):
@@ -688,6 +690,8 @@ def _human(n):
 
 
 class EditorTabs(QTabWidget):
+    file_saved = Signal(str)
+
     def __init__(self):
         super().__init__()
         self.setMovable(True)
@@ -786,6 +790,7 @@ class EditorTabs(QTabWidget):
         x.clicked.connect(lambda _=False, t=t: self.close_tab(self.indexOf(t)))
         self.tabBar().setTabButton(i, self.tabBar().ButtonPosition.RightSide, x)
         t.changed.connect(lambda t=t: self._title(t))
+        t.saved.connect(self.file_saved.emit)
         self.watch.addPath(path)
         if focus:
             self.setCurrentIndex(i)
@@ -948,6 +953,7 @@ class Terminal(QWidget):
         v.addLayout(bar)
         self.out = QPlainTextEdit()
         self.out.setReadOnly(True)
+        self.out.setAccessibleName(tr("Terminal"))
         self.out.setFont(MONO)
         self.out.setMaximumBlockCount(5000)
         self.out.setStyleSheet(_scaled("QPlainTextEdit { background: %s; border: none; border-radius: 0; padding: 6px 10px; font-family: %s; "

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QTextBrowser, QFrame, QLayout, QSizePolicy, QHBox
                                QToolButton, QPushButton, QStyledItemDelegate, QScrollArea, QDialog, QBoxLayout)
 from PySide6.QtCore import QObject, QEvent, QRectF, QVariantAnimation
 from PySide6.QtWidgets import QCheckBox, QComboBox
+from PySide6.QtGui import QKeySequence, QShortcut
 from .theme import C, pix, icon, css as _scaled
 from .i18n import tr
 
@@ -854,6 +855,32 @@ def help_button(text, target=None):
     return HelpButton(text, target)
 
 
+def title_help(title, text):
+    """Un título con su «?» al lado: la explicación larga, para quien la quiera."""
+    row = QHBoxLayout()
+    row.setSpacing(4)
+    row.addWidget(title)
+    b = help_button(text)
+    b.setAccessibleName(tr("Más información: %s") % title.text())
+    row.addWidget(b)
+    row.addStretch(1)
+    return row
+
+
+def named(w, text):
+    """La etiqueta de un campo: el lector de pantalla dice su nombre al llegar a él, y pulsarla lleva al campo."""
+    l = QLabel(text)
+    l.setBuddy(w)
+    w.setAccessibleName(text)
+    return l
+
+
+def by_keyboard(lst, on_item):
+    """En una lista en la que se elige con un clic, Entrar hace lo mismo sobre el elemento señalado con las flechas."""
+    for k in ("Return", "Enter"):
+        QShortcut(QKeySequence(k), lst, lambda: lst.currentItem() and on_item(lst.currentItem()), context=Qt.WidgetShortcut)
+
+
 def name_with_help(name, help_label):
     """Fila con el nombre del ajuste y su «?» pegado (la explicación, en help_label, queda recogida)."""
     row = QHBoxLayout()
@@ -867,6 +894,7 @@ def name_with_help(name, help_label):
         row.addWidget(name, 1, Qt.AlignVCenter)
         fits = False
     b = help_button(help_label.text(), help_label)
+    b.setAccessibleName(tr("Más información: %s") % name.text())
     row.addWidget(b, 0, Qt.AlignVCenter)
     if fits:
         row.addStretch(1)
