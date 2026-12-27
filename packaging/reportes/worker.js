@@ -84,7 +84,10 @@ const COUNTED = {
   sistema: ["windows", "mac", "linux", "movil", "otro"],
   archivo: ["windows", "windows-portable", "mac-apple", "mac-intel", "linux"],
 };
-const ROBOT = /bot|crawl|spider|slurp|headless|lighthouse|preview|facebookexternalhit/i;
+// Robots: los que lo dicen («compatible;» incluye el inspector de Google) y lo que llega de los centros de datos de Google,
+// Microsoft, Amazon, DigitalOcean, OVH o Hetzner, donde no hay personas navegando. Se mira y se olvida: no se guarda.
+const ROBOT = /bot|crawl|spider|slurp|headless|lighthouse|preview|compatible;|externalhit|python|curl|wget/i;
+const DATACENTERS = new Set([15169, 396982, 8075, 16509, 14618, 14061, 16276, 24940]);
 const countBrake = brake(40, 3000);
 
 // El día es el de Colombia (UTC-5, sin cambio de hora), que es donde se leen las cifras.
@@ -102,7 +105,8 @@ export function tallies(r, country) {
 
 async function count(request, env) {
   const done = new Response(null, { status: 204, headers: { "access-control-allow-origin": SITE } });
-  if (request.headers.get("origin") !== SITE || ROBOT.test(request.headers.get("user-agent") || "") || !env.DB) return done;
+  if (request.headers.get("origin") !== SITE || !env.DB) return done;
+  if (ROBOT.test(request.headers.get("user-agent") || "") || DATACENTERS.has(request.cf && request.cf.asn)) return done;
   const now = Date.now();
   if (countBrake(request.headers.get("cf-connecting-ip") || "?", now)) return done;
   let rows = null;

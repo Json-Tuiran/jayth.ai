@@ -30,10 +30,10 @@ globalThis.fetch = async (url, o = {}) => {
 const env = { DB, REPO: "yo/privado", GITHUB_TOKEN: "de-prueba" };
 const WEB = "https://json-tuiran.github.io";
 let ip = 0;
-async function envia(datos, { origin = WEB, ua = "Mozilla/5.0 Chrome/140", pais = "CO", dir, e = env } = {}) {
+async function envia(datos, { origin = WEB, ua = "Mozilla/5.0 Chrome/140", pais = "CO", red = 3816, dir, e = env } = {}) {
   const r = new Request("https://p.workers.dev/visita", { method: "POST", body: typeof datos === "string" ? datos : JSON.stringify(datos),
     headers: { origin, "user-agent": ua, "cf-connecting-ip": dir || `10.0.0.${ip++}` } });
-  Object.defineProperty(r, "cf", { value: { country: pais } });
+  Object.defineProperty(r, "cf", { value: { country: pais, asn: red } });
   return (await worker.fetch(r, e)).status;
 }
 const filas = () => Object.fromEntries(db.prepare("SELECT que || ':' || valor AS k, n FROM contador").all().map((f) => [f.k, f.n]));
@@ -45,6 +45,7 @@ out.contado = filas();
 // nada de esto puede sumar
 out.rechazos = [
   await envia(visita, { origin: "https://otra.web" }), await envia(visita, { ua: "Mozilla/5.0 (compatible; Googlebot/2.1)" }),
+  await envia(visita, { ua: "Mozilla/5.0 (Linux; Android 6.0.1) Chrome/140 (compatible; Google-InspectionTool/1.0;)" }), await envia(visita, { red: 15169 }),
   await envia("esto no es JSON"), await envia("null"), await envia({ ...visita, origen: "<script>" }), await envia({ ...visita, pagina: "constructor" }),
   await envia({ que: "descarga", archivo: "virus.exe" }), await envia({ que: "otra cosa" }), await envia({ ...visita, relleno: "x".repeat(600) }),
 ];
