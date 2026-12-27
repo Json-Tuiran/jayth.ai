@@ -2276,7 +2276,8 @@ class ChatPanel(QWidget):
         eff, label, desc = effort_now(cfg)
         ext = cfg["llm_mode"] == "external"
         m = core.active_model(cfg)
-        name = ((cfg["external_model"] or tr("servidor externo")).split("/")[-1]) if ext else (core.model_title(m) if m else tr("Elegir modelo"))
+        from .providers import short_model
+        name = (short_model(cfg["external_model"]) or tr("servidor externo")) if ext else (core.model_title(m) if m else tr("Elegir modelo"))
         self._chip_name, self._chip_label = name, EFFORT_CHIP.get(eff, label)     # «· esfuerzo alto» (antes, solo «Alto»)
         self._fit_model_chip()                                          # modelo · esfuerzo (se cambian en el mismo menú)
         why = core.effort_support(cfg)[1]
@@ -4085,14 +4086,14 @@ class Main(QMainWindow):
         provs = PV.saved(cfg)
         for p in provs:
             for name in p.get("models") or []:
-                a = m.addAction("%s\t%s" % (name.split("/")[-1] if len(name) > 34 else name, p["name"]))
+                a = m.addAction("%s\t%s" % (PV.short_model(name) if len(name) > 34 else name, p["name"]))
                 a.setCheckable(True)
                 a.setChecked(ext and cfg.get("external_provider") == p["id"] and cfg["external_model"] == name)
                 a.setToolTip("%s · %s" % (name, p["url"]))
                 grp.addAction(a)
                 a.triggered.connect(lambda _=False, p=p, n=name: self._use_external(lambda: PV.use(p, n)))
         if (ext or cfg["external_model"]) and not provs:
-            a = m.addAction(tr("%s\tservidor externo") % (cfg["external_model"] or cfg["external_url"]))
+            a = m.addAction(tr("%s\tservidor externo") % (PV.short_model(cfg["external_model"]) or cfg["external_url"]))
             a.setCheckable(True)
             a.setChecked(ext)
             grp.addAction(a)
@@ -4510,7 +4511,8 @@ class Main(QMainWindow):
         st = self.llm.get("state", "off")
         ext = cfg["llm_mode"] == "external"
         m = core.active_model(cfg)
-        name = (tr("Externo · %s") % (cfg["external_model"] or cfg["external_url"])) if ext else (core.model_title(m) if m else tr("Sin modelo"))
+        from .providers import short_model
+        name = (tr("Externo · %s") % (short_model(cfg["external_model"]) or cfg["external_url"])) if ext else (core.model_title(m) if m else tr("Sin modelo"))
         self.model_btn.setText(name + "  ⌄")
         self.model_btn.setToolTip(("%s · %s · %s" % (core.model_title(m), core.model_quant(m), m.get("path", ""))) if (m and not ext) else tr("Elegir modelo"))
         self._sync_status()
@@ -4549,7 +4551,8 @@ class Main(QMainWindow):
         """Con qué trabaja el agente, en palabras del usuario: el servicio o el modelo (antes, «externo» o «local»)."""
         if cfg["llm_mode"] == "external":
             pv = next((p for p in cfg.get("providers") or [] if p.get("id") == cfg.get("external_provider")), None)
-            name = (pv or {}).get("name") or (cfg.get("external_model") or "").split("/")[-1] or tr("servicio por API")
+            from .providers import short_model
+            name = (pv or {}).get("name") or short_model(cfg.get("external_model")) or tr("servicio por API")
         else:
             m = core.active_model(cfg)
             name = core.model_title(m) if m else tr("modelo de este equipo")

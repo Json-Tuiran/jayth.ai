@@ -131,6 +131,42 @@ class Magnitude(unittest.TestCase):
         self.assertEqual(PV.list_models(self.url, ""), sorted(MODELOS))
         self.assertEqual(PV.test_chat(self.url, "", "local/niveles"), "hola")
 
+    def test_nombre_para_ensenar(self):
+        # los nombres de verdad de Magnitude 0.3.50 con modelos encontrados en el equipo y de Hugging Face
+        for largo, corto in (("local:gemma-4-e4b-it-smart-q4-0-qat-lossless-q4_0:9ba64c3e0c41", "gemma-4-e4b-it-smart-q4-0-qat-lossless-q4_0"),
+                             ("hf:unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf", "Qwen3.5-9B-Q4_K_M"), ("qwen3:8b", "qwen3:8b"),
+                             ("anthropic/claude-opus-5-6", "claude-opus-5-6"), ("local", "local"), ("", ""), (None, "")):
+            self.assertEqual(PV.short_model(largo), corto)
+
+    def test_sin_modelos_todavia_no_es_un_exito(self):
+        """Recién abierto, Magnitude da la lista vacía mientras valora los modelos del equipo."""
+        d = PV.ProvidersDialog()
+        self.addCleanup(d.deleteLater)
+        orig, bg = PV.list_models, PV.run_bg
+        self.addCleanup(lambda: (setattr(PV, "list_models", orig), setattr(PV, "run_bg", bg)))
+        PV.run_bg = lambda f, done: done(f())
+        PV.list_models = lambda url, key: []
+        d.e_url.setText(self.url)
+        d._fetch()
+        self.assertNotIn("✓", d.msg.text())
+        PV.list_models = lambda url, key: ["a", "b"]
+        d._fetch()
+        self.assertIn("✓ 2", d.msg.text())
+
+    def test_a_un_servidor_propio_se_le_espera_mas(self):
+        visto = []
+        orig = PV._open
+        self.addCleanup(setattr, PV, "_open", orig)
+
+        def abre(req, timeout):
+            visto.append(timeout)
+            return b'{"choices": [{"message": {"content": "hola"}}]}'
+        PV._open = abre
+        PV.test_chat(self.url, "", "x")
+        PV.test_chat("https://api.openai.com/v1", "k", "x")
+        self.assertGreaterEqual(visto[0], 600)                       # la primera carga de Magnitude pasó de 280 s
+        self.assertLessEqual(visto[1], 60)
+
     def test_detecta_los_que_estan_en_marcha(self):
         orig = PV.TEMPLATES
         PV.TEMPLATES = [("OpenAI", "https://api.openai.com/v1", "", []), ("Magnitude (x)", self.url, "", []),

@@ -106,6 +106,16 @@ def list_models(url, key, timeout=15):
     return sorted(chat or names, key=str.lower)
 
 
+def short_model(name):
+    """El nombre del modelo para enseñarlo: sin la carpeta ni los códigos con que algunos servidores lo identifican.
+    Magnitude llama a los que encuentra en el equipo «local:gemma-4-e4b-it-q4_0:9ba64c3e0c41»."""
+    n = str(name or "")
+    m = re.match(r"local:(.+):[0-9a-f]{8,}$", n)
+    n = m.group(1) if m else n[3:] if n.startswith("hf:") else n
+    n = n.split("/")[-1]
+    return n[:-5] if n.lower().endswith(".gguf") else n
+
+
 def running(timeout=1.0):
     """Direcciones de los servidores de TEMPLATES que están en marcha en este equipo (Ollama, LM Studio, Magnitude)."""
     out = []
@@ -124,9 +134,10 @@ def running(timeout=1.0):
 
 def test_chat(url, key, model, timeout=None):
     """Envía «hola» al modelo para comprobar que la clave y el nombre funcionan. Devuelve la respuesta o lanza RuntimeError.
-    Un servidor propio carga el modelo con la primera petición (puede tardar minutos): se le espera más."""
+    Un servidor propio carga el modelo con la primera petición y se le espera mucho más: Magnitude, además, se afina para
+    ese procesador la primera vez (medido: casi 5 minutos en un i5 con un modelo de 2 GB) y, si se corta, no lo carga."""
     from . import apis as API
-    timeout = timeout or (240 if API.is_local(url) else 40)
+    timeout = timeout or (900 if API.is_local(url) else 40)
     payload = {"model": model, "messages": [{"role": "user", "content": "Responde solo: hola"}], "max_tokens": 300}
     req = urllib.request.Request(url.rstrip("/") + "/chat/completions", data=json.dumps(payload).encode("utf-8"),
                                  headers={"Content-Type": "application/json", "Authorization": "Bearer " + (key or "local"), "User-Agent": APP_NAME})
@@ -473,6 +484,9 @@ class ProvidersDialog(QDialog):
             if isinstance(r, Exception):
                 return self.msg.setText("✗ %s" % r)
             self._set_models(r, self._checked())
+            if not r:                                  # Magnitude: lista vacía mientras valora los modelos del equipo
+                return self.msg.setText(tr("El servicio contesta, pero no ofrece ningún modelo. Si lo acabas de abrir, quizá "
+                                           "aún los está preparando: espera un poco y vuelve a pulsar."))
             self.msg.setText(tr("✓ %d modelos disponibles. Marca los que quieras tener en el menú.") % len(r))
         run_bg(lambda: list_models(url, key), done)
 
@@ -481,10 +495,12 @@ class ProvidersDialog(QDialog):
         models = self._checked()
         if not models:
             return self.msg.setText(tr("Marca al menos un modelo para probarlo."))
-        self.msg.setText(tr("Probando %s…") % models[0])
+        from . import apis as API
+        self.msg.setText(tr("Probando %s…") % short_model(models[0])
+                         + (" " + tr("La primera vez, tu servidor tiene que cargarlo: puede tardar varios minutos.") if API.is_local(url) else ""))
 
         def done(r):
-            self.msg.setText(("✗ %s" % r) if isinstance(r, Exception) else tr("✓ %s responde: %s") % (models[0], str(r)[:120]))
+            self.msg.setText(("✗ %s" % r) if isinstance(r, Exception) else tr("✓ %s responde: %s") % (short_model(models[0]), str(r)[:120]))
         run_bg(lambda: test_chat(url, key, models[0]), done)
 
     # ---- consumo, límites, saldo y novedades del servicio

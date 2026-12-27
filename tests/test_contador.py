@@ -67,6 +67,7 @@ out.resumen = summary([
   { dia: "2026-12-21", que: "visita", valor: "en", n: 5 }, { dia: "2026-12-20", que: "visita", valor: "en", n: 100 },
   { dia: "2026-12-27", que: "origen", valor: "youtube", n: 9 }, { dia: "2026-10-01", que: "origen", valor: "tiktok", n: 9 },
 ], ahora);
+out.vacio = summary([], ahora);
 
 // el puente de comentarios sigue igual que antes
 const informe = (dir) => worker.fetch(new Request("https://p.workers.dev/reporte", { method: "POST", headers: { "x-jayth": "1", "cf-connecting-ip": dir },
@@ -127,6 +128,9 @@ class Contador(unittest.TestCase):
         for linea in ("| **Hoy** | 10 | 2 | 20 % |", "| **7 días** | 15 | 2 | 13 % |", "| **28 días** | 115 | 2 | 2 % |", "| youtube | 9 |",
                       "| 2026-12-21 | 5 | 0 |"):
             self.assertIn(linea, s)
+        self.assertIn("| 2026-12-22 | 0 | 0 |", s)
+        self.assertNotIn("2026-11-29", self.r["vacio"])                          # días sin contador: no se enseñan
+        self.assertIn("| 2026-12-27 | 0 | 0 |", self.r["vacio"])
         self.assertNotIn("tiktok", s)                                            # fuera de los 28 días
 
     def test_el_puente_de_comentarios_sigue_igual(self):

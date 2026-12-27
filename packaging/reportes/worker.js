@@ -149,8 +149,10 @@ export function summary(rows, now) {
     if (top.length) out.push("", `### ${name} (28 días)`, "| | |", "|---|---:|", ...top.map(([v, n]) => `| ${v} | ${n} |`));
   }
   out.push("", "### Día a día", "| Día | Visitas | Descargas |", "|---|---:|---:|");
+  const first = rows.reduce((d, r) => (r.dia < d ? r.dia : d), today);      // antes no había contador: un 0 sería mentira
   for (let i = 0; i < 28; i += 1) {
     const day = dayOf(now - i * 86400e3);
+    if (day < first) break;
     const of = (que) => rows.reduce((t, r) => t + (r.que === que && r.dia === day ? r.n : 0), 0);
     out.push(`| ${day} | ${of("visita")} | ${of("descarga")} |`);
   }
