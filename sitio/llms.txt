@@ -1,4 +1,4 @@
-# Jayth
+# Jayth (Jayth AI)
 
 > Jayth is a free, open-source (GPL-3.0) desktop app for Windows, macOS and Linux that turns a local or cloud AI model into an agent that codes, creates documents (Word, Excel, PowerPoint, PDF), images, voice-overs, music and MP4 videos, transcribes audio, runs commands, uses other apps and the web, and controls the computer. With a local model (GGUF, run with llama.cpp) it works offline once downloaded, even on laptops without a graphics card. The user chooses how much it can do without asking; sensitive actions always ask. Created by Ing. Jeison Tuiran.
 
