@@ -6,3 +6,18 @@ compatibility_date = "2026-11-01"
 
 [vars]
 REPO = "Json-Tuiran/jayth-reportes"
+
+# Contador anónimo de la web. El identificador sale al crear la base:  npx wrangler d1 create jayth-contador
+# Esquema:  npx wrangler d1 execute jayth-contador --remote --file contador.sql
+[[d1_databases]]
+binding = "DB"
+database_name = "jayth-contador"
+database_id = "3ee89bca-285c-48ab-8d31-af3a029ce551"
+
+[triggers]
+crons = ["0 */6 * * *"]
+
+# Sin registro de cada petición (llevaría la dirección IP); los errores sí se registran.
+[observability.logs]
+enabled = true
+invocation_logs = false

@@ -1,6 +1,6 @@
-// Jayth · web del proyecto. Sin bibliotecas ni servicios de terceros: elige la descarga para el sistema del visitante,
-// da movimiento a la portada y muestra en directo la última versión, las estrellas y las descargas (API pública de
-// GitHub, sin claves). No guarda nada.
+// Jayth · web del proyecto. Sin bibliotecas ni cookies: elige la descarga para el sistema del visitante, da movimiento a
+// la portada, muestra en directo la última versión, las estrellas y las descargas (API pública de GitHub, sin claves) y
+// suma visitas y descargas en un contador propio que no reconoce a nadie. No guarda nada en el navegador.
 (function () {
   var doc = document.documentElement;
   doc.classList.add("js");
@@ -123,6 +123,54 @@
       }
     }).catch(function () {});
   }
+
+  // ---- contador anónimo: «una visita más», «una descarga más». Sin cookies ni identificadores, y de dónde se viene se
+  // reduce aquí mismo al nombre del sitio («youtube»). Quien pide no ser contado (DNT o GPC) no suma. Lo que se guarda:
+  // packaging/reportes/worker.js.
+  var CONTADOR = "https://jayth-reportes.jsontuiran.workers.dev/visita";
+  var ORIGENES = [
+    ["google", /(^|\.)google\./], ["bing", /(^|\.)bing\.com$/],
+    ["buscador", /(^|\.)(duckduckgo\.com|yahoo\.com|ecosia\.org|yandex\.\w+|baidu\.com|search\.brave\.com|startpage\.com)$/],
+    ["ia", /(^|\.)(chatgpt\.com|claude\.ai|perplexity\.ai|copilot\.microsoft\.com)$/],
+    ["youtube", /(^|\.)(youtube\.com|youtu\.be)$/], ["tiktok", /(^|\.)tiktok\.com$/], ["instagram", /(^|\.)instagram\.com$/],
+    ["facebook", /(^|\.)(facebook\.com|fb\.com|fb\.me)$/], ["x", /(^|\.)(t\.co|x\.com|twitter\.com)$/],
+    ["reddit", /(^|\.)reddit\.com$/], ["github", /(^|\.)github\.com$/], ["agensi", /(^|\.)agensi\.io$/]
+  ];
+  function origen() {
+    var de = /[?&]de=([a-z]+)/.exec(location.search);  // enlaces propios: …/jayth.ai/?de=tiktok
+    if (de && ORIGENES.some(function (o) { return o[0] === de[1]; })) return de[1];
+    if (!document.referrer) return "directo";
+    var host = "";
+    try { host = new URL(document.referrer).hostname; } catch (e) { return "otro"; }
+    if (/^gemini\.google\.com$/.test(host)) return "ia";
+    for (var i = 0; i < ORIGENES.length; i++) if (ORIGENES[i][1].test(host)) return ORIGENES[i][0];
+    return "otro";
+  }
+  function archivo(href) {
+    return /portable\.zip$/.test(href) ? "windows-portable" : /\.exe$/.test(href) ? "windows" : /arm64\.dmg$/.test(href) ? "mac-apple"
+      : /\.dmg$/.test(href) ? "mac-intel" : /\.AppImage$|linux.*\.tar\.gz$/.test(href) ? "linux" : "";
+  }
+  var noContar = navigator.doNotTrack === "1" || navigator.globalPrivacyControl || navigator.webdriver;
+  function suma(datos) {
+    if (noContar || !window.fetch) return;
+    // «text/plain» y «no-cors»: un solo envío, sin consulta previa; «omit»: aunque hubiera cookies, no viajan
+    try { fetch(CONTADOR, { method: "POST", mode: "no-cors", credentials: "omit", keepalive: true, body: JSON.stringify(datos) }).catch(function () {}); }
+    catch (e) { /* sin contador, la web sigue igual */ }
+  }
+  var entrada = window.performance && performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
+  var desdeAqui = document.referrer.indexOf(location.origin + "/jayth.ai/") === 0;
+  if (!desdeAqui && (!entrada || entrada.type === "navigate")) {   // ni recargas, ni «atrás», ni pasar de una página a otra
+    var hoja = (location.pathname.split("/").pop() || "index.html").replace(/\.html$/, "");
+    suma({ que: "visita", pagina: hoja === "index" ? (es ? "es" : "en") : hoja, origen: origen(),
+      sistema: { win: "windows", mac: "mac", lin: "linux", mobile: "movil" }[os] || "otro" });
+  }
+  ["click", "auxclick"].forEach(function (tipo) {
+    document.addEventListener(tipo, function (e) {
+      var a = e.button < 2 && e.target.closest && e.target.closest("a[href*='/releases/']");
+      var f = a && a.href.indexOf("/download/") > 0 && archivo(a.href);
+      if (f) suma({ que: "descarga", archivo: f });
+    });
+  });
 
   // ---- el vídeo: quien pide menos movimiento lo ve parado, con sus controles
   if (calma) $$("video[autoplay]").forEach(function (v) { v.removeAttribute("autoplay"); v.pause(); v.controls = true; });

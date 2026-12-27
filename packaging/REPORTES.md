@@ -53,6 +53,22 @@ Pon la dirección del Worker en `REPORT_URL` (`jayth/feedback.py`), sin barra fi
 `https://jayth-reportes.jsontuiran.workers.dev` (puesta en marcha el 21/11/2026; la clave caduca el 20/11/2027). Para
 probar antes sin tocar el código: variable de entorno `JAYTH_REPORT_URL`.
 
+## El contador de la web
+
+El mismo Worker suma, sin cookies y sin reconocer a nadie, las visitas y las descargas de la web (`POST /visita`, que llama
+`sitio/sitio.js`). Qué se guarda y qué no: «La página web» en [PRIVACY.md](../PRIVACY.md).
+
+- **Dónde lo ves:** en la incidencia **«Visitas de la web»** del repositorio privado `jayth-reportes` (también en la app
+  GitHub del móvil). Se reescribe sola cada 6 horas, siempre la misma, sin avisos.
+- **Saber qué enlace funciona:** añade `?de=` y el sitio al compartir la web: `https://json-tuiran.github.io/jayth.ai/?de=tiktok`
+  (también `youtube`, `instagram`, `facebook`, `x`, `reddit`, `github`…). Las apps del móvil no suelen decir de dónde se viene, y
+  así sí se sabe.
+- **Puesta en marcha (una vez):** en Cloudflare, **Storage & Databases** › **D1** › **Create** › `jayth-contador`; en su
+  **Console**, pega `reportes/contador.sql`. En el Worker, **Bindings** › **Add** › **D1 database** › nombre `DB` › `jayth-contador`;
+  en **Settings** › **Trigger Events** › **Cron Triggers**, `0 */6 * * *`; y en **Settings** › **Observability**, quita
+  **Include invocation logs**: guardaría la dirección IP de cada petición, y el contador promete no hacerlo.
+- **Coste:** nada. El plan gratuito admite 100 000 escrituras al día; si se pasan, se deja de contar hasta el día siguiente.
+
 ## Dónde ves todo y cómo gestionarlo
 
 - **Todo en un sitio:** https://github.com/Json-Tuiran/jayth-reportes/issues. Cada informe trae el tipo, la versión de

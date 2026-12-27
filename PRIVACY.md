@@ -24,6 +24,16 @@ estadísticas de uso.** Tus conversaciones, archivos, memoria y ajustes se queda
 Con un **modelo local** y sin pedir búsquedas en internet, Jayth funciona sin conexión y nada de tu trabajo sale del
 equipo.
 
+## La página web
+
+La web de Jayth (https://json-tuiran.github.io/jayth.ai/) no usa cookies ni guarda nada en tu navegador. Lleva un contador
+propio, sin empresas de estadísticas, que solo suma por día: visitas a cada página, descargas de cada instalador, el sitio
+desde el que se llega (por ejemplo «youtube»), el país y el tipo de sistema. Cada suma va por su lado: no se relacionan entre
+sí, no se guarda la dirección IP ni nada que identifique a una persona, y si tu navegador pide no ser rastreado (*Do Not
+Track* o *Global Privacy Control*), tu visita no se suma. El contador funciona en Cloudflare y su código es público:
+[`packaging/reportes/worker.js`](packaging/reportes/worker.js). Las páginas las sirve GitHub Pages y las descargas, GitHub,
+con sus propias políticas de privacidad.
+
 ## Lo que se guarda en tu ordenador
 
 En la carpeta de datos de Jayth (ver «Dónde se guarda todo» en el README): conversaciones, memoria, ajustes, modelos, las
@@ -51,3 +61,13 @@ and it checks whether the connection works (it opens a connection to Cloudflare,
 nothing), or when you send feedback or a bug report (only the text you see, to the
 author's private repository, never without your click). With a local model and no web searches, nothing about your
 work leaves the computer. Keys are stored in Jayth's vault (DPAPI-encrypted on Windows; a user-only, unencrypted file on macOS/Linux).
+
+### Website
+
+The Jayth website uses no cookies and stores nothing in your browser. It has its own counter, with no analytics company involved,
+that only adds up per day: visits to each page, downloads of each installer, the site people come from (for example “youtube”),
+the country and the type of system. Each total is kept separately and they are never linked together; no IP address or anything
+that identifies a person is stored, and if your browser asks not to be tracked (Do Not Track or Global Privacy Control), your
+visit is not counted. The counter runs on Cloudflare and its code is public:
+[`packaging/reportes/worker.js`](packaging/reportes/worker.js). GitHub Pages serves the pages and GitHub serves the downloads,
+under their own privacy policies.
