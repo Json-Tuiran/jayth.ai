@@ -637,7 +637,7 @@ _VOID = re.compile(r"(?<![^\W_])(?:cancel|anul|annul|storn|disdet|corrig|corrij|
 
 _STATE = re.compile(r"\b(?:estado|situaci|status|state|tipo|type|clase|kind|motivo|observ|nota|coment|mensaje|asunto|stato|etat|statut|zustand|situac|estatus)|状態|状态")
 _DIALECTS = [(re.compile(a, re.I | re.S), b) for a, b in (
-    (r"\bilike\b", "LIKE"), (r"\bisnull\s*\(", "nulo_o("), (r"([^\W\d][\w.]*)\s*::\s*(?:big|small)?int(?:eger|\d)?\b", r"CAST(\1 AS INTEGER)"), (r"::\s*\w+(?:\s*\([\d,\s]*\))?", ""), (r"\bdate\s+(?=\x01)", ""), (r"\s+separator\s+(?=\x01)", ", "),
+    (r"\bilike\b", "LIKE"), (r"\bisnull\s*\(", "nulo_o("), (r"\bleft\s*\(", "izquierda("), (r"\bright\s*\(", "derecha("), (r"([^\W\d][\w.]*)\s*::\s*(?:big|small)?int(?:eger|\d)?\b", r"CAST(\1 AS INTEGER)"), (r"::\s*\w+(?:\s*\([\d,\s]*\))?", ""), (r"\bdate\s+(?=\x01)", ""), (r"\s+separator\s+(?=\x01)", ", "),
     (r"\b(?:group_concat|string_agg)\s*\(\s*distinct\b", "distintos("), (r"\bextract\s*\(\s*(year|month|day)\s+from\s+", r"\1("),
     (r"\bfetch\s+(?:first|next)\s+(\d+)\s+rows?\s+only\b", r"LIMIT \1"), (r"^(\s*select)\s+top\s*\(?\s*(\d+)\s*\)?\s(.*)$", r"\1 \3 LIMIT \2"),
     (r"^((?:(?!\blimit\b).)*)\boffset\s+(\d+)(?:\s+rows?)?(\s*;?\s*)$", r"\1LIMIT -1 OFFSET \2\3"))]
@@ -959,8 +959,9 @@ class Base:
         for name, i in (("year", 0), ("month", 1), ("day", 2)):
             fn(name, 1, lambda x, i=i: int(str(x)[:10].split("-")[i]) if x is not None and re.match(r"\d{4}-\d\d-\d\d", str(x)) else None)
         fn("nvl", 2, lambda x, y: y if x is None else x)            # lo que se escribe en otras bases de datos: rechazarlo cuesta otra vuelta entera del modelo
-        fn("left", 2, lambda x, n: None if x is None else str(x)[:int(n)])
-        fn("right", 2, lambda x, n: None if x is None else str(x)[-int(n):] if n else "")
+        # («left(» y «right(» no valen como funciones en los SQLite de antes de 2023, el de muchos Linux: se cambian de nombre)
+        fn("izquierda", 2, lambda x, n: None if x is None else str(x)[:int(n)])
+        fn("derecha", 2, lambda x, n: None if x is None else str(x)[-int(n):] if n else "")
         fn("datediff", 2, lambda a, b: None if _day(a) is None or _day(b) is None else (_day(a) - _day(b)).days)
         fn("nulo_o", -1, lambda x, *y: (x if x is not None else y[0]) if y else x is None)
         fn("date_format", 2, lambda x, f: self._stamp(x, re.split(r"(%.)", f), {"%Y": "%Y", "%y": "%y", "%m": "%m", "%d": "%d", "%c": "%m", "%e": "%d"}))
@@ -1337,7 +1338,7 @@ class Base:
         if not bare:
             s = self._figures(self._days(self._now(s, texts), texts), texts)
         s = _rewrite(s, lambda t: any(texts[int(i)] == "''" for i in re.findall("\x01(\\d+)\x02", t)))
-        for m in [] if bare else reversed(list(re.finditer(r"(?i)(?<![\w.])(?:lower|upper|[lr]?trim|coalesce|ifnull|nvl|nulo_o|substr(?:ing)?|replace|concat|left|right)\s*(?=\()", s))):
+        for m in [] if bare else reversed(list(re.finditer(r"(?i)(?<![\w.])(?:lower|upper|[lr]?trim|coalesce|ifnull|nvl|nulo_o|substr(?:ing)?|replace|concat|left|right|izquierda|derecha)\s*(?=\()", s))):
             end = _close(s, m.end())                            # «LOWER(cliente) = 'maria'»: lo que sale de una función también se compara sin mirar acentos
             if not re.match(r"(?i)\s*collate\b", s[end:]):
                 s = "%s COLLATE igual%s" % (s[:end], s[end:])

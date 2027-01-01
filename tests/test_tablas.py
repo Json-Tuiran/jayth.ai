@@ -43,6 +43,17 @@ class ConCarpeta(unittest.TestCase):
         return {s: rows for s, rows in TB.grids(self.at(name))}
 
 
+def de_otro_programa(path, *rows):
+    """Un Excel que no ha escrito Jayth: el suyo, firmado por otro programa. (openpyxl no está en todos los equipos donde se prueba)"""
+    office.write_sheets(path, [("Sheet", [list(r) for r in rows])])
+    with zipfile.ZipFile(path) as z:
+        parts = {n: z.read(n) for n in z.namelist()}
+    parts["docProps/app.xml"] = b'<?xml version="1.0"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Otro</Application></Properties>'
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for n, b in parts.items():
+            z.writestr(n, b)
+
+
 class Leer(ConCarpeta):
     def test_cada_hoja_es_una_tabla_con_nombres_faciles(self):
         b = self.db()
@@ -438,23 +449,14 @@ class LosQueNoValen(ConCarpeta):
         pide("Uno.xlsx", ("Total", "SELECT cliente, SUM(cantidad) AS n FROM pedidos WHERE vigente = 'sí' GROUP BY cliente"))
         pide("Dos.xlsx", ("Doble", "SELECT cliente, n * 2 AS doble FROM total"))
         self.assertNotIn("ojo", pide("Uno.xlsx", ("Total", "SELECT * FROM total"), ("Doble", "SELECT * FROM doble")))
-        self.assertIn("«Doble» de dos.xlsx, ojo: sale de lo que acabas de cambiar", pide("Uno.xlsx", ("Total", "SELECT cliente, SUM(cantidad) AS n FROM pedidos WHERE vigente = 'sí' AND cliente <> 'Bar' GROUP BY cliente")))
+        self.assertIn("«Doble» de Dos.xlsx, ojo: sale de lo que acabas de cambiar", pide("Uno.xlsx", ("Total", "SELECT cliente, SUM(cantidad) AS n FROM pedidos WHERE vigente = 'sí' AND cliente <> 'Bar' GROUP BY cliente")))
 
     def test_la_hoja_escrita_con_su_archivo(self):
         """«FROM Pedidos_revisados.Pedido», «FROM Recetas.Producto» y «FROM Pedidos_revisados»: se entiende cuál es, sin otra vuelta."""
-        from openpyxl import Workbook
         with tempfile.TemporaryDirectory() as d:
-            w = Workbook(); s = w.active; s.title = "Revisión"
-            for r in (("Archivo", "Cliente"), ("a.txt", "Ana"), ("b.txt", "Beto")):
-                s.append(r)
-            s = w.create_sheet("Pedido")
-            for r in (("Archivo", "Cliente", "Producto", "Cantidad"), ("a.txt", "Ana", "Pan", 10), ("b.txt", "Beto", "Pan", 5), ("b.txt", "Beto", "Torta", 1)):
-                s.append(r)
-            w.save(os.path.join(d, "Pedidos revisados.xlsx"))
-            w = Workbook(); s = w.active; s.title = "Precios"
-            for r in (("Producto", "Precio"), ("Pan", 2), ("Torta", 30)):
-                s.append(r)
-            w.save(os.path.join(d, "Precios.xlsx"))
+            office.write_sheets(os.path.join(d, "Pedidos revisados.xlsx"), [("Revisión", [["Archivo", "Cliente"], ["a.txt", "Ana"], ["b.txt", "Beto"]]),
+                                                                            ("Pedido", [["Archivo", "Cliente", "Producto", "Cantidad"], ["a.txt", "Ana", "Pan", 10], ["b.txt", "Beto", "Pan", 5], ["b.txt", "Beto", "Torta", 1]])])
+            office.write_sheets(os.path.join(d, "Precios.xlsx"), [("Precios", [["Producto", "Precio"], ["Pan", 2], ["Torta", 30]])])
             fs = [os.path.join(d, x) for x in ("Pedidos revisados.xlsx", "Precios.xlsx")]
             for sql in ("SELECT producto, SUM(cantidad) AS n FROM Pedidos_revisados.Pedido WHERE producto IN (SELECT Producto FROM Precios.Producto) GROUP BY producto",
                         "SELECT producto, SUM(cantidad) AS n FROM Pedidos_revisados GROUP BY producto",
@@ -466,13 +468,10 @@ class LosQueNoValen(ConCarpeta):
                 TB.run(fs, [("X", "SELECT cliente FROM Pedidos_revisados")])
 
     def test_las_cuentas_de_costumbre_ya_escritas(self):
-        from openpyxl import Workbook
         with tempfile.TemporaryDirectory() as d:
             def book(name, sheet, *rows):
-                w = Workbook(); s = w.active; s.title = sheet
-                for r in rows:
-                    s.append(r)
-                w.save(os.path.join(d, name)); return os.path.join(d, name)
+                office.write_sheets(os.path.join(d, name), [(sheet, [[("t", c) if isinstance(c, str) else c for c in r] if k else list(r) for k, r in enumerate(rows)])])
+                return os.path.join(d, name)
             fs = [book("Pedido.xlsx", "Hoja1", ("Archivo", "Cliente", "Hora", "Dudas", "Producto", "Cantidad", "Vigente"), ("a", "Ana", "8:00", None, "Pan", 10, "sí"), ("b", "Beto", "9:00", None, "Pan", 5, "sí"),
                        ("b", "Beto", "9:00", "¿?", "Torta", 1, "sí"), ("c", "Ana", "8:00", None, "Pan", 99, "no: lo corrige a"), ("d", "Caro", "7:00", None, "Arepa", 3, "sí")),
                   book("Precios.xlsx", "Hoja1", ("Producto", "Precio"), ("Pan", 2), ("Torta", 30)),
@@ -719,8 +718,7 @@ class LoQueParecíaBuenoYNo(ConCarpeta):
         for dicho in ("Prepara el archivo Resumen.xlsx", "Haz Resumen.xlsx de nuevo", "Create the workbook Resumen.xlsx", "Resumen.xlsxを作成して"):
             T.query_tables({"files": ["Pedido.xlsx"], "path": "Resumen.xlsx", "queries": total("Solo")}, otro(dicho))
             self.assertEqual(["Solo"], list(self.rows("Resumen.xlsx")), dicho)
-        from openpyxl import Workbook
-        w = Workbook(); w.active.append(["mío"]); w.save(self.at("Mio.xlsx"))
+        de_otro_programa(self.at("Mio.xlsx"), ["mío"])
         for hace in (lambda: T.query_tables({"files": ["Pedido.xlsx"], "path": "Mio.xlsx", "queries": total("x")}, otro("Crea Mio.xlsx")), lambda: T.review_files({"files": ["Pedido.xlsx"], "path": "Mio.xlsx", "fields": ["a"]}, otro("x"))):
             with self.assertRaisesRegex(T.ToolError, "no lo ha hecho Jayth.*«Mio 2.xlsx»"):
                 hace()
@@ -728,14 +726,13 @@ class LoQueParecíaBuenoYNo(ConCarpeta):
 
     def test_el_excel_del_usuario_que_toca_un_programa(self):
         """Un programa le añadió una fila y Jayth lo dio por suyo: al añadirle una hoja se llevó por delante las fórmulas y el gráfico."""
-        from openpyxl import Workbook, load_workbook
-        w = Workbook(); w.active.append(["Partida", "Importe"]); w.active.append(["Pintura", 60]); w.save(self.at("Mio.xlsx"))
+        de_otro_programa(self.at("Mio.xlsx"), ["Partida", "Importe"], ["Pintura", 60])
         os.utime(self.at("Mio.xlsx"), (time.time() - 999,) * 2)
         self.ctx.extras["ask"] = {"fn": None, "request": lambda: "pon un resumen en los dos"}
         had, t0 = T._books_near(self.ws), time.time() - 0.5
-        w = load_workbook(self.at("Mio.xlsx")); w.active.append(["Azulejo", 40]); w.save(self.at("Mio.xlsx"))
-        w = Workbook(); w.active.append(["Producto", "Cantidad"]); w.active.append(["Pan", 30]); w.save(self.at("Suyo.xlsx"))
-        w = Workbook(); w.active.append(["Producto", "Cantidad"]); w.active.append(["Pan", "=15*2"]); w.save(self.at("Formula.xlsx"))
+        de_otro_programa(self.at("Mio.xlsx"), ["Partida", "Importe"], ["Pintura", 60], ["Azulejo", 40])
+        de_otro_programa(self.at("Suyo.xlsx"), ["Producto", "Cantidad"], ["Pan", 30])
+        de_otro_programa(self.at("Formula.xlsx"), ["Producto", "Cantidad"], ["Pan", "=15*2"])
         T.made_note(self.ctx, self.ws, t0, had=had)
         self.assertEqual({"Suyo.xlsx", "Formula.xlsx"}, {os.path.basename(x) for x in self.ctx.extras["de_programa"]})
         q = [{"sheet": "Muchos", "sql": "SELECT producto, cantidad FROM pedido WHERE cantidad > 20"}]
@@ -1862,6 +1859,13 @@ class OtrosDialectos(ConCarpeta):
                         ("DATE_FORMAT(fecha, '%Y-%m') FROM ventas", ["2026-12", "2026-12", "2027-01"]), ("TO_CHAR(fecha, 'DD/MM/YYYY') FROM ventas", ["01/12/2026", "30/12/2026", "09/01/2027"]), ("EXTRACT(YEAR FROM fecha) FROM ventas", [2026, 2026, 2027]),
                         ("cliente FROM ventas WHERE fecha BETWEEN DATE '2026-12-28' AND DATE '2027-01-05'", ["Beto"]), ("LEFT(cliente, 1) || RIGHT(cliente, 1) FROM ventas", ["Aa", "Bo", "Aa"]), ("'a ilike b::x' FROM ventas LIMIT 1", ["a ilike b::x"])):
             self.assertEqual([r[0] for r in b.ask("SELECT " + q)[1]], sale, q)
+        # el SQLite de muchos Linux (3.37) no admite left( ni right( como funciones: aquí pasaba y allí no
+        vistas = []
+        b.db.set_trace_callback(vistas.append)
+        b.ask("SELECT LEFT(cliente, 1) || RIGHT (cliente, 1) AS x FROM ventas")
+        b.db.set_trace_callback(None)
+        self.assertTrue(vistas)
+        self.assertFalse([v for v in vistas if re.search(r"(?i)\b(?:left|right)\s*\(", v)])
 
 
 class Divisiones(ConCarpeta):

@@ -5133,7 +5133,7 @@ def query_tables(a, ctx):
             files += [f for f in src if f not in files and os.path.isfile(f)]
         for (k, _), (name, sql, _) in sqls.items():         # y las de otro Excel no se tocan, pero se dice
             if k != key(out) and k in made and reads(sql) & now - {name_of(s[0]) for s in made[k]}:
-                stale.append(("«%s» de %s" % (name, os.path.basename(k)), reads(sql) & now))
+                stale.append(("«%s» de %s" % (name, os.path.basename(os.path.realpath(k))), reads(sql) & now))      # (con sus mayúsculas: «k» va en minúsculas en Windows)
     order, left = [], list(qs)                              # cada una, después de las que usa
     while left:
         q = next((q for q in left if not any(x is not q and x[0] and name_of(x[0]) in reads(q[1]) for x in left)), left[0])
