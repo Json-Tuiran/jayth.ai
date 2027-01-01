@@ -461,6 +461,85 @@ class NoCortarAlAgente(unittest.TestCase):
         self.assertEqual(core.SET.snapshot()["active_model"], "a")
 
 
+class LoQueSeVeMientrasTrabaja(unittest.TestCase):
+    """Leer cien contratos tarda horas: la ventana enseñaba el lienzo de crear imágenes («Preparando, llevas 0 s») en vez de por cuál va,
+    y el plan seguía girando al terminar."""
+
+    def setUp(self):
+        self.w = ventana()
+        self.s = core.new_session()
+        self.addCleanup(self.s.delete)
+        self.w.chat.open_session(self.s.id)
+
+    def pasa(self, *evs):
+        for e in evs:
+            self.s.events.append(dict(e, ts=time.time()))
+        self.w.chat.pump()
+        vueltas(3)
+
+    def test_una_lectura_larga_dice_por_donde_va(self):
+        from jayth import piezas as P, tools as T
+        for text, part in (("37 / 100 · 048 escaneo.pdf · quedan unos 2 h 10 min", 0.37), ("0:31 / ~2:04", 0.25), ("1:00:00 / 2:00:00", 0.5), ("512 KB / 2 MB", 0.25), ("12,5 MB / 50.0 MB", 0.25),
+                           ("Voz, escena 2 de 5 · 1 / 4", 0.25), ("40 %", 0.4), ("0:45", None), ("Trabajando…", None), ("3 / 0", None), ("9 / 3", 1.0)):
+            self.assertEqual(P.part_done(text), part, text)
+        self.s.run = mock.Mock(t0=time.time(), queued=lambda: [])
+        self.addCleanup(setattr, self.s, "run", None)
+        self.addCleanup(T.PROGRESS.clear)
+        self.pasa({"t": "user", "text": "Lee los contratos"}, {"t": "tool_call", "id": "c1", "name": "review_files", "args": {"files": ["Contratos"]}, "approval": "auto"})
+        T.PROGRESS["c1"] = {"text": "37 / 100 · 048 escaneo.pdf"}
+        self.pasa()
+        line = self.w.chat.rows["c1"].live_canvas
+        self.assertIsInstance(line, P.LiveLine)
+        self.assertEqual((line.text.text(), line.bar.value(), line.bar.isHidden()), ("37 / 100 · 048 escaneo.pdf", 370, False))
+        T.PROGRESS.clear()
+        T.PROGRESS["c2"] = {"phase": "dibujando", "step": 1, "steps": 4, "size": (512, 512)}      # crear una imagen: el lienzo de siempre
+        self.pasa({"t": "tool_call", "id": "c2", "name": "generate_image", "args": {"prompt": "un gato"}, "approval": "auto"})
+        self.assertIsInstance(self.w.chat.rows["c2"].live_canvas, P.GenCanvas)
+
+    def test_al_terminar_el_plan_se_recoge_y_no_gira(self):
+        from jayth import piezas as P
+        plan = {"t": "plan", "items": [{"content": "Leer", "status": "in_progress"}, {"content": "Contar", "status": "pending"}]}
+        panel = self.w.chat.plan_panel
+        for fin, recogido in (([{"t": "turn_end"}], True), ([{"t": "info", "text": "Detenido."}, {"t": "turn_end"}], False), ([{"t": "error", "text": "se cortó"}, {"t": "turn_end"}], False)):
+            self.s.run = mock.Mock(t0=time.time(), queued=lambda: [])
+            self.pasa({"t": "user", "text": "Hazlo"}, plan)
+            self.assertFalse(panel.body.isHidden())
+            self.s.run = None
+            self.pasa(*fin)
+            self.assertEqual((panel.body.isHidden(), [sp.t.isActive() for sp in panel.body.findChildren(P.Spinner)]), (recogido, [False]), fin)
+            self.assertEqual(panel.title.text(), "Plan" if recogido else "Plan · 0 de 2")      # «0 de 2» con el trabajo hecho engañaba
+            self.s.data["plan"] = plan["items"]
+            self.w.chat.open_session(self.s.id)                                             # y al volver a abrirla, igual
+            self.assertEqual((panel.body.isHidden(), panel.title.text()), (recogido, "Plan" if recogido else "Plan · 0 de 2"), fin)
+
+    def test_las_rutas_largas_se_ven_cortas_y_se_copian_enteras(self):
+        from jayth import chatview as V
+        base = tempfile.mkdtemp(prefix="jayth_rutas_")
+        self.addCleanup(shutil.rmtree, base, True)
+        dentro = os.path.join(base, "cuentas", "enero.xlsx")
+        os.makedirs(os.path.dirname(dentro))
+        fuera = os.path.join(tempfile.mkdtemp(prefix="jayth_otra_carpeta_bastante_larga_", dir=base), "informes de este trimestre", "resumen.docx")
+        os.makedirs(os.path.dirname(fuera))
+        for f in (dentro, fuera):
+            open(f, "w").close()
+        no_esta = os.path.join(base, "cuentas", "febrero.xlsx")
+        with mock.patch.object(self.w.chat, "workspace", lambda: base):
+            t = V.RichText()
+            t.setParent(self.w.chat)
+            self.addCleanup(t.deleteLater)
+            t.setText("📄 Está en `%s`, y falta `%s`." % (dentro, no_esta))
+            ver = t.document().toPlainText().replace("\ufffc", "").replace("\u2009", "")
+            self.assertEqual(ver, "📄 Está en %s, y falta %s." % (os.path.join("cuentas", "enero.xlsx"), no_esta))
+            self.assertEqual(sorted(t._links), sorted([dentro, no_esta]))
+            t.selectAll()
+            self.assertEqual(t.createMimeDataFromSelection().text(), "📄 Está en %s, y falta %s." % (dentro, no_esta))
+            t.setText("📄📄 %s listo" % dentro)                     # sin comillas, y con emojis delante
+            self.assertEqual(t.document().toPlainText().replace("\ufffc", "").replace("\u2009", ""), "📄📄 %s listo" % os.path.join("cuentas", "enero.xlsx"))
+        corta = V.short_path(fuera, os.path.join(base, "cuentas"))
+        self.assertTrue(corta.endswith(os.sep.join(["…", "informes de este trimestre", "resumen.docx"])), corta)
+        self.assertEqual(V.short_path(os.path.join(base[:3], "a", "b.txt")), os.path.join(base[:3], "a", "b.txt"))
+
+
 class FormulariosSinGuardar(unittest.TestCase):
     def test_tareas(self):
         from jayth.tasks_ui import TasksDialog
@@ -827,6 +906,10 @@ class Ajustes(unittest.TestCase):
             self.assertIn("192.168.1.5", d.share_lbl.text())
             self.assertNotIn("clave-larga", d.share_lbl.text())
             self.assertFalse(d.share_box.isHidden())
+            self.assertIn("de uno en uno", d.share_lbl.text())
+            info["lanes"] = 5
+            d._share_show()
+            self.assertIn("hasta a 5 personas a la vez", d.share_lbl.text())
 
     def test_volver_a_la_version_anterior_no_para_la_ventana(self):
         import threading

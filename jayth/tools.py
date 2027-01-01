@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Herramientas que el agente puede usar. Biblioteca estandar de Python; el control del PC usa la API de Windows
 directamente y, en macOS y Linux, mss + pynput (ver control_posix)."""
-import codecs, os, re, sys, json, time, html, struct, zlib, ctypes, hashlib, shutil, tempfile, subprocess, threading, base64
+import codecs, os, re, sys, json, time, html, struct, zlib, ctypes, hashlib, itertools, shutil, tempfile, subprocess, threading, base64, warnings
 import urllib.request, urllib.parse, urllib.error
 from collections import Counter, OrderedDict, deque
 from . import osys
@@ -45,7 +45,7 @@ TOOL_LABELS = {
     "list_memory": tr("Ver lo que recuerda"),
     "stop_command": tr("Detener procesos"), "read_document": tr("Leer documentos"), "view_image": tr("Ver imágenes"), "update_plan": tr("Plan de tareas"),
     "run_python": tr("Analizar datos con Python"), "show_canvas": tr("Mostrar en el lienzo"), "edit_canvas": tr("Cambiar el lienzo"), "read_canvas": tr("Leer el lienzo"), "ask_user": tr("Preguntarte"), "remember": tr("Recordar preferencias"), "forget": tr("Olvidar un recuerdo"), "use_skill": tr("Usar una habilidad"), "schedule_task": tr("Programar tareas"), "list_tasks": tr("Ver tareas programadas"),
-    "cancel_task": tr("Quitar tareas programadas"), "create_document": tr("Crear documentos (Word, Excel, PowerPoint, PDF)"),
+    "cancel_task": tr("Quitar tareas programadas"), "create_document": tr("Crear documentos (Word, Excel, PowerPoint, PDF)"), "review_files": tr("Revisar muchos documentos"), "query_tables": tr("Hacer cuentas con tablas"),
     "ui_elements": tr("Leer la interfaz de un programa"), "click_element": tr("Pulsar un elemento de un programa"), "drag": tr("Arrastrar con el ratón"),
     "window_action": tr("Manejar ventanas"), "clipboard": tr("Usar el portapapeles"), "jayth_guide": tr("Consultar la guía de Jayth"),
     "browser_open": tr("Abrir páginas en el navegador de Jayth"), "browser_read": tr("Leer la página del navegador"), "browser_click": tr("Pulsar en el navegador"),
@@ -59,7 +59,7 @@ TOOL_LABELS = {
 }
 CATEGORIES = {"read": tr("Lectura"), "write": tr("Escritura"), "exec": tr("Ejecución"), "net": tr("Red"), "control": tr("Control del PC"),
               "agent": tr("Agente"), "mcp": tr("Conector")}
-WRITE_TOOLS = {"write_file", "edit_file", "multi_edit", "replace_in_files", "move_path", "delete_path", "create_document",
+WRITE_TOOLS = {"write_file", "edit_file", "multi_edit", "replace_in_files", "move_path", "delete_path", "create_document", "review_files", "query_tables",
                "generate_image", "generate_speech", "generate_music", "create_video",
                "transcribe_audio"}   # crean punto de restauracion
 
@@ -120,10 +120,11 @@ class Ctx:
         self.call_id = None  # llamada en curso (para publicar su avance en PROGRESS)
 
     def path(self, p):
-        p = os.path.expandvars(os.path.expanduser(str(p)))
-        if not os.path.isabs(p):
-            p = os.path.join(self.workspace, p)
-        return os.path.normpath(p)
+        def full(p):
+            p = os.path.expandvars(os.path.expanduser(p))
+            return os.path.normpath(p if os.path.isabs(p) else os.path.join(self.workspace, p))
+        p, bare = str(p), re.sub(r"^[`'\"«“\s]+|[`'\"»”\s]+$", "", str(p))
+        return full(bare if bare and bare != p and not os.path.exists(full(p)) else p)      # `Pedidos/`, entre comillas de Markdown
 
 
 def S(desc):
@@ -701,6 +702,12 @@ def write_file(a, ctx):
         raise ToolError("%s es una carpeta: añade el nombre del archivo a la ruta." % p)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     data = str(a.get("content", ""))
+    if p.lower().endswith((".docx", ".xlsx", ".pptx", ".pdf")):     # escrito como texto no se abre en ningún programa, y el modelo decía que estaba listo
+        if truthy(a.get("append")) and os.path.isfile(p):
+            raise ToolError("%s no es un archivo de texto: no se le puede añadir así. Vuelve a crearlo entero con create_document." % p)
+        return create_document({"path": a["path"], "content": data}, ctx)
+    if p.lower().endswith((".py", ".js", ".ps1", ".r", ".csv", ".tsv", ".json")):
+        by_hand(data, ctx)
     want = str(a.get("encoding") or "").strip().lower().replace("_", "-")
     want = {"utf8": "utf-8", "utf-8-sig": "utf-8-bom", "utf8-bom": "utf-8-bom", "bom": "utf-8-bom", "utf16": "utf-16",
             "cp1252": "ansi", "windows-1252": "ansi", "latin-1": "ansi"}.get(want, want)
@@ -855,7 +862,38 @@ def _nearest(text, old, room=1800):
     return "Lo más parecido que hay, líneas %d-%d (copia de aquí, sin los números):\n%s" % (a + 1, a + len(out), _printable("\n".join(out)))
 
 
-def _apply_edit(text, old, new, replace_all=False):
+def _unmarked(text, old, new):
+    """Dónde está `old` en el Markdown de un documento cuando lo han copiado sin sus marcas («Oficina Quintero: …» por «**Oficina Quintero:** …»), con
+    lo que hay que poner: [(inicio, fin, texto)]. En el Word esas marcas no se ven, y un modelo pequeño repetía tres veces el mismo cambio."""
+    marks = "*_`"
+    bare = lambda s: "".join(c for c in s if c not in marks).strip()
+    at = [k for k, c in enumerate(text) if c not in marks]
+    plain, o, n, out, k = "".join(text[k] for k in at), bare(old), bare(new), [], 0
+    if len(o) < 4:
+        return []
+    a = len(os.path.commonprefix([o, n]))
+    b = len(os.path.commonprefix([o[a:][::-1], n[a:][::-1]]))
+    while (k := plain.find(o, k)) >= 0:
+        i, j = (at[k + a] if a < len(o) - b else at[k + a - 1] + 1 if a else at[k]), (at[k + len(o) - b - 1] + 1 if a < len(o) - b else 0)
+        j = max(i, j)
+        odd = lambda s: any(s.count(m) % 2 for m in ("**", "`", "_"))
+        x, y = at[k], at[k + len(o) - 1] + 1
+        while x and text[x - 1] in marks:
+            x -= 1
+        while y < len(text) and text[y] in marks:
+            y += 1
+        if new.strip() != n and not odd(text[x:y]):             # trae sus propias marcas
+            out.append((x, y, new.strip()))
+        else:                                                   # solo lo que cambia: la negrita de alrededor se queda
+            by = ("".join(c for c in text[i:j] if c in marks) if odd(text[i:j]) else "") + n[a:len(n) - b]
+            if by.startswith("**") and text[:i].endswith("**"):
+                i, by = i - 2, by[2:]
+            out.append((i, j, by))
+        k += len(o)
+    return out
+
+
+def _apply_edit(text, old, new, replace_all=False, document=False):
     """Cambia `old` por `new` en un texto con fines de línea «\\n». Devuelve (texto, veces, líneas donde se cambió). Si no está
     tal cual, tolera lo que los modelos suelen confundir (números de línea copiados, espacios al final, otra sangría), y
     siempre toca solo ese trozo."""
@@ -872,8 +910,8 @@ def _apply_edit(text, old, new, replace_all=False):
     if not spans:
         bare = _num_prefix(old)
         if bare:
-            return _apply_edit(text, bare, _num_prefix(new) or new, replace_all)
-        spans = [(i, j, new) for i, j in _loose_spans(text, old)] or _shifted(text, old, new)
+            return _apply_edit(text, bare, _num_prefix(new) or new, replace_all, document)
+        spans = [(i, j, new) for i, j in _loose_spans(text, old)] or _shifted(text, old, new) or (_unmarked(text, old, new) if document else [])
     if not spans:
         if new.strip() and len(new.strip()) > 8 and new in text:
             raise ToolError("No está el texto 'old', pero 'new' ya aparece en la línea %d: puede que este cambio ya esté hecho." % _line_at(text, text.find(new)))
@@ -893,10 +931,18 @@ def _apply_edit(text, old, new, replace_all=False):
     return "".join(out) + text[last:], len(spans), where
 
 
+def _for_people(text, ctx):
+    from . import tablas as TB
+    return TB.written(text, (ctx.extras or {}).get("importes") or (), (ctx.extras or {}).get("miles"))
+
+
 def _open_text(p, ctx=None):
     """(texto, info) de un archivo que se va a cambiar, con errores que el modelo entienda."""
     if not os.path.isfile(p):
         raise missing(p, ctx)
+    doc = (ctx.extras.get("documentos") or {}).get(os.path.normcase(os.path.abspath(p))) if ctx else None
+    if doc and doc[0] == (os.path.getsize(p), os.stat(p).st_mtime_ns):      # un Word que ha escrito él y nadie ha tocado: se cambia el Markdown del que salió
+        return doc[1].replace("\r\n", "\n"), {"documento": doc[2]}
     try:
         return read_text_keep(p)
     except ValueError:
@@ -904,8 +950,10 @@ def _open_text(p, ctx=None):
                         "create_document, o run_python." % p)
 
 
-def _save_text(p, text, info):
+def _save_text(p, text, info, ctx=None):
     """Guarda un cambio del agente. Devuelve el aviso para el modelo ('' casi siempre)."""
+    if "documento" in info:
+        return ". " + create_document({"path": p, "content": text, "title": info["documento"]}, ctx)
     if osys.WIN and p.lower().endswith(BOM_EXTS) and info["encoding"] == "utf-8" and any(ord(c) > 127 for c in text):
         info = dict(info, bom=True)                   # .ps1 con tildes: con BOM o Windows PowerShell 5.1 las lee mal
     try:
@@ -929,17 +977,18 @@ def _where(lines):
     return "%s %s%s" % ("línea" if len(ls) == 1 else "líneas", ", ".join(map(str, ls[:8])), "…" if len(ls) > 8 else "")
 
 
-@tool("edit_file", "write", "Cambia un fragmento de un archivo: 'old' debe estar en él una sola vez (añade líneas de contexto) o con replace_all.",
+@tool("edit_file", "write", "Cambia un fragmento de un archivo: 'old' debe estar en él una sola vez (añade líneas de contexto) o con replace_all. También en un Word o PDF que acabas de crear.",
       {"path": S("Ruta"), "old": S("Texto que hay ahora, copiado del archivo sin los números de línea"), "new": S("Texto que lo sustituye"),
        "replace_all": B("Cambiar todas las apariciones")},
       ["path", "old", "new"])
 def edit_file(a, ctx):
     p = ctx.path(a["path"])
     orig, info = _open_text(p, ctx)
-    text, n, at = _apply_edit(orig, str(a["old"]), str(a["new"]), truthy(a.get("replace_all")))
+    say = (lambda s: _for_people(str(s), ctx)) if "documento" in info else str      # (en el Word, los importes van con los miles separados)
+    text, n, at = _apply_edit(orig, say(a["old"]), say(a["new"]), truthy(a.get("replace_all")), "documento" in info)
     if text == orig:
         raise ToolError(NO_CHANGE)
-    note = _save_text(p, text, info)
+    note = _save_text(p, text, info, ctx)
     return "Editado %s (%d reemplazo%s, %s)%s" % (p, n, "s" if n > 1 else "", _where(at), note)
 
 
@@ -967,14 +1016,15 @@ def multi_edit(a, ctx):
         if not isinstance(e, dict) or e.get("old") is None or e.get("new") is None:
             raise ToolError("Edición %d de %d: le falta 'old' o 'new' (no se aplicó ningún cambio)." % (i, len(edits)))
         try:
-            text, n, at = _apply_edit(text, str(e["old"]), str(e["new"]), truthy(e.get("replace_all")))
+            say = (lambda s: _for_people(str(s), ctx)) if "documento" in info else str
+            text, n, at = _apply_edit(text, say(e["old"]), say(e["new"]), truthy(e.get("replace_all")), "documento" in info)
         except ToolError as err:
             raise ToolError("Edición %d de %d (no se aplicó ningún cambio): %s" % (i, len(edits), err))
         total += n
         lines += at
     if text == orig:
         raise ToolError(NO_CHANGE)
-    note = _save_text(p, text, info)
+    note = _save_text(p, text, info, ctx)
     return "Editado %s (%d %s, %d %s, %s)%s" % (p, len(edits), "edición" if len(edits) == 1 else "ediciones",
                                                 total, "reemplazo" if total == 1 else "reemplazos", _where(lines), note)
 
@@ -1118,7 +1168,7 @@ def _human(n):
         n /= 1024
 
 
-DOC_EXTS = (".docx", ".docm", ".dotx", ".xlsx", ".xlsm", ".xltx", ".pptx", ".pptm", ".ppsx", ".odt", ".ods", ".odp", ".pdf", ".epub", ".rtf")
+DOC_EXTS = (".docx", ".docm", ".dotx", ".xlsx", ".xlsm", ".xltx", ".pptx", ".pptm", ".ppsx", ".odt", ".ods", ".odp", ".pdf", ".epub", ".rtf", ".eml")
 
 
 class _Skip(Exception):
@@ -1655,6 +1705,140 @@ _SLOW = re.compile(r"\b(?:(?:npm|pnpm|yarn|bun)\s+(?:i|ci|install|add|run|test|b
 OUT_HEAD, OUT_TAIL = 2_000_000, 8_000_000         # de una salida interminable (un bucle que escribe sin parar) se guarda el principio y el final
 
 
+def inline_python(cmd):
+    """«python -c "…"» con comillas dentro o varias líneas: el código va a un archivo. Metido en la terminal, las comillas de dentro cierran las de
+    fuera y falla un programa que estaba bien escrito (un modelo local lo repite entero, y son diez minutos). Solo si lo que hay entre las comillas es
+    Python de verdad: «python -c "print(1)"; dir "x"» son dos órdenes."""
+    m = re.fullmatch(r"\s*((?:python[\d.]*|py)(?:\.exe)?(?:\s+-[3uIBEs][\d.]*|\s+-X\s*\S+)*)\s+-c\s+([\"'])(.*)\2\s*", str(cmd or ""), re.S)
+    if not m or "\n" not in m.group(3).strip() and m.group(2) not in m.group(3):
+        return cmd
+    code = None
+    for c in (m.group(3), m.group(3).replace("\\" + m.group(2), m.group(2))):      # las comillas de dentro, tal cual o protegidas para la terminal
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                compile(c.strip("\r\n"), "<string>", "exec")
+            code = c.strip("\r\n")
+            break
+        except (SyntaxError, ValueError, MemoryError, RecursionError):
+            pass
+    if code is None:
+        return cmd
+    if m.group(2) == '"':                                   # entre comillas dobles, la terminal habría puesto el valor de estas variables
+        val = lambda n, all_: os.environ[n].replace("\\", "/") if n in os.environ else all_
+        code = re.sub(r"\$env:(\w+)|\$(HOME)\b", lambda v: val(v.group(1), v.group(0)) if v.group(1) else os.path.expanduser("~").replace("\\", "/"), code)
+    p = spill(code, "codigo")
+    return cmd if not p or re.search(r"[\"'`$]", p) else (
+        """%s -c "import sys;sys.argv=sys.argv[1:];exec(compile(open(sys.argv[0],encoding='utf-8').read(),'<string>','exec'))" "%s\"""" % (m.group(1), p))
+
+
+_TABLE_NAME = re.compile(r"[\"']([^\"'\n]{1,200}\.(?:xlsx|xlsm|csv|tsv|ods))[\"']", re.I)
+_BAD_NAME = re.compile(r"KeyError|not in index|not found in axis|Worksheet named|No such file or directory|Usecols do not match|ColumnNotFound", re.I)
+
+
+def _heads(p, most=700):
+    """Las columnas de verdad de un Excel o CSV: «Hoja: a, b, c · Otra: d, e»."""
+    from . import tablas as TB
+    out = []
+    for sheet, rows in TB.grids(p)[:8]:
+        heads, body, _ = TB.table_of(rows)
+        out.append("%s%s (%d filas)" % (sheet + ": " if sheet else "", ", ".join(h or "(sin nombre)" for h in heads[:30]), len(body)))
+    return " · ".join(out)[:most]
+
+
+def script_hint(ctx, cwd, cmd, out):
+    """Un programa que falla por un nombre de columna o de archivo: cuáles hay de verdad. Adivinándolos, un modelo local gasta diez minutos por intento."""
+    if "Traceback (most recent call last)" not in out:
+        return ""
+    code, script = cmd, ""
+    m = re.search(r"(?:^|[\s;&])(?:python[\d.]*|py)(?:\.exe)?\s+(?:-\S+\s+)*[\"']?([^\s\"']+\.py)\b", cmd)
+    if m:
+        script = m.group(1) if os.path.isabs(m.group(1)) else os.path.join(cwd, m.group(1))
+        try:
+            with open(script, encoding="utf-8", errors="replace") as f:
+                code = f.read(200_000)
+        except OSError:
+            script = ""
+    note, real = "", []
+    if _BAD_NAME.search(out.rsplit("Traceback (most recent call last)", 1)[-1]):
+        for n in dict.fromkeys(os.path.basename(x.replace("\\", "/")) for x in _TABLE_NAME.findall(code)):
+            p = next((os.path.join(r, n) for r, ds, fs in _walk_near(cwd) if n in fs), None)
+            try:
+                if p and os.path.getsize(p) < 5_000_000:
+                    real.append("- %s → %s" % (os.path.relpath(p, cwd), _heads(p)))
+            except Exception:                               # la ayuda no puede tapar el error de verdad
+                pass
+            if len(real) >= 6:
+                break
+    if real:
+        note += "\n[Estos son los nombres de verdad, con sus mayúsculas:\n%s]" % "\n".join(real)
+    if len(real) > 1:
+        note += "\n[Para sumar o cruzar estas tablas no hace falta programar: query_tables lo hace con una consulta y no falla por los nombres.]"
+    if script and len(code) > 1200:
+        note += "\n[Cambia solo lo que falla con edit_file: no vuelvas a escribir el programa entero.]"
+    return note
+
+
+def _walk_near(root, most=400):
+    """os.walk sin entrar en carpetas generadas y sin alejarse demasiado."""
+    for i, (r, ds, fs) in enumerate(os.walk(root)):
+        ds[:] = [d for d in ds if d not in _SKIP and not d.startswith(".")] if r.count(os.sep) - root.count(os.sep) < 4 else []
+        if i >= most:
+            return
+        yield r, ds, fs
+
+
+_MADE = (".xlsx", ".xlsm", ".csv", ".docx", ".pptx", ".pdf")
+
+
+def _books_near(cwd):
+    """Los Excel que ya hay antes de lanzar un programa: si toca uno de ellos, sigue siendo del usuario."""
+    try:
+        return {os.path.normcase(os.path.abspath(os.path.join(r, f))) for r, _, fs in _walk_near(cwd, 60) for f in fs if f.lower().endswith((".xlsx", ".xlsm", ".csv"))}
+    except OSError:
+        return None
+
+
+def made_note(ctx, cwd, t0, most=1800, had=None):
+    """Los documentos que ha dejado un programa: qué tienen dentro, o que no valen. Si no lo ve, un modelo cuenta al usuario cifras que nunca leyó
+    y da por bueno un «.docx» que es un texto con otro nombre."""
+    from . import lectura, tablas as TB
+    got = []
+    try:
+        for r, _, fs in _walk_near(cwd, 60):
+            for f in fs:
+                p = os.path.join(r, f)
+                if f.lower().endswith(_MADE) and not f.startswith("~$") and os.path.getmtime(p) >= t0 - 1:
+                    got.append(p)
+    except OSError:
+        return ""
+    lines, left = [], most
+    for p in sorted(got, key=os.path.getmtime)[-6:]:
+        name = os.path.relpath(p, cwd)
+        try:
+            if os.path.getsize(p) > 5_000_000:
+                lines.append("- %s (%s)" % (name, _human(os.path.getsize(p))))
+                continue
+            if p.lower().endswith(TB.EXTS):
+                body = []
+                for sheet, rows in TB.grids(p)[:6]:
+                    rows = [r for r in rows if any(c not in (None, "") for c in r)]
+                    body.append("  %s%d filas: %s" % (sheet + ", " if sheet else "", max(0, len(rows) - 1), " / ".join(" | ".join("" if c is None else str(c)[:40] for c in r[:10]) for r in rows[:14])))
+                text = "\n" + "\n".join(b[:max(200, left // len(body))] for b in body) if body else " vacío"
+            else:
+                d = lectura.open_document(p)
+                text = " " + re.sub(r"\s+", " ", d.read_part(0, False, None) if d.n else "").strip()[:300]
+        except Exception as e:                              # no se abre: el usuario tampoco podrá
+            lines.append("- %s: NO VALE, no se puede abrir (%s). Hazlo con create_document." % (name, str(e)[:120]))
+            continue
+        text = text[:max(120, left)]
+        left -= len(text)
+        lines.append("- %s:%s" % (name, text))
+        if p.lower().endswith(TB.EXTS) and had is not None and os.path.normcase(os.path.abspath(p)) not in had and p not in ctx.extras.setdefault("de_programa", []):
+            ctx.extras["de_programa"].append(p)
+    return "\n[Documentos que ha dejado, con lo que tienen dentro:\n%s]" % "\n".join(lines) if lines else ""
+
+
 @tool("run_command", "exec", "Ejecuta un comando de la terminal (%s) en la carpeta de trabajo y devuelve su salida%s"
       " Con background=true lo deja corriendo (servidores, vigilantes) y devuelve un id para command_output y stop_command." % (
           osys.shell_label(), ", errores incluidos: no añadas 2>&1. No existen &&, || ni ?: (usa ; e if). El código de salida es el de la última "
@@ -1663,6 +1847,7 @@ OUT_HEAD, OUT_TAIL = 2_000_000, 8_000_000         # de una salida interminable (
        "cwd": S("Carpeta donde ejecutar"), "background": B("Dejarlo corriendo en segundo plano")}, ["command"])
 def run_command(a, ctx):
     cmd = str(a["command"])
+    by_hand(cmd, ctx)
     first = re.match(r"\s*([A-Za-z]+_\w+)", cmd)
     if first and first.group(1) in TOOLS:            # «open_target "calc.exe"» en la terminal: solo daría un error
         if not shutil.which(first.group(1)):
@@ -1672,7 +1857,8 @@ def run_command(a, ctx):
     timeout = min(max(whole(a.get("timeout")) or (max(usual, 600) if _SLOW.search(cmd) else usual), 1), 3600)
     cwd = ctx.path(a["cwd"]) if a.get("cwd") else ctx.workspace
     os.makedirs(cwd, exist_ok=True)
-    cmd, pip_note = same_python_pip(ps_lookup(cmd))
+    asked, began, had = cmd, time.time(), _books_near(cwd)
+    cmd, pip_note = same_python_pip(ps_lookup(inline_python(cmd)))
     if a.get("background"):
         from . import harness
         pid = harness.bg_start(cmd, cwd)
@@ -1734,7 +1920,10 @@ def run_command(a, ctx):
         full = spill(out)
         where = ("la salida entera (%d líneas) está en %s: búscale lo que te interese con search_files o léela por partes con read_file" % (
             out.count("\n") + 1, full)) if full else ""
-    out = clip(out, most, where) + pip_hint(out, cmd) + net_hint(out) + (("\n" + pip_note) if pip_note else "")
+    hint = script_hint(ctx, cwd, asked, out)
+    out = clip(out, most, where) + pip_hint(out, cmd) + net_hint(out) + (("\n" + pip_note) if pip_note else "") + hint
+    if re.search(r"\bpy(?:thon[\d.]*)?(?:\.exe)?\s", asked):  # solo de los programas: un «npm install» no deja documentos que contar
+        out += made_note(ctx, cwd, began, had=had)
     if why:
         more = (". Si es normal que tarde más, repítelo con un timeout mayor (hasta 3600) o con background=true" if why.startswith("tiempo") else "")
         return (out + "\n" if out else "(sin salida hasta ese momento)\n") + "[Proceso terminado junto con los que abrió: %s%s]" % (why, more)
@@ -1756,7 +1945,8 @@ def run_python(a, ctx):
     code = str(a.get("code") or "")
     if not code.strip():
         raise ToolError("Falta el código.")
-    timeout = min(max(whole(a.get("timeout")) or 120, 5), 3600)
+    by_hand(code, ctx)
+    timeout, began, had = min(max(whole(a.get("timeout")) or 120, 5), 3600), time.time(), _books_near(ctx.workspace)
     try:
         out, figs, note, status, ok = analysis.run_code(code, ctx.workspace, ctx.stop, timeout)
     except RuntimeError as e:
@@ -1771,6 +1961,7 @@ def run_python(a, ctx):
         text += "\n[%s al usuario]" % ("1 gráfico mostrado" if len(figs) == 1 else "%d gráficos mostrados" % len(figs))
     if status:
         text += "\n" + status
+    text += script_hint(ctx, ctx.workspace, code, out) + made_note(ctx, ctx.workspace, began, had=had)
     if not ok and not figs:
         raise ToolError(text)
     return {"text": text, "images": figs} if figs else text
@@ -3790,6 +3981,148 @@ def read_document(a, ctx):
             "images": pics} if pics else text
 
 
+def _book_rows(p, ctx):
+    """[(hoja, cabeceras, filas)] de un Excel. Si trae fórmulas sin calcular se apunta: sus hojas se conservan, pero como tabla hay que leerlo del disco, que avisa."""
+    from . import tablas as TB
+    try:
+        got = [(n, r) for n, r in TB.grids(p) if r]
+    except (TB.Bad, OSError, ValueError):
+        return []
+    out = []
+    for n, r in got:
+        wide = max(map(len, r))
+        r2 = [list(x) + [None] * (wide - len(x)) for x in r]
+        out.append((n, ["" if h is None else str(h) for h in r2[0]], r2[1:]))
+    ctx.extras.setdefault("con_formulas", {})[os.path.normcase(os.path.abspath(p))] = {n.lower() for n, r in got if getattr(r, "blind", 0)}
+    return out
+
+
+# «Crea [el Excel] Caja.xlsx»: de nuevo. «Haz el total de febrero y ponlo en Caja.xlsx» o «lo de hace dos semanas en Caja.xlsx», no: ante la duda, sus hojas se quedan
+_ANEW = re.compile(r"(?<![^\W_])(?:crea(?:me|r|te)?|crees|create|crie|criar|creer|cre(?:a|i|are)|genera(?:me|r|te|re)?|generer|gere|gerar|make|erstelle?n?|haz(?:me)?|hacer|hagas|faca|faz(?:er)?|fai(?:s|tes)?|faire|fare|"
+                   r"prepara(?:me|r|re)?|prepare[rz]?|rehaz(?:me)?|rehacer|redo|remake|refa(?:is|ites|ire|zer|ca|z|i|re))\s+(?:(?:me|mi|un|una|el|la|a|an|the|um|uma|o|il|le|ein|eine|einen|das|die|der|nuev[oa]|new|novo|neue[ns]?|nouveau|nuovo|excel|"
+                   r"archivo|fichero|libro|hoja de calculo|file|book|workbook|spreadsheet|arquivo|planilha|fichier|classeur|datei|cartella|llamad[oa]|named|called|chamad[oa]|nomme|namens|chiamato)\s+)*[\s«\"'“`]*$")
+_ANEW_CJK = re.compile(r"[\s»\"'”」』]*を?\s*(?:新しく|新規に?)?(?:作成|作って|作る|生成)")
+_AGAIN = re.compile(r"(?<![^\W_])(?:de nuevo|desde cero|otra vez|from scratch|again|all over|de novo|do zero|a nouveau|de zero|von vorne|neu(?= (?:erstell|mach))|da capo|da zero)(?![^\W_])|最初から|作り直|从头|重新")
+
+
+def not_ours(p):
+    """El aviso de que ese archivo es del usuario, con un nombre libre parecido."""
+    base, ext = os.path.splitext(os.path.basename(p))
+    n = next(n for n in ("%s %d%s" % (base, k, ext) for k in itertools.count(2)) if not os.path.exists(os.path.join(os.path.dirname(p), n)))
+    return ToolError("%s ya existe y no lo ha hecho Jayth: al escribir ahí se perdería lo que tiene. Pon otro nombre en path (por ejemplo «%s») y dile al usuario cómo se llama." % (base + ext, n))
+
+
+def _adopt(p, said, ctx):
+    """Un Excel que ya estaba y en el que se va a escribir: se queda con sus hojas, y lo nuevo se añade. → las hojas que tenía, si el usuario pide crearlo de
+    nuevo y hay que empezar de cero. El que no ha hecho Jayth no se toca: al reescribirlo se perderían sus gráficos y sus formatos."""
+    from . import office
+    from .tablas import fold
+    key = lambda f: os.path.normcase(os.path.abspath(f))
+    base = os.path.basename(p)
+    raw, program = office.raw_sheets(p), key(p) in map(key, ctx.extras.get("de_programa") or []) and office.only_data(p)
+    if not raw and not program:
+        raise not_ours(p)
+    t = fold(said or "")
+    at = next((i for i in (t.find(fold(x)) for x in (base, os.path.splitext(base)[0])) if i >= 0), -1)
+    if raw and at >= 0:
+        before, name = re.split(r"[.:;!?。]\s|\n", t[max(0, at - 120):at])[-1], base if fold(base) in t else os.path.splitext(base)[0]
+        after = re.split(r"[.:;!?。]\s|\n", t[at + len(fold(name)):][:60])[0]
+        # («Haz la caja de marzo» no es rehacer Caja.xlsx: el archivo, con su extensión o entre comillas. Y «suma otra vez marzo y añádelo a…» no tira nada)
+        named = name == base or re.search(r"[«\"'“「]\s*$", before) and re.match(r"\s*[»\"'”」]", after)
+        again = re.sub(_AGAIN.pattern, " ", before)
+        if named and (_ANEW.search(before) or _ANEW.search(again) or _ANEW_CJK.match(after) or re.search(r"(?:创建|新建|制作|生成)[^\W\d_]{0,3}[\s«\"'“「]*$", before)):
+            return list(raw)
+    rows = _book_rows(p, ctx)
+    if rows:
+        ctx.extras.setdefault("tablas", {})[key(p)] = ((os.path.getsize(p), os.stat(p).st_mtime_ns), rows)
+    return []
+
+
+def _own_book(p, ctx):
+    """Un Excel hecho con create_document queda como los de query_tables: otra cuenta le añade hojas en vez de pisarlo. Devuelve el aviso de las hojas
+    ya calculadas que no están en él: un modelo que las copia a mano se deja alguna de las que pide el usuario."""
+    from . import tablas as TB
+    key = lambda f: os.path.normcase(os.path.abspath(f))
+    sig = lambda f: (os.path.getsize(f), os.stat(f).st_mtime_ns) if os.path.isfile(f) else None
+    kept = ctx.extras.setdefault("tablas", {})
+    before = kept.pop(key(p), (None, []))[1]                    # (acaba de reescribirlo: lo que hubiera calculado ahí también se ha ido)
+    new = _book_rows(p, ctx)
+    made = [(f, s) for f, (s0, sheets) in kept.items() if sig(f) == s0 for s in sheets if s[2]]
+    gone = [s for s in before if s[2]]
+    if new:
+        kept[key(p)] = (sig(p), new)
+    norm = lambda r: {TB.fold(c) if isinstance(c, str) else round(float(c), 2) for c in r if c is not None and c != "" and not isinstance(c, bool)}
+    have = [norm(r) for _, _, rows in new for r in rows[:5000]]
+
+    def there(rows):
+        some = [w for w in map(norm, rows[:40]) if w]
+        return sum(any(w <= h for h in have) for w in some) >= 0.8 * len(some)
+    names_ = {TB.fold(n) for n, _, _ in new}                    # (cambiar un precio en una tabla de tres filas no es perder la hoja)
+    lost = [s[0] for s in gone if not there(s[2]) and TB.fold(s[0]) not in names_]
+    if lost:                                                    # se queda con las cuentas hechas: un «Notas» encima se las llevaba sin decirlo
+        return " OJO: al reescribirlo se han perdido las hojas que ya tenía calculadas: %s. Vuelve a crearlas con query_tables y path=\"%s\" (las que hay ahora se quedan)." % (
+            ", ".join("«%s»" % n for n in lost[:8]), os.path.basename(p))
+    out = [(f, s[0]) for f, s in made if not there(s[2])][-6:]
+    if not out or key(p) not in kept:
+        return ""
+    call = {"files": [os.path.basename(out[-1][0])], "path": os.path.basename(p), "queries": [{"sheet": out[-1][1], "sql": "SELECT * FROM %s" % TB.ident(out[-1][1], (), "t")}]}
+    names = {f.lower(): f for f in os.listdir(os.path.dirname(out[-1][0]))} if os.path.isdir(os.path.dirname(out[-1][0])) else {}
+    call["files"] = [names.get(call["files"][0].lower(), call["files"][0])]
+    return " No están en él estas hojas que ya calculaste: %s. Si el usuario pide alguna ahí, añádela así, sin copiarla (las demás se quedan): query_tables %s." % (
+        ", ".join("«%s»" % n for _, n in out), json.dumps(call, ensure_ascii=False))
+
+
+_EACH_ONE = re.compile(r"(?<![^\W_])(?:cada|each|every|chaque|jede[mnrs]?|ogni|ciascun\w*|tod[oa]s (?:l[oa]s|ell[oa]s|os|as)|all (?:the |our |my )?\w+s|tous|toutes|alle[nr]?|tutt[ie])(?![^\W_])|それぞれ|各|每")
+
+
+# a quién van unas cartas: «un mensaje para cada cliente», «escribe a todos mis clientes», «avisa a cada uno»; «cuánto debe cada cliente, y una carta a los morosos», no
+_LETTER = (r"(?<![^\W_])(?:mensajes?|cartas?|correos?|avisos?|respuestas?|notas?|recordatorios?|confirm\w*|whats?app\w*|sms|paginas?|textos?|escrib\w*|escriv\w*|contest\w*|respond\w*|avis\w*|envi\w*|mand\w*|letters?|messages?|e-?mails?|repl(?:y|ies)|notices?|notes?|reminders?|write|send|answer|"
+           r"lettres?|courriers?|reponses?|ecri\w*|envoy\w*|nachricht\w*|briefe?|schreib\w*|antwort\w*|lettera|lettere|messaggi\w*|scriv\w*|rispost\w*|mensage\w*|escrev\w*)(?![^\W_])")
+_TO = r"(?<![^\W_])(?:para|a|al|to|for|pour|an|fur|per|aux?)\s+"
+_OUR = r"(?:(?:mis?|nuestr[oa]s?|my|our|l[oa]s|the|les|des|nos|mes|i|gli|le|os|as|meus|minhas|meinen?|unser\w*|of|de|dei|von)\s+){0,2}"
+# «solo a los que deben», «excepto los que ya pagaron»; no «todo en un solo documento» ni «solo lo de mañana»
+_TO_SOME = re.compile(r"(?<![^\W_])(?:(?:sol[oa]s?|solamente|unicamente|only|just|nur|seulement|uniquement|somente|apenas|soltanto)\s+(?:(?:a|para|to|for|pour|an|fur|per|aux?)\s+(?!manana|hoy|tomorrow|today)|(?:l[oa]s|the|les|die|os|as|i|gli)\s+(?:que|who|qui|die|che|client|customer|kund)|client|customer|kund|those|quien)"
+                      r"|excepto|salvo|except|sauf|ausser|tranne|exceto|menos (?:a )?(?:l[oa]s|el)(?![^\W_]))")
+
+
+# «revisa los correos y calcula el total para cada cliente»: los correos son los pedidos, no las cartas («un mensaje con el total para cada cliente» sí lo es)
+_WORK_OUT = (r"(?:[,:]|(?<![^\W_])(?:y|e|luego|despues|and|then|et|puis|und|dann|poi|depois))\s+(?:me\s+)?(?:calcul\w*|sum(?:a|e|ar|en)(?! total)|agrup\w*|resum(?:e|a|ir)|dime|add up|sum up|work out|comput\w*|tell me|"
+             r"berechn\w*|addition\w*|somm[aei]\w*|calcol\w*)(?![^\W_])")
+
+
+def _to_each(said):
+    """¿Pide una carta o un mensaje para cada uno, sin dejar a ninguno fuera? Con «los clientes de Madrid» o «cada cliente que deba algo», faltar no es un olvido."""
+    from . import tablas as TB
+    t = re.sub(r"(?<=\w)\.(?=\w)", " ", TB.fold(said))           # («Cartas.docx» no acaba la frase)
+    who = TB._PEOPLE.pattern.partition("|顧客")[0]
+    if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", t):
+        return bool(re.search(r"(?:それぞれの?|各|すべての|全ての|每一?[个位名家]?|所有的?)(?:客户|顾客|顧客|お客|取引先|得意先|供应商|人)", t)) and not re.search(r"だけ|のみ|以外|除|只|仅", t)
+    one = r"(?:cada un[oa]|cada um|each one|each of|everyone|everybody|chacun\w*|ciascun\w*|ognuno|jede[mnrs]? einzelne\w*)(?![^\W_])"
+    each = [m for m in re.finditer(_TO + r"(?:%s|(?:cada|each|every|chaque|jede[mnrs]?|ogni|tod[oa]s|all|tous|toutes|alle[nr]?|tutt[ie])\s+%s(?:%s))" % (one, _OUR, who), t)
+            if re.search(_LETTER + r"(?:(?!%s)[^.;\n]){0,90}$" % _WORK_OUT, t[:m.start()])]
+    some = re.search(_TO + r"(?:l[oa]s|the|os|as|les|die|i|gli|le)\s+(?:%s)\s+(?!(?:y|e|and|et|und|con (?:su|lo)|with (?:their|the))(?![^\W_]))[^\W_]" % who, t)
+    return bool(each) and not some and not _TO_SOME.search(t) and not any(re.match(r"\s+(?:que|who|that|qui|der|die|che|quem|whose|cuy[oa])(?![^\W_])", t[m.end():]) for m in each)
+
+
+def _unnamed(text, ctx):
+    """[(nombre, lo suyo)] de los que faltan en un documento que va de uno en uno («un mensaje para cada cliente»): el 26B escribió nueve de diez, y el que se dejó
+    era el pedido más grande (panadería, 1-1-2027). Solo si ya están casi todos: si no, el documento es otra cosa."""
+    from . import tablas as TB
+    folk = ((ctx.extras or {}).get("cuentas_listas") or {}).get("gente") or {}
+    said = ((ctx.extras or {}).get("ask") or {}).get("request")
+    said = said() if said else ""
+    if len(folk) < 4 or not _to_each(said):
+        return []
+    words = lambda x: re.findall(r"[^\W_]+", TB.fold(x))
+    names = {n: words(n) for n in folk}
+    every = [w for ws in names.values() for w in set(ws)]
+    flat = " %s " % " ".join(words(text))
+    there = lambda ws: any(" %s " % w in flat for w in ws if len(w) > 3 and every.count(w) == 1) or " %s " % " ".join(ws) in flat      # («Marta», o «Tienda El Trébol»)
+    glued = lambda n: bool(re.search(r"[\u3040-\u30ff\u3400-\u9fff]", n)) and TB.fold(n) in TB.fold(text)      # («高橋太郎様»: en japonés y en chino va pegado)
+    gone = [n for n, ws in names.items() if not there(ws) and not glued(n) and not _left_by_user(n, said)]
+    return [(n, folk[n]) for n in gone] if gone and len(gone) <= 0.4 * len(folk) else []
+
+
 @tool("create_document", "write",
       "Crea un Word, Excel, PowerPoint o PDF a partir de Markdown: # títulos, **negrita**, *cursiva*, listas, | tablas |, > citas, ```código```, "
       "![pie](imagen.png) y <!-- salto de página -->. En Excel cada tabla es una hoja (el ## anterior le da nombre) y los números, porcentajes, "
@@ -3797,11 +4130,16 @@ def read_document(a, ctx):
       {"path": S("Archivo a crear: .docx, .xlsx, .pptx o .pdf"), "content": S("Contenido en Markdown"), "title": S("Título, para sus propiedades")},
       ["path", "content"])
 def create_document(a, ctx):
+    """(Ver office.py.)"""
     from . import office
     p = ctx.path(a["path"])
     ext = os.path.splitext(p)[1].lower()
     if ext not in office.WRITERS:
         raise ToolError("Extensión no admitida: «%s». Usa .docx, .xlsx, .pptx o .pdf (para texto o Markdown usa write_file)." % (ext or "sin extensión"))
+    if ext == ".xlsx":
+        by_hand(str(a.get("content") or ""), ctx)
+    else:                                                   # (en Excel, los números son números)
+        a = dict(a, content=_for_people(str(a.get("content") or ""), ctx))
     existed = os.path.exists(p)
     try:
         info = office.create(p, str(a.get("content") or ""), str(a.get("title") or ""))
@@ -3810,6 +4148,8 @@ def create_document(a, ctx):
     except ValueError as e:
         raise ToolError(str(e))
     kind = {".docx": "Word", ".xlsx": "Excel", ".pptx": "PowerPoint", ".pdf": "PDF"}[ext]
+    # de qué Markdown salió: para cambiar una frase no hay que escribirlo entero otra vez, que en un equipo sin gráfica eran siete minutos
+    ctx.extras.setdefault("documentos", {})[os.path.normcase(os.path.abspath(p))] = ((os.path.getsize(p), os.stat(p).st_mtime_ns), str(a.get("content") or ""), str(a.get("title") or ""))
     detail = ""
     if info.get("hojas"):
         detail = "; hojas: " + ", ".join("%s (%d filas)" % h for h in info["hojas"])
@@ -3820,10 +4160,1144 @@ def create_document(a, ctx):
     note = ""
     if info.get("fuera"):
         note += " En Excel solo van las tablas: quedaron fuera %d párrafos o listas." % info["fuera"]
+    if ext == ".xlsx":
+        note += _own_book(p, ctx)
+    if ext in (".docx", ".pdf"):
+        from . import revision as RV, tablas as TB
+        told = ctx.extras.setdefault("aclarar_dicho", {})
+        for who, why in RV.unclear(str(a.get("content") or ""), ctx.extras.get("por_aclarar") or [])[:5]:
+            told[p, who] = told.get((p, who), 0) + 1
+            if told[p, who] > 2:                                # ya se le ha dicho dos veces: que se lo diga al usuario y siga
+                continue
+            what = re.search(r"«([^»]{3,80})»", why)            # la línea que lo confirma: sin decírsela, lo aclaraba en otra parte y el mensaje seguía igual
+            here = str(a.get("content") or "").split("\n")
+            at = next((k for k, l in enumerate(here) if TB.fold(who) in TB.fold(l)), None) if what else None
+            mine = [here[at]] + list(itertools.takewhile(lambda l: not re.match(r"\s*(?:#|\*\*|[-_*]{3}|\|)", l), here[at + 1:at + 8])) if at is not None else []      # (hasta el siguiente nombre)
+            line = next((l.strip() for l in mine if TB.fold(what.group(1)) in TB.fold(l)), "")
+            note += (" Ojo: «%s» sigue por comprobar (%s) y ahí parece confirmado%s: " % (who, why, ", en esta línea: «%s»" % line[:300] if line else "") + (       # (el precio lo pone el usuario: preguntárselo a su cliente no tiene sentido)
+                "en su mensaje di que eso lo estás comprobando y que se lo confirmas luego, sin prometérselo ni preguntarle el precio, y pregúntale al usuario en tu respuesta. Cambia solo esa línea con edit_file (path, old, new); no lo escribas entero otra vez."
+                if "no está en" in why else "dilo en su mensaje como pregunta. Cambia solo esa línea con edit_file (path, old, new); no lo escribas entero otra vez."))
+        gone = _unnamed(str(a.get("content") or ""), ctx)
+        told[p, ""] = told.get((p, ""), 0) + bool(gone)
+        if gone and told[p, ""] <= 2:
+            note += " Ojo: están casi todos, pero falta%s %s. Añádelo ahora con edit_file (path, old, new), sin escribir el resto otra vez, o dile al usuario por qué no va. Lo suyo: %s." % (
+                "n" * (len(gone) > 1), ", ".join("«%s»" % n for n, _ in gone[:6]), " // ".join("%s → %s" % (n, x[:600]) for n, x in gone[:4]))
     if info.get("sin_letra"):
         note += " Estos caracteres salen como «?» en el PDF: %s. Quítalos o crea un .docx." % " ".join(info["sin_letra"][:40])
     return ("%s documento %s %s (%s%s).%s Puedes comprobarlo con read_document. En el chat el usuario ya tiene un botón para abrirlo: no lo abras tú "
             "con open_target salvo que te lo pida." % ("Reemplazado" if existed else "Creado", kind, p, _human(os.path.getsize(p)), detail, note))
+
+
+def _named_from(ctx, p):
+    """Un archivo como hay que escribirlo en la siguiente llamada: su nombre, o con su carpeta si no está en la de trabajo («Pedidos/resumen.xlsx»)."""
+    p, ws = os.path.abspath(p), os.path.abspath(ctx.workspace)
+    try:
+        r = os.path.relpath(p, ws)
+    except ValueError:                                      # en otra unidad
+        return p
+    return p if r.startswith("..") else r.replace("\\", "/")
+
+
+def _lists_hint(path, fs, ctx=None):
+    """La llamada exacta para sacar listas de una tabla ya hecha, con sus columnas de verdad: un modelo pequeño la copia; explicada, no la entiende."""
+    f = [x for x in fs if x["type"] == "fecha"] or [x for x in fs if x["type"] == "numero"] or fs
+    one = lambda x: dict({"name": "Lista de " + x["name"], "field": x["name"]}, **({"from": "AAAA-MM-DD", "to": "AAAA-MM-DD"} if x["type"] == "fecha" else {"from": 0} if x["type"] == "numero" else {"equals": "…"}))
+    call = {"path": _named_from(ctx, path) if ctx else os.path.basename(path), "files": [], "fields": [], "lists": [one(x) for x in f[:2]]}
+    return "Llama a review_files así, con una lista por pregunta: %s. Es al momento: no vuelve a leer los documentos." % json.dumps(call, ensure_ascii=False)
+
+
+def _already_table(files, fs, ctx):
+    """Qué tablas hay en esos archivos, si ya traen en columnas todo lo que se les quiere sacar. '' si no (un formulario, comentarios que hay que leer…)."""
+    from . import tablas as TB
+    fs = [f for f in fs if f["name"] != tr("Para cuándo")]      # (la añade Jayth si el encargo es de un día: ver with_day)
+    if not fs or any(f["type"] != "filas" or len(f["columns"]) < 2 for f in fs) or not all(p.lower().endswith(TB.EXTS) for p in files):
+        return ""
+    try:
+        db, _, _ = TB.run(files, [], (), ctx.stop)
+    except (TB.Bad, OSError, ValueError):
+        return ""
+    try:
+        def fits(f, t):
+            texts = [TB.ident(c["name"]) for c in f["columns"] if c["type"] != "numero"]
+            lack = [x for x in texts if not any(TB.plural(x, c) for c in t["cols"])]
+            # (puesta a lo largo, «columna» son sus cabeceras: harina, azúcar… el ingrediente que se busca)
+            return len(texts) > len(lack) and len(lack) <= ("columna" in t["cols"]) and (len(texts) == len(f["columns"]) or any(isinstance(v, (int, float)) for r in t["rows"][:20] for v in r))
+        return db.describe(most=room(ctx) - 600) if all(any(fits(f, t) for t in db.tables.values()) for f in fs) else ""
+    finally:
+        db.close()
+
+
+def _named_lists(ctx, request, files):
+    """Las tablas que nombra el usuario en su mensaje («según Precios.xlsx») y que están en la carpeta de trabajo o junto a los documentos."""
+    from . import tablas as TB
+    said, out = TB.fold(request), []
+    for d in dict.fromkeys([ctx.workspace] + [x for p in files[:1] for x in (os.path.dirname(p), os.path.dirname(os.path.dirname(p)))]):
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        out += [os.path.join(d, n) for n in names if n.lower().endswith(TB.EXTS) and TB.fold(n) in said and os.path.join(d, n) not in files]
+    return sorted(dict.fromkeys(out), key=lambda p: said.find(TB.fold(os.path.basename(p))))[:8]
+
+
+def _left_in_folder(ctx, given, files, out):
+    """(carpeta tal como la escribió el modelo, [archivos que se pueden leer y no se han pedido]). Un modelo que cree que las fotos o los Excel van
+    aparte pide *.txt y *.docx, y los demás documentos se le olvidan."""
+    from . import revision as RV
+    have = {os.path.normcase(p) for p in files}
+    for w in given:
+        p = ctx.path(str(w))
+        d = os.path.dirname(p)
+        if os.path.isdir(p) or not os.path.isdir(d) or not re.search(r"[*?]", os.path.basename(p)) and sum(os.path.dirname(f) == d for f in files) < 3:
+            continue
+        if not re.fullmatch(r"\*?\.\w+|[^*?]+", os.path.basename(p)):        # «factura*.pdf» sí dice cuáles quiere
+            continue
+        rest = [f for f in RV.find_files(d, ctx.path, skip=[out]) if os.path.dirname(f) == d and os.path.normcase(f) not in have and not RV.recall(f)]
+        if rest:
+            return os.path.dirname(str(w).strip(" `'\"").replace("\\", "/")) or ".", rest
+    return "", []
+
+
+def by_hand(text, ctx):
+    """Un programa o un Excel con los renglones de la revisión copiados a mano, cuando las cuentas ya están escritas y probadas: así se perdían pedidos y «Pan
+    francés» dejaba de cruzar con «pan francés». Se le devuelve la llamada, una vez; si insiste, adelante."""
+    from . import tablas as TB
+    got = (ctx.extras or {}).get("cuentas_listas")
+    if not got or got["dicho"] or len(got["cosas"]) < 3:
+        return
+    t = TB.fold(text)
+    typed = [g for g in got["cosas"] if re.search(r"(?<![^\W_])%s(?![^\W_])[^\w\n]{1,8}\d|\d[^\w\n]{1,4}(?:de )?%s(?![^\W_])" % (re.escape(g), re.escape(g)), t)]
+    if len(typed) < max(3, len(got["cosas"]) // 3):
+        return
+    got["dicho"] = True
+    raise ToolError("No se ha hecho: ahí van las cantidades copiadas a mano, y así se pierden renglones y dejan de cruzar los nombres. Las cuentas ya están hechas y comprobadas con las tablas del "
+                    "usuario: solo falta guardarlas. Haz esta llamada a query_tables tal cual (quita las que no pida, o añade otra): %s" % json.dumps(got["llamada"], ensure_ascii=False))
+
+
+# la fecha de la factura o la de la firma pasan siempre; la que interesa es la de vencer
+_ISSUED = re.compile(r"^(?:fecha|date|data|datum|日付|日期)$|(?<![^\W_])(?:emisi\w*|emiss\w*|expedic\w*|issued?|factura|invoice|rechnungsdatum|firma\w*|signed|signature|inicio|start|begin\w*|debut|beginn|inizio|pedido|order)(?![^\W_])")
+
+
+def _ready_made(ctx, ready, used, book, base, about=""):
+    """Las cuentas que Jayth ya ha hecho y comprobado, para que el modelo solo las guarde. Antes se le daba cada consulta entera para que la copiara, y un modelo
+    grande la volvía a escribir a su manera: totales triplicados, el precio de la caja como si fuera el de uno, una factura pendiente en vez de nueve; y
+    escribirlas eran ocho minutos. Ahora están en tablas con el nombre de su hoja, y las guarda con «SELECT * FROM pendientes». Ver _use_ready."""
+    from . import tablas as TB
+    names, shape, cols, folk = [TB.ident(s, (), "t") for s, _ in ready], {}, {}, {}
+    try:
+        db, out, _ = TB.run(list(used), list(ready), stop=ctx.stop)
+        db.close()
+        cols = {TB.ident(s, (), "t"): [TB.ident(h) for h in heads] for s, heads, _ in out}
+        for s, heads, rows in out:                          # lo de cada uno, por si luego falta en las cartas (ver _unnamed)
+            k = next((k for k, h in enumerate(heads) if TB._PEOPLE.search(TB.fold(h))), None)
+            for r in rows if k is not None else ():
+                if isinstance(r[k], str) and len(r[k]) > 2:
+                    folk.setdefault(TB.fold(r[k]), (r[k], {}))[1].setdefault(s, []).append(" | ".join(str(c) for j, c in enumerate(r) if j != k and c not in (None, "")))
+        shape = {TB.ident(s, (), "t"): "(%s): %d fila%s" % (", ".join(TB.ident(h) for h in heads), len(rows), "s" * (len(rows) != 1)) for s, heads, rows in out}
+    except (TB.Bad, OSError, ValueError):
+        pass
+    call = {"files": [_named_from(ctx, p) for p in used], **({"path": book} if book else {}), "queries": [{"sheet": s, "sql": "SELECT * FROM %s" % n} for (s, _), n in zip(ready, names)]}
+    text = ("Las cuentas ya están hechas y comprobadas por Jayth con las tablas del usuario%s. Son estas tablas:\n%s\nNo las vuelvas a escribir: solo falta %s. Haz esta llamada a query_tables tal cual, "
+            "sin las que el usuario no pida: %s\nSi pide algo más, añade otra consulta que lea de ellas (SELECT … FROM %s WHERE …)." % (
+                about, "\n".join("- %s%s" % (n, shape.get(n, "")) for n in names), "guardarlas" if book else "pedirlas (con path, además se guardan en un Excel)", json.dumps(call, ensure_ascii=False), names[0]))
+    return {"llamada": call, "cuentas": list(ready), "columnas": cols, "base": base, "archivos": list(used), "texto": text,
+            "gente": {v: "; ".join("%s: %s" % (s, " · ".join(rs[:12])) for s, rs in by.items()) for v, by in folk.values()},
+            "cuentan": {"quien": {n: v for n, (v, _) in folk.items()}, "cosa": {}, "mezcla": {}, "unico": {}, "claros": set(), "dudosos": {}}}      # (quién sale en ellas: a ese no se le quita sin más; ver _put_back)
+
+
+def _counted(ctx, path, t, keep, who, by):
+    """De los renglones de una revisión, lo que es fácil quitar por error: {"quien": los que tienen algo que cuenta y también un archivo que no, o una duda; "cosa": lo que
+    solo es dudoso en un documento; "mezcla": {archivo que tiene cosas claras y alguna dudosa: (de quién, lo dudoso)}; "unico": {el archivo que vale de quien tiene otros
+    que no: de quién}; "claros": los que no tienen ninguna pega; "dudosos": quien solo tiene algo sin confirmar}. El modelo leía «correo_01 no cuenta, lo corrige correo_05» y quitaba de los cobros al hotel entero."""
+    from . import tablas as TB
+    out, own, odd = {"quien": {}, "cosa": {}, "mezcla": {}, "unico": {}, "claros": set(), "dudosos": {}}, TB.ident(tr("Archivo")), TB.ident(tr("Por comprobar"))
+    try:
+        db, _, _ = TB.run([path], [], stop=ctx.stop)
+        try:
+            cols = db.tables[t]["cols"]
+            rows = db.ask("SELECT %s, %s, %s, %s, %s FROM %s" % (own, who or "''", by, odd if odd in cols else "''", "(%s)" % " AND ".join(keep) if keep else "1", t), exact=True)[1]
+        finally:
+            db.close()
+    except (TB.Bad, KeyError, OSError, ValueError):
+        return out
+    rows = [(str(a or ""), str(b or ""), str(c or ""), bool(d), bool(e)) for a, b, c, d, e in rows]
+    fine, files = [r for r in rows if r[4] and not r[3]], {}
+    for r in rows:
+        files.setdefault(r[0], []).append(r)
+    names = lambda k, rs: {TB.fold(r[k]): r[k] for r in rs if len(r[k]) > 2}
+    good, poor = names(1, fine), names(1, [r for r in rows if not r[4] or r[3]])
+    out["quien"] = {n: v for n, v in good.items() if n in poor}
+    out["dudosos"] = {n: v for n, v in names(1, [r for r in rows if r[4]]).items() if n not in good}
+    good, poor = names(2, fine), names(2, [r for r in rows if r[4] and r[3]])
+    out["cosa"] = {n: v for n, v in good.items() if n in poor}
+    for f, rs in files.items():
+        if not any(r in fine for r in rs):
+            if any(r[4] for r in rs):
+                out["dudosos"][TB.fold(f)] = rs[0][1] or f
+            continue
+        if any(r[3] for r in rs):
+            out["mezcla"][f] = (rs[0][1], [r[2] for r in rs if r[3]])
+            continue
+        out["claros"].add(f)
+        others = [x for g, x in files.items() if g != f and rs[0][1] and TB.fold(x[0][1]) == TB.fold(rs[0][1])]
+        if others and not any(r[4] for x in others for r in x):
+            out["unico"][f] = rs[0][1]
+    return out
+
+
+_LEAVE_OUT = re.compile(r"(?<![^\W_])(?:sin|menos|excepto|salvo|no|ni|quit\w*|aparte|fuera|exclu\w*|ignor\w*|omit\w*|except|without|not|don.?t|leave|skip|remove|ohne|nicht|ausser|kein\w*|sauf|sans|pas|senza|tranne|non|sem|nao|exceto|tir\w*)(?![^\W_])|除|不|以外|抜")
+
+
+def _left_by_user(name, said):
+    """¿Ha dicho el usuario que ese no vaya? («todos menos el hotel»)"""
+    from . import tablas as TB
+    stems = lambda x: {w[:5] for w in re.findall(r"\w{4,}|[^\x00-\u02ff]{2,}", TB.fold(x))}
+    return any(_LEAVE_OUT.search(TB.fold(x)) and stems(name) & stems(x) for x in re.split(r"[.;\n]+(?=\s|$)", said or ""))
+
+
+def _put_back(ready, qs, theirs, said):
+    """Las consultas sobre las cuentas hechas, sin los filtros que quitan por error a quien sí cuenta, y los avisos. Si el usuario pidió dejarlo fuera, o el modelo
+    repite esa hoja igual después de avisarle, vale lo suyo. Deja en ready["dudas"] los archivos de los que solo se quita lo dudoso."""
+    from . import tablas as TB
+    know, name_of, txt = ready.get("cuentan"), lambda s: TB.ident(s, (), "t"), r"'(?:[^']|'')*'"
+    if not know:
+        return qs, []
+    lists, own, odd, told = {name_of(s) for s, _ in ready["cuentas"]}, TB.ident(tr("Archivo")), TB.ident(tr("Por comprobar")), ready.setdefault("insiste", set())
+    cols, both, back, out, doubts = ready.get("columnas") or {}, lists | {ready["base"]}, {}, [], set()
+    rule = re.compile(r"""(?ix)((?:\w+\.)?"?([^\W\d]\w*)"?)\s*(?:\bnot\s+in\s*\(((?:\s*%s\s*,?)+)\)|(?:<>|!=)\s*(%s))""" % (txt, txt))
+    for s, q in qs:
+        reads = {name_of(m.group(1)) for m in TB.tables_in(TB.fold(re.sub(r"'[^']*'", " ", q)))}
+        if not reads & both - set(theirs):
+            out.append((s, q))
+            continue
+        loose = bool(re.search(r"(?i)\bor\b", re.sub(txt, "''", q)))
+
+        def fix(m):
+            col, vals = m.group(2).lower(), [x[1:-1].replace("''", "'") for x in re.findall(txt, m.group(3) or m.group(4))]
+            mine, file = [], col in (own, "archivo", "file")
+            for v in vals:
+                k, n = (name_of(s), TB.fold(v)), v
+                kind = next((x for x in ("mezcla", "unico") if v in know[x]), "claros" if v in know["claros"] else "dudosos" if k[1] in know["dudosos"] else "") if file else next((x for x in ("quien", "cosa", "dudosos") if k[1] in know[x]), "")
+                v_ = know["dudosos"][k[1]] if kind == "dudosos" else v
+                if not kind or kind == "cosa" and (loose or any(f in q for f in know["mezcla"])) or _left_by_user(os.path.splitext(v)[0] if file else v, said):
+                    continue
+                if file and kind in ("mezcla", "unico"):
+                    n = know[kind][v][0] if kind == "mezcla" else know[kind][v]
+                    if _left_by_user(n, said):
+                        continue
+                if k in told:                                   # se le dijo y la repite igual: sabrá por qué
+                    continue
+                if kind in ("claros", "dudosos"):
+                    back.setdefault(kind, {}).setdefault(v_, []).append(s)
+                    continue
+                told.add(k)
+                mine.append(v)
+                back.setdefault(kind, {}).setdefault(v, []).append(s)
+            if not mine:
+                return m.group(0)
+            rest = ["'%s'" % v.replace("'", "''") for v in vals if v not in mine] or ["''"]
+            part = [v for v in mine if file and v in know["mezcla"]]
+            new = "%s NOT IN (%s)" % (m.group(1), ", ".join(rest))
+            if part and reads <= {ready["base"]} | set(theirs) or part and ready["base"] in reads:
+                new = "(%s AND NOT (%s IN (%s) AND COALESCE(%s, '') <> ''))" % (new, m.group(1), ", ".join("'%s'" % v.replace("'", "''") for v in part), (m.group(1).rpartition(".")[0] + "." if "." in m.group(1) else "") + odd)
+            elif part:
+                doubts.update(part)
+            return new
+        out.append((s, rule.sub(fix, q)))
+    ready["dudas"] = set(ready.get("dudas") or ()) | doubts
+    say, where = [], lambda x: " (en %s)" % ", ".join("«%s»" % s for s in dict.fromkeys(s for ss in x.values() for s in ss))
+    many = lambda xs: ", ".join("«%s»" % x for x in xs)
+    again = " Si de verdad no va, repite esa hoja igual."
+    if back.get("quien"):
+        say.append("Ojo: habías quitado a %s%s, y sí hay algo suyo que cuenta (si un archivo suyo no vale, ese ya está fuera). Lo he dejado.%s" % (many(back["quien"]), where(back["quien"]), again))
+    if back.get("cosa"):
+        say.append("Ojo: habías quitado %s%s de todos los documentos, y la duda es solo de uno. Lo he dejado en los demás.%s" % (many(back["cosa"]), where(back["cosa"]), again))
+    for v in back.get("mezcla", ()):
+        say.append("Ojo: de «%s» (%s) solo queda fuera lo dudoso: %s. Lo demás está claro y cuenta; díselo así al usuario.%s" % (v, know["mezcla"][v][0] or "?", many(dict.fromkeys(know["mezcla"][v][1])), again))
+    for v in back.get("unico", ()):
+        say.append("Ojo: «%s» es el que vale de %s, porque los otros suyos ya están fuera: lo he contado.%s" % (v, know["unico"][v], again))
+    if back.get("claros"):
+        say.append("Ojo: has dejado fuera %s, y Jayth no le ve ninguna pega: ni cancelado, ni repetido, ni de otro día. Si no es por algo que diga el documento o el usuario, vuelve a pedirlo sin quitarlo." % many(back["claros"]))
+    if back.get("dudosos"):
+        say.append("Ojo: van sin %s%s, que solo tiene algo por comprobar: díselo al usuario, para que no crea que está contado." % (many(back["dudosos"]), where(back["dudosos"])))
+    return out, say
+
+
+def _own_words(ready, s, q, theirs):
+    """«SELECT producto, SUM(cantidad) FROM detalle WHERE archivo NOT IN ('a.eml') GROUP BY producto»: en esa cuenta hecha ya no está de qué archivo sale cada fila. →
+    (la consulta sin ese filtro, los archivos que quita), o None. Y si solo elige columnas y alguna la llama de otra forma («hora_entrega»), la tabla entera."""
+    from . import tablas as TB
+    name_of, txt, own = lambda x: TB.ident(x, (), "t"), r"'(?:[^']|'')*'", TB.ident(tr("Archivo"))
+    bare, cols = TB.fold(re.sub(r"'[^']*'", " ", q)), ready.get("columnas") or {}
+    reads = [name_of(m.group(1)) for m in TB.tables_in(bare)]
+    if len(reads) != 1 or reads[0] not in cols or reads[0] in theirs or own in cols[reads[0]] or re.match(r"(?is)\s*select\s+\*\s+from\b", q) or len(re.findall(r"\bselect\b", bare)) != 1:
+        return None
+    t, gone, its = reads[0], set(), r'(?:\w+\.)?"?(?:%s|archivo|file)"?' % re.escape(own)
+
+    def drop(m):
+        gone.update(x[1:-1].replace("''", "'") for x in re.findall(txt, m.group(0)))
+        return " 1 = 1 "
+    new = q
+    if not re.search(r"\bor\b", bare):
+        new = re.sub(r"(?i)%s\s*(?:not\s+in\s*\((?:\s*%s\s*,?)+\)|(?:<>|!=)\s*%s)" % (its, txt, txt), drop, new)
+        new = re.sub(r"(?i)\s+and\s+1 = 1\s+|\s1 = 1\s+and\b", " ", new)
+        new = re.sub(r"(?i)\s+where\s+1 = 1\s*(?=$|;|group\b|order\b|limit\b|having\b)", " ", new).strip()
+    m = re.fullmatch(r"(?is)\s*select\s+(.+?)\s+from\s+\S+(?:\s+(?:as\s+)?\w+)?(\s+order\s+by\s.+?)?\s*;?\s*", new)
+    if m and name_of(s) == t and not re.search(r"\(", m.group(1)):
+        asked = [TB.ident(re.sub(r"(?is)\s+as\s+.*$", "", x).strip().split(".")[-1].strip('"`')) for x in m.group(1).split(",")]
+        if set(asked) - set(cols[t]):
+            new = "SELECT * FROM %s" % t
+    return (new, gone - {""}) if new != q else None
+
+
+def _use_ready(ready, qs, theirs=(), mine=(), text=""):
+    """(las consultas, con «SELECT * FROM pendientes» cambiado por la cuenta que ya estaba hecha; esas cuentas; las tablas hechas que hacen falta y no van en ninguna
+    hoja; ¿usa alguna?; avisos). «… WHERE archivo NOT IN ('x.pdf')» deja ese archivo fuera de todas, también en las llamadas siguientes: si no, una hoja iba sin el
+    pedido cancelado y las otras con él. theirs: las tablas con ese nombre de los archivos que da (las del usuario, o las que corrigió en otro Excel): mandan esas.
+    mine: las hojas que ya tiene el Excel que se está haciendo. text: lo que pidió el usuario."""
+    from . import tablas as TB
+    qs, back = _put_back(ready, qs, theirs, text)
+    lists, name_of = {TB.ident(s, (), "t"): q for s, q in ready["cuentas"]}, lambda s: TB.ident(s, (), "t")
+    own, cols, notes = TB.ident(tr("Archivo")), ready.get("columnas") or {}, []
+    its, txt = r'(?:\w+\.)?"?(?:%s|archivo|file)"?' % re.escape(own), r"'(?:[^']|'')*'"
+    said, skip, out, plain = False, set(), [], {}              # plain: {posición: lo que lleva detrás (ORDER BY…)}
+    less = lambda q, rule: re.sub(r'(?i)(\b(?:from|join)\s+)"?%s"?(?![\w.])(\s+(?:as\s+)?(?!(?:%s)\b)\w+)?' % (re.escape(ready["base"]), TB._AFTER),
+                                  lambda m: m.group(1) + "(SELECT * FROM %s WHERE %s)" % (ready["base"], rule) + (m.group(2) or " AS " + ready["base"]), q)
+    among = lambda names, no="": "%s %sIN (%s)" % (own, no, ", ".join("'%s'" % x.replace("'", "''") for x in sorted(names)))
+    only = {}
+    for s, q in qs:
+        q = re.sub(r'(?i)(\b(?:from|join)\s+)(["`])([^"`\n]+)\2', lambda k: k.group(1) + name_of(k.group(3)) if name_of(k.group(3)) in lists else k.group(0), q)      # «FROM "Total por producto"»
+        own_q = _own_words(ready, s, q, theirs)
+        if own_q:
+            q = own_q[0]
+            if own_q[1]:
+                said, skip = True, skip | own_q[1]
+        m = re.fullmatch(r"""(?is)\s*select\s+\*\s+from\s+"?(\w+)"?(?:\s+where\s+(.+?))?(\s+(?:order\s+by|limit)\s.+?)?\s*;?\s*""", q)
+        t = name_of(m.group(1)) if m else ""
+        w = re.fullmatch(r"(?is)\(?\s*%s\s*(?:(not\s+)?in\s*\(((?:\s*%s\s*,?)+)\)|(<>|!=|==?)\s*(%s))\s*\)?" % (its, txt, txt), m.group(2)) if m and m.group(2) else None
+        no = w and (w.group(1) or w.group(3) in ("<>", "!="))
+        if t not in lists or t in theirs or m.group(2) and not w or w and not no and own in cols.get(t, ()) or not w and t in mine and name_of(s) != t:
+            out.append((s, q))
+            continue
+        if w:
+            names = {x.replace("''", "'") for x in re.findall(r"'((?:[^']|'')*)'", w.group(2) or w.group(4))} - {""}
+            if no:
+                said, skip = True, skip | names
+            else:
+                only[len(out)] = names                          # «solo lo de 2.txt», en una tabla que no dice de qué archivo sale cada fila
+        plain[len(out)] = m.group(3) or ""
+        out.append((s, t))
+    was = ready.get("fuera") or set()
+    if said:
+        if was - skip:
+            notes.append("Ojo: antes dejaste fuera %s y ahora no. Las hojas que ya estaban hechas siguen sin contarlo: si tienen que ir igual, vuelve a pedirlas." % ", ".join("«%s»" % x for x in sorted(was - skip)))
+        ready["fuera"] = skip
+    else:
+        skip = was
+    half = (ready.get("dudas") or set()) - skip            # de estos, solo lo que está claro
+    if skip or half:                                        # la tabla de la que salen, sin esos archivos
+        lists = {n: less(q, " AND ".join([among(skip, "NOT ")] * bool(skip) + ["NOT (%s AND COALESCE(%s, '') <> '')" % (among(half), TB.ident(tr("Por comprobar")))] * bool(half))) for n, q in lists.items()}
+    out = [(s, q) if k not in plain else (s, (lambda x: "SELECT * FROM (%s) AS %s%s" % (x, q, plain[k]) if plain[k].strip() else x)(less(lists[q], among(only[k])) if k in only else lists[q])) for k, (s, q) in enumerate(out)]
+    used = set(plain)
+    of = lambda t: r'(?i)(\b(?:from|join)\s+)"?%s"?(?![\w.])(\s+(?:as\s+)?(?!(?:%s)\b)\w+)?' % (t, TB._AFTER)
+    for k, (s, q) in enumerate(out):                        # la hoja «Detalle» con «SELECT * FROM detalle WHERE importe > 1000»: la ya hecha, a su gusto
+        t = name_of(s)
+        if k not in used and t in lists and t not in theirs and re.search(of(t), q):      # (también al repetirla: no la de antes, que puede tener otras columnas)
+            out[k] = (s, re.sub(of(t), lambda m: "%s(%s)%s" % (m.group(1), lists[t], m.group(2) or " AS " + t), q))
+            used.add(k)
+    reads = {name_of(m.group(1)) for _, q in out for m in TB.tables_in(TB.fold(re.sub(r"'[^']*'", " ", q)))}
+    need = (reads & set(lists)) - {name_of(s) for s, _ in out} - set(theirs) - set(mine)
+    if skip and not said and (used or need):
+        notes.append("Estas cuentas van sin %s, como pediste antes. Para contarlos otra vez, añade WHERE %s NOT IN ('')." % (", ".join("«%s»" % x for x in sorted(skip)), own))
+    return out, [(s, lists[name_of(s)]) for s, _ in ready["cuentas"]], need, bool(used or need), back + notes
+
+
+def _docs_hint(path, lists, named, book, ctx, sheet=""):
+    """Unas facturas y los pagos que nombra el usuario: lo que queda pendiente, ya escrito y probado. "" si no es ese el caso. sheet: la hoja en que están, si
+    van en renglones."""
+    from . import revision as RV, tablas as TB
+    dates = [(q["name"], TB.ident(q["f"]["name"]), RV.edge(q["from"]) if q.get("from") else "", RV.edge(q["to"], True) if q.get("to") else "") for q in lists if q["f"]["type"] == "fecha"]
+    iso = lambda d: d.isoformat() if hasattr(d, "isoformat") else str(d or "")
+    title = lambda a, b: (tr("Pendientes de %s a %s") % (a, b) if a and b else tr("Pendientes hasta %s") % b if b else tr("Pendientes desde %s") % a)[:31]
+    ready, used = TB.unpaid([path] + list(named), TB.ident(sheet or tr("Revisión"), (), "t"), [(title(iso(a), iso(b)), c, iso(a), iso(b)) for _, c, a, b in dates if a or b])
+    if not ready:
+        return ""
+    done = _ready_made(ctx, ready, used, book, TB.ident(sheet or tr("Revisión"), (), "t"), " (quitan lo que ya está pagado y no cuentan dos veces la misma)")
+    ctx.extras["cuentas_listas"] = dict(done, de=os.path.normcase(os.path.abspath(path)), cosas=[], dicho=True)
+    return "Lo que queda pendiente no lo cuentes tú ni escribas código. " + done["texto"]
+
+
+def _rows_hint(ctx, path, fs, f, drop=(), stands="", day="", named=(), book="", save=None, said=""):
+    """Cómo seguir con los renglones sacados: la cuenta la hace query_tables leyendo la hoja, sin que el modelo los copie (se deja alguno).
+    named: las tablas que nombra el usuario (precios, recetas, inventario): con ellas se le dan las cuentas ya escritas y probadas. book: el Excel que pide."""
+    from . import tablas as TB, revision as RV
+    t, cols = TB.ident(f["name"], (), "t"), f["columns"]
+    nums = [c for c in cols if c["type"] == "numero"]
+    many = next((c for c in nums if RV._QTY.fullmatch(RV.fold(c["name"])) and not RV._EACH.fullmatch(RV.fold(c["name"])) and not re.search(r"(?<![^\W_])(?:por|per|par|pro)(?![^\W_])", RV.fold(c["name"]))), None)
+    num = many or (nums or [None])[0]                       # («unidades por paquete» no es cuántas se piden)
+    texts = [c for c in cols if c["type"] == "texto"]
+    by = next((c for c in texts if c.get("options_from")), next((c for c in texts if not TB._PEOPLE.search(RV.fold(c["name"]))), (texts or cols)[0]))
+    what = "SUM(%s) AS total" % TB.ident(num["name"]) if num else "COUNT(*) AS veces"
+    keep = ["%s = '%s'" % (stands, tr("sí"))] if stands else ["%s NOT IN (%s)" % (TB.ident(tr("Archivo")), ", ".join("'%s'" % x.replace("'", "''") for x in drop))] if drop else []
+    keep += [day] * bool(day)
+    out = " AND ".join(keep) or "%s NOT IN ('…')" % TB.ident(tr("Archivo"))
+    call = {"files": [_named_from(ctx, path)] + sorted({_named_from(ctx, ctx.path(c["options_from"])) for c in cols if c.get("options_from")}),
+            "queries": [{"sheet": "Por " + by["name"], "sql": "SELECT %s, %s FROM %s WHERE %s GROUP BY %s" % (TB.ident(by["name"]), what, t, out, TB.ident(by["name"]))}], "path": "….xlsx"}
+    names = [TB.ident(tr("Archivo"))] + [TB.ident(x["name"]) for x in fs if x["type"] not in ("lista", "filas")] + [TB.ident(c["name"]) for c in cols] + [stands] * bool(stands)
+    ones = [x for x in fs if x["type"] in ("texto", "fecha", "numero") and not RV._NOTES.fullmatch(RV.fold(x["name"]))]
+    # («Nombre», «Empresa», «¿Quién lo pide?»: si nada dice «cliente» o «proveedor», es eso)
+    whose = [x for x in ones + texts if x["type"] == "texto" and x is not by and not RV._ITEM.fullmatch(RV.fold(x["name"]))]
+    who = next((TB.ident(x["name"]) for rx in (TB._PEOPLE, RV._WHO) for x in whose if rx.search(RV.fold(x["name"]))), "")
+    ready, used, say, buys = [], [], [], bool(TB._COMPARE.search(RV.fold(said)))
+    if named and by["type"] == "texto" and who and (buys or not many):      # varios proveedores que venden lo mismo
+        ready, used = TB.best_buy([path] + list(named), t, TB.ident(by["name"]), who, keep, TB.ident(many["name"]) if many and buys else "", say)
+    if not ready and many and named and by["type"] == "texto":
+        ready, used = TB.ready_made([path] + list(named), t, TB.ident(by["name"]), TB.ident(num["name"]), who, [TB.ident(x["name"]) for x in ones], keep, said, say)
+    if ready:
+        done = _ready_made(ctx, ready, used, book, t)
+        done["cuentan"] = _counted(ctx, path, t, keep, who, TB.ident(by["name"]))
+        if save is not None:
+            save.update(done, producto=by["key"])
+        first = done["llamada"]["queries"][0]["sql"]
+        return ("Para sumar, agrupar, poner precios o cruzar esto con otras tablas no copies los datos ni escribas código. %s%s\nPara lo que no esté en ellas, los renglones están en la tabla %s, columnas %s.%s" % (
+            done["texto"], " Si algún archivo%s no cuenta (cancelado, repetido, corregido por otro, de otro día, sin cantidad), déjalo fuera así, por su nombre: %s WHERE %s NOT IN ('…')." % (
+                " más" if stands or drop else "", first, TB.ident(tr("Archivo"))), t, ", ".join(names),
+            " Con %s = '%s' quedan fuera los corregidos, repetidos y cancelados." % (stands, tr("sí")) if stands else "") + "".join("\n" + x for x in say))
+    return ("Para sumar, agrupar, poner precios o cruzar esto con otras tablas no copies los datos ni escribas código: usa query_tables, que los lee de la hoja «%s» (tabla %s, columnas %s). "
+            "%s %s: %s" % (RV.sheet_of(f), t, ", ".join(names),
+            "Con %s = '%s' ya quedan fuera los corregidos, repetidos y cancelados; no filtres además por otra columna que diga lo mismo. Si hay más que no cuentan (de otro día, sin cantidad…), quítalos también." % (stands, tr("sí")) if stands else
+            "%s (cancelados, repetidos, corregidos por otro, de otro día) y déjalos fuera por su nombre de archivo." % ("Decide tú si hay más archivos que no cuentan" if drop else "Decide tú qué archivos no cuentan"),
+            "Por ejemplo",
+            json.dumps(call, ensure_ascii=False)) + "".join("\n" + x for x in say))
+
+
+def _column(f, cells):
+    """Una columna de la revisión en un renglón: cuántos lo tienen y entre qué valores, o los más repetidos."""
+    got = [c["v"] for c in cells if c.get("v") not in (None, "", [])]
+    head = "%s: %d de %d" % (f["name"], len(got), len(cells))
+    if not got:
+        return head
+    if f["type"] == "fecha":
+        ds = sorted(v for v in got if re.fullmatch(r"\d{4}-\d\d-\d\d", str(v)))
+        return head + (", de %s a %s" % (ds[0], ds[-1]) if ds else "")
+    if f["type"] == "numero":
+        ns = [v for v in got if isinstance(v, (int, float))]
+        return head + (", de %s a %s; suman %s" % (min(ns), max(ns), sum(ns)) if ns else "")
+    count = {}
+    for v in (x for g in got for x in (g if isinstance(g, list) else [g])):
+        count[v] = count.get(v, 0) + 1
+    top = sorted(count, key=lambda v: -count[v])
+    return head + (" (%s%s)" % (", ".join("%s: %d" % (str(v)[:50], count[v]) for v in top[:6]), ", …" if len(top) > 6 else "") if count[top[0]] > 1 else "")
+
+
+@tool("review_files", "write",
+      "Revisa muchos documentos (contratos, facturas, pedidos, hojas de vida…; también escaneados, fotos, notas a mano, correos y Excel) con las mismas preguntas y crea un "
+      "Excel o CSV con una fila por documento. Una sola llamada para toda la carpeta, sean 5 o 500: no los leas tú uno a uno. Añade una hoja con la cita literal de cada dato, señala lo que hay "
+      "que comprobar y, si se corta, al repetir la llamada sigue por donde iba.",
+      {"files": L("Carpetas, patrones (facturas/*.pdf) o archivos. Si es toda una carpeta, solo su nombre: no hace falta mirarla ni escribir cada archivo"),
+       "fields": {"type": "array", "description": "Qué sacar de cada documento: una columna por dato. El archivo y las citas salen solos: no los pidas", "items": {"type": "object", "properties": {
+           "name": S("Nombre de la columna"), "type": {"type": "string", "enum": ["texto", "fecha", "numero", "si_no", "lista", "filas"],
+                                                      "description": "filas: cada documento trae varios renglones con varios datos (los productos y cantidades de un pedido o una factura); di cuáles en columns"},
+           "ask": S("La pregunta exacta, con lo que hay que tener en cuenta"),
+           "columns": {"type": "array", "description": "Solo con filas: los datos de cada renglón", "items": {"type": "object", "properties": {
+               "name": S("Nombre"), "type": {"type": "string", "enum": ["texto", "fecha", "numero"]},
+               "options_from": S("Excel o CSV con los nombres buenos (la lista de precios o de productos): se apuntan como allí, para poder cruzarlos")},
+               "required": ["name", "type"]}}}, "required": ["name", "type", "ask"]}},
+       "path": S("Archivo a crear: .xlsx o .csv"),
+       "context": S("Quién es el usuario en esos documentos y para qué los revisa"),
+       "lists": {"type": "array", "description": "Una por cada «cuáles…» que pida el usuario (vencen entre dos fechas, importe mayor que…): sale contada y en su hoja", "items": {
+           "type": "object", "properties": {"name": S("Nombre de la hoja"), "field": S("Columna que se mira"), "from": S("Desde (fecha AAAA-MM-DD o número)"),
+                                            "to": S("Hasta"), "equals": S("O que contenga este valor")}, "required": ["name", "field"]}},
+       "again": B("Volver a revisarlos todos, aunque ya estén hechos")},
+      ["files", "fields", "path"])
+def review_files(a, ctx):
+    """(Ver revision.py.)"""
+    from . import revision as RV, tablas as TB, office
+    ask = (ctx.extras or {}).get("ask")
+    if not ask:
+        raise ToolError("Aquí no se puede preguntar al modelo.")
+    out = ctx.path(a["path"])
+    if os.path.splitext(out)[1].lower() not in (".xlsx", ".csv"):
+        out = os.path.splitext(out)[0] + ".xlsx"
+    old = RV.recall(out) if os.path.isfile(out) else None          # otra lista de una tabla ya hecha: se sabe qué se pidió para hacerla
+    if os.path.isfile(out) and not old and os.path.normcase(os.path.abspath(out)) not in RV.made() and not (out.lower().endswith(".xlsx") and office.raw_sheets(out)):
+        raise not_ours(out)
+    given = [a.get("files")] if isinstance(a.get("files"), str) else list(a.get("files") or [])
+    loose, uncounted = set(), set()
+    itself = given and all(os.path.normcase(os.path.abspath(ctx.path(str(x)))) == os.path.normcase(os.path.abspath(out)) for x in given)
+    if a.get("fields") and not itself:
+        whole_ask = "%s\n%s" % (ask["request"]() if ask.get("request") else "", a.get("context") or "")
+        loose = {f["key"] for f in RV.fields(a["fields"]) if f["type"] != "filas"}
+        uncounted = {f["key"] for f in RV.fields(a["fields"]) if f["type"] == "filas" and not any(c["name"] == tr("Cantidad") for c in f["columns"])}
+        a = dict(a, fields=RV.with_all(a["fields"], whole_ask))
+        a = dict(a, fields=RV.with_day(a["fields"], whole_ask,
+                                       bool(old) and any(f["name"] == tr("Para cuándo") and f["type"] == "fecha" for f in RV.fields(old["fields"]))))
+    if old and itself and not a.get("lists"):                      # pregunta por la tabla como si fuera otro documento
+        raise ToolError("Esa tabla ya está hecha y no hay que revisarla. " + _lists_hint(out, RV.fields(old["fields"]), ctx))
+    if old and (a.get("fields") and not itself):               # la misma tabla con más documentos: valen las preguntas de antes, aunque ahora las escriba de otra manera
+        shape = lambda fs: [(f["key"], f["type"], [c["key"] for c in f.get("columns") or []]) for f in fs]
+        more = {os.path.normcase(p) for p in RV.find_files(given, ctx.path, skip=[out])}
+        if shape(RV.fields(old["fields"])) == shape(RV.fields(a["fields"])) and more > {os.path.normcase(p) for p in old["found"]} and not truthy(a.get("again")):
+            a = dict(a, fields=old["fields"], context=old["context"])
+        old = None
+    if old:
+        a = dict(a, fields=old["fields"], files=old["files"], context=old["context"])
+    fs = RV.fields(a.get("fields") or [])
+    if not fs:
+        raise ToolError("Falta qué dato sacar de cada documento: fields=[{name, type, ask}].")
+    for f in fs:
+        for c in f.get("columns") or []:
+            if c.get("options_from"):
+                src = ctx.path(c["options_from"])
+                if not os.path.isfile(src):
+                    raise missing(src, ctx)
+                try:
+                    c["options"] = RV.options(src, c["name"])
+                except ValueError as e:
+                    raise ToolError(str(e))
+    if len(fs) > 24:
+        raise ToolError("Son demasiados datos por documento (%d): deja los 24 más útiles o haz dos revisiones." % len(fs))
+    files = [p for p in old["found"] if os.path.isfile(p)] if old else RV.find_files(a["files"], ctx.path, skip=[out])
+    if not old:                                                 # las tablas que ya se han hecho en esa carpeta no son documentos, salvo que las pida por su nombre
+        norm = lambda p: os.path.normcase(os.path.abspath(p))
+        named, ours = {norm(ctx.path(str(x).strip())) for x in given}, RV.made() | set(ctx.extras.get("tablas") or ())
+        files = [p for p in files if norm(p) in named or norm(p) not in ours]
+    added = []
+    if not old and ask.get("request"):                          # nombra uno a uno los de la carpeta que dijo el usuario y se deja las fotos: van también, sin otra vuelta
+        folder, rest = _left_in_folder(ctx, given, files, out)
+        here = TB.fold(os.path.basename(os.path.normpath(ctx.path(folder)))) if rest else ""
+        if rest and len(here) > 2 and re.search(r"(?<!\w)%s(?!\w)" % re.escape(here), TB.fold(ask["request"]())) and len({os.path.splitext(p)[1].lower() for p in files}) > 1 and len(rest) <= max(1, len(files) // 3):
+            added, files = rest, files + rest
+            a = dict(a, files=given + rest)
+            given = a["files"]
+    if not files:
+        raise ToolError("No hay documentos que se puedan leer en %s. Mira la carpeta con list_dir." % ", ".join(str(x) for x in ([a["files"]] if isinstance(a["files"], str) else a["files"])))
+    if not old and len(files) <= 3 and not truthy(a.get("again")):      # las recetas y el inventario ya son tablas: leerlas con el modelo tardaba 19 minutos y salían peor
+        same = _already_table(files, fs, ctx)
+        if same:
+            raise ToolError("%s ya %s: no hay que revisarlo, que es lento y se equivoca. Usa query_tables, que lee la tabla entera al momento.\nTablas que hay:\n%s" % (
+                ", ".join(os.path.basename(p) for p in files), "es una tabla" if len(files) == 1 else "son tablas", same))
+    joined = ["%s van juntos, un renglón por cada uno, en la hoja «%s»: un documento puede traer varios" % (" y ".join("«%s»" % n for n in f["joined"]), RV.sheet_of(f)) for f in fs if f.get("joined")]
+    joined += ["«%s» va con un renglón por producto (%s), en la hoja «%s»: así se puede sumar y cruzar" % (f["name"], " y ".join(c["name"] for c in f["columns"]), RV.sheet_of(f))
+               for f in fs if f["type"] == "filas" and f["key"] in loose]
+    joined += ["«%s» lleva también «%s», que no habías pedido: sin eso no se puede sumar" % (f["name"], tr("Cantidad")) for f in fs if f["key"] in uncounted and any(c["name"] == tr("Cantidad") for c in f.get("columns") or [])]
+    leveled = []
+    if any(c["type"] == "texto" and not c.get("options") for f in fs for c in f.get("columns") or []) and not RV.bill_rows(fs):      # (el número de una factura no se iguala con los del banco)
+        try:                                                # los productos, como en la lista de precios que nombra el usuario: si no, luego no cruzan
+            near = _named_lists(ctx, ask["request"]() if ask.get("request") else "", files)
+        except Exception:
+            near = []
+        for c in (c for f in fs for c in f.get("columns") or [] if c["type"] == "texto" and not c.get("options")):
+            for src in near:
+                try:
+                    c.update(options=RV.options(src, c["name"], same=True), options_from=src)
+                    leveled.append("«%s» va como en %s" % (c["name"], os.path.basename(src)))
+                    break
+                except (ValueError, OSError):
+                    pass
+    lists = []
+    raw = a.get("lists") or []
+    few = len(files) <= 30 and any(f["type"] == "filas" for f in fs) and not any(f["type"] == "fecha" and TB._DUE.search(RV.fold(f["name"])) for f in fs)      # (unos pedidos: se enseña la tabla entera, y las cuentas las hace query_tables)
+    if not raw and not old and len(files) > 5 and not few and ask.get("request"):      # lo que el usuario quiere saber al final, aunque el modelo no lo haya pedido
+        try:
+            raw = RV.asked_lists(ask["request"](), fs, ask["fn"])
+        except Exception:                                   # es una ayuda: sin ella, la revisión se hace igual
+            raw = []
+    for q in raw if isinstance(raw, list) else [raw]:
+        if not isinstance(q, dict):
+            continue
+        want = RV.fold(RV.spaced(q.get("field")))
+        key = re.sub(r"[^a-z0-9]+", "_", RV.fold(q.get("field"))).strip("_")
+        near = [f for f in fs if RV.fold(f["name"]) == want or key and f["key"] in (key, re.sub(r"[^a-z0-9]+", "_", want).strip("_"))] or [f for f in fs if want and (want in RV.fold(f["name"]) or RV.fold(f["name"]) in want)]
+        if not near:
+            raise ToolError("En lists, «%s» no es ninguna de las columnas: %s." % (q.get("field"), ", ".join(f["name"] for f in fs)))
+        taken = {x["name"].lower() for x in lists} | {tr("Revisión").lower(), tr("Citas").lower()} | {RV.sheet_of(f).lower() for f in fs if f["type"] == "filas"}
+        if near[0]["type"] == "fecha":
+            for k in ("from", "to"):
+                if q.get(k) and not RV.edge(q[k]):
+                    raise ToolError("En lists, no entiendo la fecha %s=«%s»: escríbela AAAA-MM-DD." % (k, q[k]))
+        lists.append({"name": TB.sheet_name(q.get("name") or near[0]["name"], taken), "f": near[0], "from": q.get("from"), "to": q.get("to"), "equals": q.get("equals")})
+    lists = [q for q in (old or {}).get("lists") or [] if q["name"] not in [x["name"] for x in lists]] + lists
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    asked = {"fields": a["fields"], "files": a["files"], "context": str(a.get("context") or ""), "found": files}
+
+    def progress(done, total, name, left):
+        if ctx.call_id:
+            PROGRESS[ctx.call_id] = {"text": "%d / %d%s%s" % (done, total, " · " + os.path.basename(name) if name else "", " · " + tr("quedan unos %s") % RV.clock(left) if left > 5 else "")}
+    try:
+        r = RV.run(files, fs, str(a.get("context") or ""), out, lists, ask["fn"], max(3000, ask["chars"](len(fs) + RV.EXTRA * sum(f["type"] == "filas" for f in fs)) - len(RV.listed(fs))), ask["model"], ask["workers"], ctx.stop, progress, truthy(a.get("again")),
+                   os.path.splitext(os.path.basename(out))[0], ask.get("look"), RV.said_today(ask["request"](), str(a.get("context") or "")) if ask.get("request") else None,
+                   bool(ask.get("request")) and RV.sure_today(ask["request"](), str(a.get("context") or "")))
+    except PermissionError:
+        raise ToolError("No se puede escribir %s: ¿está abierto en Excel? Ciérralo o usa otro nombre." % out)
+    finally:
+        PROGRESS.pop(ctx.call_id, None)
+    n = len(r["rows"])
+    ctx.extras["miles"] = TB.marks_used(r["rows"][:400]) or ctx.extras.get("miles")
+    fs = r["fields"]                                            # (el cliente que venía en cada renglón ya es un dato del documento)
+    for q in lists:
+        q["f"] = next((f for f in fs if f["key"] == q["f"]["key"]), q["f"])
+    if n:
+        RV.remember(r["path"], dict(asked, lists=[{k: v for k, v in q.items() if k != "got"} for q in lists]))
+    if r["stopped"]:
+        raise ToolError("Cancelado por el usuario. Lo revisado (%d de %d) está guardado en %s; al repetir la misma llamada sigue por donde iba." % (n, len(files), r["path"]))
+    if r["fatal"] and not n:
+        raise ToolError("El modelo no contestó: %s" % r["fatal"])
+    lines = ["Creado el documento %s %s (%s). Revisados %d de %d documentos%s." % (
+        "Excel" if r["path"].lower().endswith(".xlsx") else "CSV", r["path"], _human(os.path.getsize(r["path"])), n, len(files),
+        " en %s" % RV.clock(r["secs"]) if r["new"] else " (ya estaban hechos de antes)")]
+    if added:
+        lines.append("He incluido también %s: están en la misma carpeta y se pueden leer." % ", ".join(os.path.basename(p) for p in added))
+    if r["fatal"]:
+        lines.append("Se interrumpió porque el modelo dejó de contestar (%s). Repite la misma llamada: sigue por donde iba." % r["fatal"])
+    if r["path"].lower().endswith(".xlsx"):
+        lines.append("Hojas: %s (todo)%s%s y %s (la frase literal de donde sale cada dato)." % (
+            tr("Revisión"), "".join(", %s (un renglón por fila, con su archivo)" % RV.sheet_of(f) for f in fs if f["type"] == "filas"), "".join(", " + q["name"] for q in lists), tr("Citas")))
+    bad = [(name, x) for name, x in r["rows"] if x.get("bad") or x.get("error")]
+    lines.append("Por comprobar: %d documentos tienen algún dato sin confirmar (columna «%s»). Díselo al usuario y, hasta que lo aclare, no se lo confirmes a nadie." % (len(bad), tr("Por comprobar")) if bad else
+                 "Todas las citas aparecen en sus documentos.")
+    also = lambda x, k: sum(bool(i.get("bad")) for i in ((x.get("data") or {}).get(k) or {}).get("items") or ()) - 1      # (con cinco precios dudosos decía solo el primero)
+    if 0 < len(bad) <= 15:
+        lines[-1] += "\n" + "\n".join("- %s: %s" % (os.path.basename(name), ("no se pudo leer: " + x["error"][:120]) if x.get("error") else "; ".join(
+            "%s: %s%s" % (f["name"], x["bad"][f["key"]], " (y %d renglones más con dudas: míralos en la columna)" % also(x, f["key"]) if also(x, f["key"]) > 0 else "") for f in fs if f["key"] in x["bad"])[:240]) for name, x in bad)
+    names = [f["key"] for f in fs if f["type"] == "texto" and re.search(r"nombre|\bname|empresa|company", RV.fold(f["name"])) or f["type"] == "texto" and TB._PEOPLE.search(RV.fold(f["name"]))][:1]
+    # (de un sí o un no sin cita no hay nada que preguntarle al cliente)
+    own = lambda x: [x["bad"][f["key"]] for f in fs if f["key"] in x["bad"] and not (f["type"] == "si_no" and ((x.get("data") or {}).get(f["key"]) or {}).get("v"))]
+    ctx.extras["por_aclarar"] = [(str(((x.get("data") or {}).get(k) or {}).get("v") or ""), "; ".join(own(x))[:160]) for _, x in bad if x.get("bad") and own(x) for k in names]
+    if joined:
+        lines.append("; ".join(joined) + ".")
+    if leveled:
+        lines.append("Para poder cruzarlo después, %s." % "; ".join(leveled))
+    folder, rest = _left_in_folder(ctx, given, files, out) if not old else ("", [])
+    left = room(ctx) - sum(map(len, lines)) - 400
+
+    today = RV.today(ask["request"]() if ask.get("request") else "").isoformat()
+
+    def value(f, x):
+        v = str(RV.show(f, (x.get("data") or {}).get(f["key"])))[:600 if f["type"] == "filas" else 90]
+        return v + " (ya pasó)" if lists and f["type"] == "fecha" and re.fullmatch(r"\d{4}-\d\d-\d\d", v) and v < today and not _ISSUED.search(RV.fold(f["name"])) else v
+
+    def table(rows, cols):
+        body = ["Archivo | " + " | ".join(f["name"] for f in cols)]
+        for name, x in rows:
+            vals = [value(f, x) for f in cols]
+            body.append(" | ".join([os.path.basename(name)] + (vals if not x.get("error") else ["no se pudo leer: " + x["error"][:80]])))
+        return body
+    ctx.extras["review_lists"] = [(q["name"], [(os.path.basename(name), [str((x.get("data") or {}).get(f["key"], {}).get("v") or "") for f in fs if f["type"] == "texto"])
+                                               for name, x in q.get("got") or []]) for q in lists]
+    many, own_rows = [f for f in fs if f["type"] == "filas"], RV.bill_rows(fs)
+    bills = ""
+    if not rest and r["path"].lower().endswith(".xlsx") and ask.get("request"):
+        try:
+            near = [p for p in _named_lists(ctx, ask["request"](), files) if os.path.normcase(os.path.abspath(p)) != os.path.normcase(os.path.abspath(r["path"]))]
+            book = _asked_book(ask["request"](), "", {os.path.basename(p).lower() for p in near}, ctx)
+            bills = _docs_hint(r["path"], lists, near, book, ctx) if near and not own_rows else ""
+            if near and own_rows and _docs_hint(r["path"], [], near, book, ctx, own_rows["name"]):      # las facturas, en renglones: qué vence se mira en sus columnas
+                want = RV.asked_lists(ask["request"](), own_rows["columns"], ask["fn"])
+                bills = _docs_hint(r["path"], [{"name": q["name"], "f": next(c for c in own_rows["columns"] if c["name"] == q["field"]), "from": q["from"], "to": q["to"]} for q in want], near, book, ctx, own_rows["name"])
+        except Exception:                                   # es una ayuda: sin ella, la revisión vale igual
+            bills = ""
+    found = RV.findings(own_rows["columns"], [(name, {"data": {k: dict({"v": v}, **({"descuadra": True} if i.get("descuadra") else {})) for k, v in i["cells"].items()}}) for name, x in r["rows"] for i in ((x.get("data") or {}).get(own_rows["key"]) or {}).get("items") or []]) if own_rows else RV.findings(fs, r["rows"])
+    odd, ctx.extras["review_odd"] = [x[0] for x in found], (found, ask["request"]() if ask.get("request") else "")
+    if odd:                                                 # la misma factura dos veces, o una que suma mal: a ojo no se ve
+        lines.append("\nComprobado por Jayth; díselo al usuario:\n" + "\n".join("- " + x for x in odd[:20]))
+    whole = bool(many) and n <= 30                              # con renglones que contar, la tabla entera; de cada lista, solo qué archivos
+    for q in lists if whole else ():
+        lines.append("\n%s: %d documentos%s" % (q["name"], len(q.get("got") or []), "".join(": " + ", ".join(os.path.basename(x) for x, _ in q["got"]) for _ in [0] if q.get("got"))))
+    for q in lists if not whole else ():                    # lo que el usuario quería saber: entero y ya contado
+        cols = [q["f"]] + [f for f in fs if f is not q["f"] and f["type"] != "lista"][:4]
+        body = table(q.get("got") or [], cols)
+        text = "\n%s: %d documentos\n%s" % (q["name"], len(body) - 1, "\n".join(body if len(body) > 1 else ["(ninguno)"]))
+        if len(text) < left:
+            lines.append(text)
+            left -= len(text)
+        else:
+            lines.append("\n%s: %d documentos (están en su hoja)" % (q["name"], len(body) - 1))
+    late = [(os.path.basename(name), f["name"], v) for name, x in {n_: x_ for q in lists for n_, x_ in q.get("got") or []}.items() for f in fs if f["type"] == "fecha"
+            and any(w in RV.fold(f["name"]) for w in ("limite", "avis", "deadline", "notic", "frist", "scaden", "prazo")) for v in [str(((x.get("data") or {}).get(f["key"]) or {}).get("v") or "")]
+            if re.fullmatch(r"\d{4}-\d\d-\d\d", v) and v < today]
+    if late:
+        lines.append("\nDíselo también al usuario, que es lo más urgente: en estos la fecha ya pasó: " + "; ".join("%s (%s: %s)" % x for x in late[:20]) + ".")
+    blank = [(name, x["seen"]) for name, x in r["rows"] if x.get("seen")]
+    if blank:                                               # un pedido que no dice qué quiere, una nota sin fecha: suele ser lo que hay que preguntar
+        lines.append("\nDe estos no salió ningún dato%s. Mira qué dicen, por si hay que preguntarle algo al usuario:\n" % (" que contar" if any(f["type"] == "filas" for f in fs) else "")
+                     + "\n".join("- %s: «%s»" % (os.path.basename(p), s[:240]) for p, s in blank[:12]))
+    twice = RV.repeated(fs, r["rows"]) if many and n <= 60 else []
+    if twice:                                               # el mismo cliente en varios papeles: uno corrige, repite o cancela a otro
+        lines.append("\nEstos salen en más de un documento; mira si uno corrige, repite o cancela a otro, para no contarlos dos veces. Si lo corrige, vale el que corrige, "
+                     "no el corregido:\n" + "\n".join("- %s: %s" % (v, ", ".join(os.path.basename(x) for x in ns)) for v, ns in twice))
+    drop = RV.settle(fs, r["rows"]) if many and n <= 200 else []
+    stands = TB.ident(tr("Vigente")) if drop and not any(RV.fold(f["name"]) == RV.fold(tr("Vigente")) for f in fs) else ""
+    if drop:                                                # lo que se deduce sin duda, ya resuelto: a ojo se quitaba la corrección y se dejaba el corregido
+        lines.append("\nNo los cuentes (lo ha deducido Jayth; compruébalo con lo que dicen%s):\n" % (". En la tabla, columna «%s»" % tr("Vigente") if stands else "") + "\n".join("- %s: %s" % (os.path.basename(x), why) for x, why in drop))
+    day = RV.other_days(fs, [(k, x) for k, x in r["rows"] if k not in dict(drop)]) if many and n <= 200 else None
+    if day:
+        lines.append("\nCasi todos son para el %s. Para otro día: %s. Si el usuario solo quiere un día, no cuentes los demás." % (day[1], ", ".join("%s (%s)" % (os.path.basename(x), v) for x, v in day[2][:20])))
+        sums = {c["key"] for c in many[0]["columns"] if c["type"] == "numero"}
+        counts = lambda x: [i for i in ((x.get("data") or {}).get(many[0]["key"]) or {}).get("items") or [] if not sums or any(i["cells"].get(k) not in (None, "") for k in sums)]
+        # (quien tampoco dice cuántos no suma nada: ya está entre lo que hay que preguntar)
+        undated = [os.path.basename(k) for k, x in r["rows"] if k not in dict(drop) and not x.get("error") and not re.fullmatch(r"\d{4}-\d\d-\d\d", str(((x.get("data") or {}).get(day[0]["key"]) or {}).get("v"))) and counts(x)]
+        if undated:                                         # («= '2026-12-29'» se los llevaba sin decirlo: dos clientes sin cobrar, 1-1-2027)
+            lines.append("No dicen para qué día son: %s. Entran en la cuenta; díselo al usuario y pregúntale si son de ese día." % ", ".join(undated[:12]))
+    mark = RV.flagged(fs, [(k, x) for k, x in r["rows"] if k not in dict(drop)]) if many and n <= 200 and not day and RV.one_day(ask["request"]() if ask.get("request") else "") else None
+    if mark:                                                # lo mismo, dicho con un sí o un no: al sumar se olvidaba de mirarlo
+        lines.append("\nCasi todos tienen «%s» = '%s'. Los demás no son de este encargo, no los cuentes: %s." % (mark[0]["name"], mark[1], ", ".join(os.path.basename(x) for x in mark[2][:20])))
+        says = {k: RV.show(mark[0], (x.get("data") or {}).get(mark[0]["key"]) or {}) for k, x in r["rows"] if k not in dict(drop)}      # (como queda en la hoja: «non», «nein»)
+        mute = [os.path.basename(k) for k, v in says.items() if v in (None, "")]
+        # (los que no contestan no se quedan fuera en silencio: «= 'sí'» se llevaba un pedido bueno que no decía el día)
+        apart = " AND ".join("COALESCE(%s, '') <> '%s'" % (TB.ident(mark[0]["name"]), v.replace("'", "''")) for v in sorted({str(says[k]) for k in mark[2]}))
+        if mute:
+            lines.append("No lo dicen: %s. Entran en la cuenta; díselo al usuario y pregúntale si son de ese día." % ", ".join(mute[:12]))
+    if not lists and n > 30:                                # una tabla larga se lee despacio y a ojo se cuelan errores: el resumen, y las listas las saca Jayth
+        lines.append("\nPor columnas:\n" + "\n".join("- " + _column(f, [(x.get("data") or {}).get(f["key"]) or {} for _, x in r["rows"]]) for f in fs))
+        lines.append("\nLa tabla entera está en el archivo: no la leas, y no nombres ningún documento que no salga aquí. ¿Hay que decir cuáles cumplen algo (vencen entre dos fechas, importe mayor que…)? Pídelo así y sale exacto. " + _lists_hint(r["path"], fs, ctx))
+    elif not lists or whole:
+        text = "\n" + "\n".join(table(r["rows"], fs))
+        if len(text) < left:
+            lines.append(text)
+        if not many and not bills:
+            lines.append("¿Hay que decir cuáles cumplen algo (vencen entre dos fechas, importe mayor que…)? No lo hagas a ojo ni con código. " + _lists_hint(r["path"], fs, ctx))
+    elif not many and not bills:
+        lines.append("\nCon esto ya puedes contestar al usuario: copia los nombres y las fechas de estas listas, sin quitar ni añadir ninguno.")
+    if bills:
+        lines.append("\n" + bills)
+        ctx.extras["review_lists"] = []                     # lo que vence, sin lo ya pagado, sale de ahí: se le exigía nombrar las de antes de cruzarlas, y alguna estaba pagada
+    if rest:
+        lines.append("\nFALTAN %d documentos de esa carpeta, que esta herramienta también lee (fotos, notas a mano, correos, Excel…): %s. Antes de seguir, repite esta misma llamada con "
+                     "files: [%s]. Los que ya están hechos no se vuelven a leer." % (len(rest), ", ".join(os.path.basename(x) for x in rest[:12]) + ("…" if len(rest) > 12 else ""), json.dumps(folder, ensure_ascii=False)))
+    elif many and not bills and r["path"].lower().endswith(".xlsx"):
+        said = ask["request"]() if ask.get("request") else ""
+        try:                                                # precios, recetas, inventario: lo que el usuario dice que hay que mirar
+            named = [p for p in _named_lists(ctx, said, files) if os.path.normcase(os.path.abspath(p)) != os.path.normcase(os.path.abspath(r["path"]))]
+        except Exception:
+            named = []
+        ready = {}
+        lines.append("\n" + _rows_hint(ctx, r["path"], fs, many[0], [os.path.basename(x) for x, _ in drop], stands,
+                                       ("COALESCE(date(%s || ' 00:00'), '%s') = '%s'" % (TB.ident(day[0]["name"]), day[1], day[1]) if undated else "%s = '%s'" % (TB.ident(day[0]["name"]), day[1])) if day and RV.one_day(said) else apart if mark else "",
+                                       named, _asked_book(said, "", {os.path.basename(p).lower() for p in named}, ctx), ready, said))
+        # («2 kg» y «500 g» no se pueden sumar con «3»: quedan fuera de las cuentas, y hay que decir de quién son)
+        loose = [c["key"] for c in many[0]["columns"] if c.get("loose")]
+        every = [i for _, x in r["rows"] for i in ((x.get("data") or {}).get(many[0]["key"]) or {}).get("items") or []]
+        # (si todas van en kg, el lector de tablas sí las suma; y «cajas», «sacos» es la columna de la medida, no una cantidad)
+        loose = [c for c in loose for v in [[i["cells"].get(c) for i in every]] if not TB.sizes(v)[0] and any(re.search(r"\d|\b(?:medi[ao]|una?|dos|tres|docenas?|half|one|two|dozens?)\b", str(x).lower()) for x in v)]
+        apart_ = [(os.path.basename(k), i["v"]) for k, x in r["rows"] if k not in dict(drop) for i in ((x.get("data") or {}).get(many[0]["key"]) or {}).get("items") or []
+                  if any(isinstance(i["cells"].get(c), str) and i["cells"][c] and not RV.plain_count(i["cells"][c]) for c in loose)]
+        if apart_:
+            lines.append("Ojo: estas cantidades llevan su medida y no entran en las sumas ni en los importes: %s%s. Díselo al usuario con el nombre de cada uno." % ("; ".join("%s: %s" % x for x in apart_[:12]), " (y %d más)" % (len(apart_) - 12) if len(apart_) > 12 else ""))
+        things = {TB.fold(i["cells"].get(ready["producto"]) or "") for _, x in r["rows"] for i in ((x.get("data") or {}).get(many[0]["key"]) or {}).get("items") or []} if ready else set()
+        ctx.extras["cuentas_listas"] = dict(ready, de=os.path.normcase(os.path.abspath(r["path"])), cosas=sorted(x for x in things if len(x) > 2), dicho=False) if ready else None
+        doubt = next(((os.path.basename(k), i) for k, x in r["rows"] for i in ((x.get("data") or {}).get(many[0]["key"]) or {}).get("items") or [] if i.get("bad")), None)
+        by = next((c for c in many[0]["columns"] if c["type"] == "texto"), None)
+        if doubt and by and doubt[1]["cells"].get(by["key"]):   # por una duda en un pedido se quitaba ese producto de todos los demás
+            lines.append("Si dejas algo fuera por una duda, que sea solo ese renglón: NOT (archivo = '%s' AND %s = '%s'). Nunca ese %s en todos los documentos." % (
+                doubt[0].replace("'", "''"), TB.ident(by["name"]), str(doubt[1]["cells"][by["key"]]).replace("'", "''"), by["name"].lower()))
+    return "\n".join(lines)
+
+
+def written_to(name, path):
+    """El archivo en el que de verdad escribe una herramienta: query_tables hace siempre un .xlsx y review_files, un .xlsx o un .csv."""
+    base, ext = os.path.splitext(path)
+    return base + ".xlsx" if name == "query_tables" and ext.lower() != ".xlsx" or name == "review_files" and ext.lower() not in (".xlsx", ".csv") else path
+
+
+def left_apart(ctx, said):
+    """(el Excel que pide el usuario, [(otro Excel hecho en esta tarea, [sus tablas])]) si algo de lo calculado se ha quedado en un archivo que nadie pidió:
+    lo que falta comprar, por ejemplo, que tenía que ir en ese Excel. Lo que ya está también en él no cuenta."""
+    from . import tablas as TB, revision as RV
+    book = _asked_book(said, "", set(), ctx)
+    p, key = ctx.path(book) if book else "", lambda f: os.path.normcase(os.path.abspath(f))
+    if not book or not os.path.isfile(p):
+        return "", []
+
+    def sheets(f):
+        try:
+            return [(s, [[str(c) for c in r] for r in TB.table_of(rows)[1]]) for s, rows in TB.grids(f)] if os.path.getsize(f) < 2_000_000 else []
+        except (TB.Bad, OSError, ValueError):
+            return []
+    inside, reviewed, low, out = sheets(p), RV.made(), TB.fold(said), []
+    for f in list(ctx.extras.get("tablas") or {}) + list(ctx.extras.get("de_programa") or []):
+        if key(f) == key(p) or key(f) in reviewed or not os.path.isfile(f) or TB.fold(os.path.basename(f)) in low or key(f) in [key(x) for x, _ in out]:
+            continue
+        mine = [(s, rows) for s, rows in sheets(f) if rows]
+        if mine and not any(TB.fold(s) == TB.fold(t) or sorted(rows) == sorted(there) for s, rows in mine for t, there in inside):
+            base = os.path.splitext(os.path.basename(f))[0]
+            known = any(key(f) == key(x) for x in ctx.extras.get("tablas") or {})      # (hecho aquí, la tabla es la hoja; de un archivo con una sola, el archivo)
+            out.append((f, [TB.ident(base if len(mine) == 1 and not known else s, (), "t") for s, _ in mine][:4]))
+    return (book, out[-3:]) if out else ("", [])
+
+
+_TO_MAKE = re.compile(r"\b(?:cre|cri|ha[zc]|gener|gere|guard|prepar|dej|pon|escrib|escrev|llam|nombr|export|saca|mak|sav|writ|call|named|put|salv|fa[zci]|cham|fais|enregistr|appel|nomm|erstell|mach|speicher|schreib|namens|scriv|chiam)|作|保存|生成|创建|写")        # (sin acentos)
+_TO_READ = re.compile(r"(?:segun|segundo|secondo|selon|laut|according to|based on|compar\w*|conforme|d'apres|usa(?:ndo)?|us(?:e|ing)|le[ea]|read|desde|from|aus)\s+(?:\S+\s+){0,2}$")
+
+
+# «Crea Cuentas por pagar.xlsx», «haz un Excel llamado Ventas de mayo.xlsx»: el nombre entero, sin comillas, empieza en mayúscula justo detrás de lo que hay que hacer
+_BOOK_NAME = re.compile(r"(?i:(?<![^\W_])(?:cre[ae]r?|cr[ée]e[rz]?|criar?|crie|hacer?|haz(?:me)?|gener[ae]r?|prepar[ae]r?|guarda(?:lo|r)?|make|create|save|build|erstelle?|mach|fa[iz]|faça|faites|ponlo|en|in|as|como|als|come|sous)\s+"
+                        r"(?:(?:me|it|lo|un[ao]?|el|the|an?|o|um|ein(?:e|en)?|une?|en|to|in)\s+){0,2}(?:(?:(?:nuev[oa]|new)\s+)?(?:excel|archivo|libro|tabla|hoja|documento|file|workbook|spreadsheet|arquivo|planilha|fichier|classeur|datei|cartella)\s+)?"
+                        r"(?:(?:llamad[oa]|que se llame|named|called|chamad[oa]|appel[ée]e?|namens|chiamat[oa])\s+)?)(?!(?i:excel|archivo|libro|tabla|hoja|documento|file|workbook|spreadsheet|arquivo|planilha|fichier|classeur|datei|cartella|un[ao]?|an?|the|el)\s)([A-ZÁÉÍÓÚÑÇÀÂÊÔÃÕÄÖÜ][\w-]*(?:[ \t]+(?!(?i:el|los|las|un|una|the|an?|con|with|que|seg[uú]n|llamad[oa]|called|named|excel|informe|archivo)\s)[\w&-]+){1,6}\.xlsx)(?!\w)")
+
+
+_ONLY_A_DRAFT = re.compile(r"[\W_]*(?:temp|tmp|temporal|temporary|temporario|temporaire|temporar|temporaneo|provisional|borrador|draft|rascunho|brouillon|entwurf|bozza|final|completo|nuevo|new|v?\d{1,2}|下書き|草稿|临时|最终)[\W_]*")
+
+
+def as_asked(name, args, ctx):
+    """(argumentos, aviso): un modelo pequeño guarda en «Produccion_temp.xlsx» lo que el usuario pide en Produccion.xlsx, y pasarlo de uno a otro es repetir
+    el paso entero: diez minutos sin gráfica. Va directo al que pide; y si luego nombra el otro, es ese."""
+    from .tablas import fold
+    key, was = lambda f: os.path.normcase(os.path.abspath(ctx.path(str(f)))), ctx.extras.setdefault("renombrados", {})
+    if was:
+        as_is = lambda v: was[key(v)] if isinstance(v, str) and v.strip() and key(v) in was and not os.path.exists(ctx.path(v)) else v
+        args = {k: as_is(v) if k == "path" else [as_is(x) for x in v] if k == "files" and isinstance(v, list) else v for k, v in args.items()}
+    said = (ctx.extras.get("ask") or {}).get("request")
+    if name != "query_tables" or not said or not isinstance(args.get("path"), str) or not args["path"].strip():
+        return args, ""
+    out = written_to(name, ctx.path(args["path"]))
+    stem = lambda f: fold(os.path.splitext(os.path.basename(f))[0])
+    names, new = _asked_books(said(), set(), ctx)
+    if os.path.exists(out) or any(stem(n) == stem(out) for n in names):
+        return args, ""
+    for n in new:
+        if stem(out).startswith(stem(n)) and _ONLY_A_DRAFT.fullmatch(stem(out)[len(stem(n)):]):
+            was[key(args["path"])] = was[key(out)] = os.path.join(os.path.dirname(args["path"]), n)
+            return dict(args, path=was[key(out)]), "\n[Nota de Jayth: el usuario pide %s, así que está guardado con ese nombre, no como %s.]" % (n, os.path.basename(out))
+    return args, ""
+
+
+_ASKED_EXT = "(?:xlsx|docx|pptx|pdf|csv|txt|md|html)"
+_ASKED_NAME = re.compile(_BOOK_NAME.pattern.replace(r"\.xlsx", r"\." + _ASKED_EXT))
+_NOT_MADE = re.compile(r"(?:\b(?:no|not|don'?t|nunca|never|sin|without|nao|sem|nicht|ohne|ne|sans|non|senza)\b[^,.;:]{0,20}|\b(?:si|if|wenn|falls|cuando|when)\b(?!\s*[,.])[^.;:]*)$")      # («si falta algo, crea…»: puede no hacer falta)
+# el verbo no es un encargo: «cómo crear…», «un script que genere…», «mi compañero va a crear…», «ayer pude crear…»
+_OTHERS = re.compile(r"\b(?:como|how|wie|comment|va|van|iba|pude|pudo|podia|logre|intente|quise|ayer|will|going to|tried to|could|was able to|yesterday)\b[^,.;:]{0,25}$|"
+                     r"(?<!quiero )(?<!quisiera )(?<!necesito )(?<!gustaria )(?<!pido )(?<!quero )(?<!preciso )(?<!veux )(?<!voudrais )(?<!voglio )(?<!vorrei )\b(?:que|that|which|qui|che)\s+(?:\w+\s+){0,2}$|"
+                     r"\b(?:script|programa|program|funcion|function|macro|boton|button|aplicacion|app|sistema|codigo|code|clase|class)\b(?:(?!\b(?:y|and|e|und|et|luego|then)\b)[^,.;:]){0,40}$")
+_TO_CREATE = re.compile(r"(?<![^\W_])(?:cre(?:a|e|ar|ame|amos|ate|es|er|ez|i|ia|ie|are)|cri(?:a|e|ar)|ha(?:z|zme|cer|gas)|gener(?:a|e|ar|ame|ate|er|ez|are)|ger(?:a|e|ar)|prepar(?:a|e|ar|ame|er|ez|are)|guarda(?:lo|la|los|r|me)?|"
+                        r"dej(?:a|ame|alo|ar)|pon(?:lo|me|er)?|escrib(?:e|eme|ir)|export(?:a|ar)|make|save|write|put|build|salv(?:a|e|ar)|fa(?:ca|z|zer|is|ites|ire|i)|enregistre[rz]?|erstelle?n?|mache?n?|speicher[en]*|schreibe?n?|scriv(?:i|ere))(?![^\W_])")
+_ABOUT = re.compile(r"(?<![^\W_])(?:de|del|of|from|segun|sobre|about|con|with|von|vom|aus|mit|du|des|do|da|dos|das|di|dal|della|avec|com|que|that|para|for|like|igual)(?![^\W_])")
+_CALLED = re.compile(r"(?<![^\W_])(?:llamad[oa]s?|named|called|chamad[oa]|appelee?|namens|chiamat[oa]|en|como|in|as|into|em|dans|als|come)\s+(?:(?:el|un|an?|the|archivo|file|documento|document|excel|word)\s+)*[«\"“'`]?$")
+
+
+def names_in(ctx, limit=5000):
+    """Los nombres (en minúsculas) de los archivos de la carpeta de trabajo. None si es enorme: mejor callar que decir que falta algo que quizá está."""
+    have, n = set(), 0
+    for root, dirs, files in os.walk(getattr(ctx, "workspace", "") or "."):
+        dirs[:] = [d for d in dirs if d not in _SKIP_DIRS and not d.startswith(".")]
+        have.update(f.lower() for f in files)
+        n += len(files)
+        if n > limit:
+            return None
+    return have
+
+
+def told_path(name, seen):
+    """¿Sale en `seen` (lo que han devuelto las herramientas) la ruta entera de un archivo con ese nombre, y existe?"""
+    return any(os.path.isfile(m) for m in re.findall(r"(?:[A-Za-z]:[\\/]|(?<![\w/.])/)[^\n\"*?<>|]{0,200}?%s" % re.escape(name), seen or ""))
+
+
+def asked_missing(said, ctx, seen=""):
+    """Los archivos que el usuario pide crear en su mensaje y que no están: ni en la carpeta de trabajo, ni en el escritorio, documentos o descargas, ni en
+    una ruta de las que salen en `seen` (lo que han devuelto las herramientas)."""
+    from .tablas import fold
+    want = []
+    for n, start, whole in _named_files(said, _ASKED_EXT):             # («haz un resumen de Contrato.docx» no pide crear Contrato.docx)
+        before = fold(re.split(r"[:;!?。]\s|\.\s|\n", said[max(0, start - 160):start])[-1]) + " "
+        verb = [v for v in _TO_CREATE.finditer(before)][-1:]
+        gap = before[verb[0].end():] if verb else ""
+        if verb and whole and not _OTHERS.search(before[:verb[0].start()]) and not _NOT_MADE.search(before[:verb[0].start()]) and (not _ABOUT.search(gap) or _CALLED.search(gap)) and n not in want and not os.path.isfile(ctx.path(n)):
+            want.append(n)
+    have = names_in(ctx) if want else None
+    if have is None:
+        return []
+    home = os.path.expanduser("~")
+    for d in [os.path.join(h, x) for h in (home, os.path.join(home, "OneDrive")) for x in ("Desktop", "Escritorio", "Documents", "Documentos", "Downloads", "Descargas")]:
+        try:
+            have.update(f.lower() for f in os.listdir(d))
+        except OSError:
+            pass
+    return [w for w in want if w.lower() not in have and not told_path(w, seen)]
+
+
+def _named_files(said, ext="xlsx"):
+    """[(nombre, dónde empieza, si es seguro que está entero)] de los archivos con esa extensión que nombra el usuario, sin los que van con su carpeta delante."""
+    out = []
+    # entre comillas, el nombre entero; sin ellas, la palabra (si la de delante va en mayúscula a mitad de frase, «crea Producción mañana.xlsx», no se sabe entero)
+    full = {m.end(1): m for m in (_BOOK_NAME if ext == "xlsx" else _ASKED_NAME).finditer(said or "")}
+    for m in re.finditer(r"(?<=[«\"“'`])[^«»\"“”'`\n/\\]{1,80}\.%s(?=[»\"”'`])|(?<![\w/\\.])\w[\w-]*\.%s(?!\w)" % (ext, ext), said or ""):
+        n, start = (full[m.end()].group(1), full[m.end()].start(1)) if m.end() in full else (m.group(), m.start())
+        half = n[0].islower() and re.search(r"\w\W+[A-ZÁÉÍÓÚÑÇ][\w-]*(?: [\w-]+){0,3} $", said[max(0, m.start() - 60):m.start()])
+        out.append((n, start, not half))
+    return out
+
+
+def _asked_books(said, taken, ctx):
+    """(todos los Excel que nombra el usuario, los que pide crear y que aún no existen o ya se han hecho aquí)."""
+    from . import tablas as TB
+    names, new = [], []
+    for n, start, whole in _named_files(said):
+        before = TB.fold(re.split(r"[.:;!?。]\s|\n", said[max(0, start - 90):start])[-1]) + " "
+        names.append(n)
+        if not whole:
+            continue
+        if n.lower() not in taken and _TO_MAKE.search(before) and not _TO_READ.search(before) and (
+                not os.path.isfile(ctx.path(n)) or os.path.normcase(os.path.abspath(ctx.path(n))) in (ctx.extras.get("tablas") or {})):       # («según Precios.xlsx» es para leer)
+            new.append(n)
+    return names, new
+
+
+def _asked_book(said, out, taken, ctx):
+    """El Excel que el usuario pide crear en su mensaje y que aún no existe (o que ya se ha hecho aquí), si no es el que se está haciendo."""
+    from . import tablas as TB
+    names, new = _asked_books(said, taken, ctx)
+    mine = TB.fold(os.path.basename(out or ""))
+    return "" if not new or mine and any((" " + mine).endswith(" " + TB.fold(n)) for n in names) else new[0]
+
+
+@tool("query_tables", "write",
+      "Hace cuentas exactas con tablas de Excel o CSV: sumar, agrupar, contar y cruzar varias (total por cliente con la lista de precios, lo que falta según el "
+      "inventario…). Tú escribes la consulta SQL (SQLite); los datos salen de los archivos: no los copies a mano ni los sumes tú. Cada resultado queda en una hoja "
+      "del mismo Excel y las consultas siguientes pueden usarlo como tabla. Sin queries, dice qué tablas y columnas hay.",
+      {"files": L("Los Excel o CSV que hacen falta"),
+       "queries": {"type": "array", "description": "Una por hoja, en orden", "items": {"type": "object", "properties": {
+           "sheet": S("Nombre de la hoja"), "sql": S("Un SELECT. Pon alias claros con AS: serán las cabeceras")}, "required": ["sheet", "sql"]}},
+       "path": S("Excel a crear con todas las hojas (.xlsx)")},
+      ["files"])
+def query_tables(a, ctx):
+    """(Ver tablas.py.)"""
+    from . import tablas as TB, revision as RV, office
+    given = [a["files"]] if isinstance(a.get("files"), str) else list(a.get("files") or [])
+    kept = ctx.extras.setdefault("tablas", {})              # {excel hecho aquí: (firma, [(hoja, cabeceras, filas)])}: otra llamada le añade hojas
+    key = lambda p: os.path.normcase(os.path.abspath(p))
+    sig = lambda p: (os.path.getsize(p), os.stat(p).st_mtime_ns) if os.path.isfile(p) else None
+    qs = a.get("queries") or []
+    if isinstance(qs, str):
+        try:
+            qs = json.loads(qs)
+        except ValueError:
+            qs = [qs]
+    qs = [{"sheet": k, "sql": v} for k, v in qs.items()] if isinstance(qs, dict) and "sql" not in qs else [qs] if isinstance(qs, dict) else qs
+    qs = [(str(q.get("sheet") or q.get("name") or ""), str(q.get("sql") or q.get("query") or "")) if isinstance(q, dict) else ("", str(q)) for q in qs]
+    out = ctx.path(a["path"]) if a.get("path") else ""
+    if out and os.path.splitext(out)[1].lower() != ".xlsx":
+        out = os.path.splitext(out)[0] + ".xlsx"
+    ready, good, need, about = ctx.extras.get("cuentas_listas"), [], set(), []
+    said = ((ctx.extras or {}).get("ask") or {}).get("request")
+    if ready and os.path.isfile(ready["de"]):               # las que ya hizo Jayth: solo hay que guardarlas
+        where, stem = lambda w: ctx.path(str(w).strip()), lambda p: TB.ident(os.path.splitext(os.path.basename(p))[0], (), "t")
+        inside = lambda k: {TB.ident(s[0], (), "t") for s in kept[k][1]} - {TB.ident(x, (), "t") for x in ctx.extras.get("tablas_mal") or ()} if k in kept and sig(k) == kept[k][0] else set()
+        ours, src = {TB.ident(s, (), "t") for s, _ in ready["cuentas"]}, {key(p) for p in ready["archivos"]} | {ready["de"]}
+        given = [w for w in given if os.path.exists(where(w)) or stem(where(w)) not in ours]      # («files: ["pendientes"]»: no es un archivo, es la cuenta)
+        there = [where(w) for w in given if os.path.isfile(where(w))]
+        theirs = {x for p in there if key(p) not in src and key(p) != key(out or "?") for x in {stem(p)} | inside(key(p))}
+        qs, good, need, uses, about = _use_ready(ready, [(s, TB.undash(q, ours)) for s, q in qs], theirs, (inside(key(out)) if out else set()) | {stem(p) for p in there if key(p) in src and key(p) != ready["de"]}, said() if said else "")
+        given += [w for w in ready["llamada"]["files"] if uses and key(ctx.path(w)) not in {key(ctx.path(str(g).strip())) for g in given}]
+    gone = []
+    if out and os.path.isfile(out) and key(out) not in kept and qs:
+        gone = _adopt(out, said() if said else "", ctx)
+        asked = {TB.sheet_name(s, set()).lower() for s, _ in qs if s}
+        if key(out) in [key(ctx.path(str(w).strip())) for w in given] and any(s[0].lower() in asked for s in kept.get(key(out), ("", ()))[1]):
+            kept.pop(key(out))                              # (añadir una hoja a un Excel con lo que él mismo tiene, sí; cambiarle los datos de los que sale, no)
+    made = {p: sheets for p, (s, sheets) in kept.items() if sig(p) == s}      # si el usuario lo ha cambiado o lo ha borrado, vale lo suyo
+    formulas = ctx.extras.get("con_formulas") or {}         # {excel: sus hojas con fórmulas sin calcular}
+    files, first = [], []
+    for w in given:
+        p = ctx.path(str(w).strip())
+        if key(p) in made and not formulas.get(key(p)):                                  # lo hizo otra llamada: ya está en memoria
+            first.append(key(p))
+            continue
+        got = [p] if os.path.isfile(p) else [f for f in RV.find_files([w], ctx.path) if f.lower().endswith(TB.EXTS)]
+        if not got:
+            raise missing(p, ctx)
+        files += [f for f in got if f not in files]
+    if out and key(out) in map(key, files):
+        raise ToolError("path no puede ser uno de los archivos de los que salen los datos: pon otro nombre.")
+    if out and key(out) in kept and key(out) not in made and os.path.isfile(out):
+        raise ToolError("%s ha cambiado desde que lo creaste (lo ha tocado el usuario): pon otro nombre en path para no pisar sus cambios." % os.path.basename(out))
+    # al corregir una hoja, las que salieron de ella se rehacen: si no, «Falta» seguía con las unidades de antes
+    sqls, autos = ctx.extras.setdefault("tablas_sql", {}), ctx.extras.setdefault("tablas_auto", {})      # {(excel, hoja): (nombre entero, consulta, archivos)}, {(excel, hoja): de cuál sale}
+    name_of, short, redone, extra, stale = lambda s: TB.ident(s, (), "t"), lambda s: TB.sheet_name(s, set()).lower(), [], set(), []
+    reads = lambda sql: {m.group(1) for m in TB.tables_in(TB.fold(re.sub(r"'[^']*'", " ", sql)))}
+    asked = {name_of(s) for s, _ in qs if s}
+    if out and key(out) in made:
+        now = {name_of(s) for s, _ in qs if s and short(s) in {x[0].lower() for x in made[key(out)]}}
+        mine, more = [(s[0].lower(),) + sqls[key(out), s[0].lower()] for s in made[key(out)] if (key(out), s[0].lower()) in sqls], True
+        while more:                                         # también las que salen de una que sale de ella
+            more = [x for x in mine if name_of(x[1]) not in now | asked and (reads(x[2]) & now)]
+            now |= {name_of(x[1]) for x in more}
+        again = [x for x in mine if name_of(x[1]) in now - asked]
+        for s, name, sql, src in again:
+            if (key(out), s) in autos:                      # un total que añadió Jayth: solo si otra lo usa (si no, sale solo después)
+                if not any(name_of(name) in reads(q) for q in [q for _, q in qs] + [x[2] for x in again if x[0] != s]):
+                    continue
+                extra.add(name)
+            else:
+                redone.append(name)
+            qs.append((name, sql))
+            files += [f for f in src if f not in files and os.path.isfile(f)]
+        for (k, _), (name, sql, _) in sqls.items():         # y las de otro Excel no se tocan, pero se dice
+            if k != key(out) and k in made and reads(sql) & now - {name_of(s[0]) for s in made[k]}:
+                stale.append(("«%s» de %s" % (name, os.path.basename(k)), reads(sql) & now))
+    order, left = [], list(qs)                              # cada una, después de las que usa
+    while left:
+        q = next((q for q in left if not any(x is not q and x[0] and name_of(x[0]) in reads(q[1]) for x in left)), left[0])
+        order.append(q)
+        left = [x for x in left if x is not q]
+    qs = order
+    if ready and ready["de"] in first + [key(f) for f in files]:        # ya está con las tablas: no hay que decirle nada más
+        ready["dicho"] = True
+    # las hojas de los libros que pide, luego las del que está ampliando y luego las demás, las últimas primero: dos libros pueden tener un «Resumen»
+    before = [(sqls.get((k, s[0].lower())) or s)[:1] + tuple(s[1:]) for k in dict.fromkeys(first + [key(out)] * bool(out) + list(made)[::-1]) for s in made.get(k, ()) if s[0].lower() not in formulas.get(k, ())]
+    if need:                                                # una tabla ya hecha que solo se usa para otra
+        try:
+            db, got, _ = TB.run(ready["archivos"], good, stop=ctx.stop)
+            db.close()
+            before += [x for x in got if TB.ident(x[0], (), "t") in need]
+        except (TB.Bad, OSError, ValueError):
+            pass
+    if not files and not before:
+        raise ToolError("Falta de qué archivos salen los datos: files=[…].")
+    known = {name_of(s[0]) for s in before} | {TB.ident(os.path.splitext(os.path.basename(f))[0], (), "t") for f in files}
+    for k in first:                                         # «FROM compras», con la hoja «Falta» dentro de Compras.xlsx, que está hecho aquí
+        base, inside = TB.ident(os.path.splitext(os.path.basename(k))[0], (), "t"), [(sqls.get((k, s[0].lower())) or s)[0] for s in made[k]]
+        if len(inside) == 1 and base not in known:
+            rx = r'(?i)(\b(?:from|join)\s+)"?%s"?(?![\w.])(\s+(?:as\s+)?(?!(?:%s)\b)\w+)?' % (re.escape(base), TB._AFTER)
+            qs = [(s, re.sub(rx, lambda m: m.group(1) + name_of(inside[0]) + (m.group(2) or " AS " + base), q)) for s, q in qs]
+    bad, said_no, waiting = ctx.extras.setdefault("consultas_malas", {}), {}, ctx.extras.setdefault("cuentas_pendientes", {})
+    bare = lambda q: re.sub(r"\s+", " ", q or "").strip().lower()
+
+    def pending(failed, done=(), wrong=()):
+        """Apunta las que no han salido, hasta que salgan: si no, la tarea terminaba sin ellas y sin decirlo."""
+        was = dict(qs)
+        for s in done:                                      # la misma, o la misma cuenta con otro nombre
+            ws = set(re.findall(r"\w+", bare(was.get(s))))
+            for x in [x for x, (_, q) in waiting.items() if name_of(x) == name_of(s) or {w for w in TB._words(x) if len(w) > 3} & set(TB._words(s))
+                      or q and len(ws & set(re.findall(r"\w+", q))) > 0.5 * len(ws | set(re.findall(r"\w+", q)))]:
+                waiting.pop(x)
+        # (si esa hoja ya estaba hecha y bien, sigue estando: no hay ninguna cuenta sin salir)
+        have = {name_of(x[0]) for x in made.get(key(out), ()) if x[2]} - {name_of(x) for x in ctx.extras.get("tablas_mal") or ()} if out else set()
+        waiting.update({s: (why, bare(was.get(s))) for s, why in failed if s not in extra and name_of(s) not in have})
+        waiting.update({s: ("hay que repetirla con la condición cambiada", bare(was.get(s))) for s in sorted(wrong)})
+        for s, _ in failed:
+            q = bare(was.get(s))
+            bad[q] = bad.get(q, 0) + 1
+            said_no[s] = "es la misma consulta que ya falló y volverá a dar lo mismo: cámbiala. " if q and bad[q] > 1 else ""
+        ctx.extras["cuentas_sin_salir"] = [(s, why) for s, (why, _) in waiting.items()]
+    try:
+        said = ((ctx.extras or {}).get("ask") or {}).get("request")
+        due = {c for p in files for c in RV.due_columns(p)} | {tr("Para cuándo")} if said and RV.one_day(said()) else ()
+        flags = {c for p in files for c in RV.day_flags(p)} if due else ()
+        read = ctx.extras.setdefault("tablas_leidas", {})       # {tabla: archivo} de otras llamadas: si la nombra sin dar su archivo, se sabe cuál es
+        # (al final, las ya hechas con las que comparar: si la hoja lee de la suya y la filtra o la ordena, sabe lo que hace)
+        db, res, notes = TB.run(files, qs, before, ctx.stop, due, {t: p for t, p in read.items() if os.path.isfile(p)},
+                               [s for s in made.get(key(out), ()) if (key(out), s[0].lower()) not in autos] if out else (), ctx.extras.get("tablas_mal"), RV.today(said()) if said else None, flags,
+                               [g for g in good if not any(g[1] in q or TB.ident(g[0], (), "t") in {TB.ident(m.group(1), (), "t") for m in TB.tables_in(q)} for s, q in qs if s == g[0])])
+        notes = about + notes
+        ctx.extras.setdefault("importes", set()).update(TB.amounts(res))
+        off = ctx.extras.setdefault("tablas_mal", {})           # las que han quedado por repetir, también para las próximas llamadas
+        for s, _, _ in res:
+            off.pop(s, None)
+        off.update({s: db.why_wrong.get(s) or "cuenta lo que no debe" for s in db.wrong})
+        for t, x in db.tables.items():
+            if x.get("path"):
+                read[t] = x["path"]
+    except TB.Bad as e:
+        pending(getattr(e, "failed", ()))
+        raise ToolError(("Ojo: «%s» es la misma consulta que ya falló: cámbiala.\n" % next(s for s in said_no if said_no[s]) if any(said_no.values()) else "") + str(e))
+    db.failed = [x for x in db.failed if x[0] not in extra]
+    # lo que el modelo ya tiene delante no se le repite: en un equipo sin gráfica, releer las mismas tablas en cada intento eran diez minutos
+    seen = ctx.extras.get("shown") or (lambda s: False)
+    tables = db.describe(most=4000) if db.failed else ""
+    if tables:
+        new = [x for x in tables.split("\n") if not seen(x)]
+        tables = "Tablas que hay:\n" + tables if len(new) == len(tables.split("\n")) else "Las tablas son las de antes%s" % (", y además:\n" + "\n".join(new) if new else ".")
+    pending(db.failed, [s for s, _, _ in res if s not in db.wrong], db.wrong)
+    mine = [n for n, t in db.tables.items() if not t["from"]]
+    db.close()
+    if not qs:
+        return "\n".join(["Tablas que hay (escribe los nombres así, sin acentos):", db.describe(most=room(ctx) - 600)] + db.notes + [
+            "Ahora llama otra vez con queries: una consulta por hoja, y path con el Excel a crear."])
+    if ctx.stop.is_set():
+        raise ToolError("Cancelado por el usuario.")
+    lines, again = [], False
+    if out:
+        old = [s for s in made.get(key(out), []) if autos.get((key(out), s[0].lower())) not in [r[0] for r in res]]      # (los totales que añadió Jayth a una hoja que ahora cambia)
+        for s, sql in qs + [(n, x[1]) for n, x in db.extra.items()]:
+            if s not in [x[0] for x in db.failed]:
+                sqls[key(out), short(s)] = (s, sql, list(files))
+            if s not in extra:                              # (si la pide el modelo con ese nombre, ya es suya)
+                autos.pop((key(out), short(s)), None)
+        autos.update({(key(out), short(n)): x[0] for n, x in db.extra.items()})
+        names, sheets = set(), []
+        for s in res:                                       # la misma hoja pedida otra vez es que la ha corregido
+            sheets.append((TB.sheet_name(s[0], names),) + s[1:])
+            names.add(sheets[-1][0].lower())
+        had = {s[0].lower(): (list(s[1]), [list(r) for r in s[2]]) for s in old}
+        again = os.path.exists(out) and bool(sheets) and not db.failed and not db.wrong and all(had.get(s[0].lower()) == (list(s[1]), [list(r) for r in s[2]]) for s in sheets)
+        sheets = [next((n for n in sheets if n[0].lower() == s[0].lower()), s) for s in old] + [s for s in sheets if s[0].lower() not in {o[0].lower() for o in old}]
+        existed = os.path.exists(out)
+        os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+        try:
+            raw = office.raw_sheets(out) if old and existed else {}      # las que no cambian se quedan como estaban, con sus formatos y sus fórmulas
+            office.write_sheets(out, [(n, [h] + [[TB.cell(c) for c in r] for r in rows]) for n, h, rows in sheets], os.path.splitext(os.path.basename(out))[0],
+                                {n: raw[n] for n, _, _ in sheets if n in raw and n.lower() not in names})
+        except PermissionError:
+            raise ToolError("No se puede escribir %s: ¿está abierto en Excel? Ciérralo o usa otro nombre." % out)
+        kept.pop(key(out), None)                            # (la última, al final)
+        if formulas.get(key(out)):
+            formulas[key(out)] = {n for n in formulas[key(out)] if n not in names}
+        kept[key(out)] = (sig(out), sheets)
+        lines.append("%s el documento Excel %s (%s). Hojas: %s." % ("Actualizado" if old else "Reemplazado" if existed else "Creado", out, _human(os.path.getsize(out)),
+                                                                     ", ".join("%s (%d filas)" % (n, len(rows)) for n, _, rows in sheets)))
+        if gone:
+            lines[-1] += " Se ha hecho de nuevo: ya no tiene las hojas de antes (%s)." % ", ".join("«%s»" % n for n in gone[:12])
+    if redone:
+        lines.append("%s se ha%s vuelto a calcular, porque sale%s de lo que acabas de cambiar." % (", ".join("«%s»" % x for x in redone), "n" * (len(redone) > 1), "n" * (len(redone) > 1)))
+    was = {name_of(s[0]): (list(s[1]), [list(r) for r in s[2]]) for s in made.get(key(out), ())} if stale else {}
+    new = {name_of(s): was.get(name_of(s)) != (list(heads), [list(r) for r in rows]) for s, heads, rows in res} if stale else {}
+    stale = [x for x, froms in stale if any(new.get(f, True) for f in froms)]      # (volver a poner las mismas hojas para añadir otra no cambia nada)
+    if stale:
+        notes = ["En %s, ojo: sale de lo que acabas de cambiar y sigue con las cifras de antes. Vuelve a hacerla." % x for x in stale] + notes
+    lines += notes
+    coin = "Si los archivos no dicen la moneda, no pongas ninguna (ni € ni $)."
+    if any(re.search(r"precio|importe|tarifa|prices?\b|prix|preis|prezz|preco|価格|价格", c) for t in db.tables.values() for c in t["cols"]) and not seen(coin):
+        lines.append(coin)                                  # a una panadería de Colombia le ponía los totales en euros
+    left = room(ctx) - sum(map(len, lines)) - 300
+    for i, (name, heads, rows) in enumerate(res):
+        if name in db.wrong:                                # ni leerla: hay que repetirla
+            lines.append("\n%s: no vale así, repítela." % name)
+            continue
+        body = ["\n%s: %d filas" % (name or "Consulta %d" % (i + 1), len(rows)), " | ".join(heads)]
+        share, size = max(400, left // (len(res) - i)), sum(map(len, body))
+        for r in rows:
+            line = " | ".join("" if v is None else str(v)[:120] for v in r)
+            if size + len(line) > share:
+                body.append("… (el resto está en su hoja)" if out else "… (hay más: pide menos filas, o pon path para tenerlas en un Excel)")
+                break
+            body.append(line)
+            size += len(line) + 1
+        if len(rows) > 3 and seen("\n".join(body).strip()):
+            lines.append("\n%s: %d filas, igual que antes (las tienes más arriba)." % (name or "Consulta %d" % (i + 1), len(rows)))
+            continue
+        left -= size
+        lines += body
+    if db.failed:                                           # lo que salió ya está hecho: que no tenga que escribirlo todo otra vez
+        lines.append("\nNO HAN SALIDO %d de %d:\n%s\n%s\n%s" % (len(db.failed), len(qs), "\n".join("- «%s»: %s%s" % (s, said_no[s], why) for s, why in db.failed), tables,
+                     ("Llama otra vez con el mismo path y solo esas consultas, corregidas: las demás hojas ya están hechas y se quedan." if out and not db.wrong else
+                                                                     "Llama otra vez con esas consultas, corregidas, y con %s, cambiadas como dice arriba." % ", ".join("«%s»" % x for x in sorted(db.wrong)) if db.wrong else "Repite solo esas, corregidas.")))
+    elif db.wrong:
+        lines.append("\nRepite %s con la condición cambiada como dice arriba." % ", ".join("«%s»" % x for x in sorted(db.wrong)))
+    else:
+        lines.append(("\nLas cuentas están bien hechas, pero antes de usarlas arregla lo de arriba." if any(n.startswith("En «") for n in notes) else
+                  "\nLas cifras son exactas y todo esto ya estaba hecho en %s: no ha cambiado nada, no lo repitas. Si no te queda nada más por hacer, escribe ya tu respuesta final al usuario." % os.path.basename(out) if again else
+                  "\nEstas cifras ya son exactas: cópialas tal cual, sin rehacer la cuenta.") + ("" if out else " No se ha creado ningún archivo: para eso, pon path."))
+        book = _asked_book(said() if said else "", out, {os.path.basename(f).lower() for f in files}, ctx)
+        there = bool(book) and os.path.isfile(ctx.path(book))
+        full = [TB.ident(n, (), "t") for n, _, rows in res if rows and n not in extra]
+        if there and out and full and key(out) not in ctx.extras.setdefault("aparte", set()):      # lo que falta comprar, en un archivo que nadie pidió: se dice una vez
+            ctx.extras["aparte"].add(key(out))
+            lines.append("El usuario pide %s, y esto ha quedado aparte, en %s. Si es parte de lo que quiere ahí, pásalo sin copiarlo a mano: query_tables con path=\"%s\" y una consulta por hoja: SELECT * FROM %s (las que ya tiene se quedan)." % (
+                book, os.path.basename(out), book, "; SELECT * FROM ".join(full[:6])))
+        elif book and mine and not there:                   # copiarlas luego a mano en otro documento costaba minutos, y se quedaba alguna fuera
+            lines.append("El usuario pide %s: en la próxima llamada pon path=\"%s\" y todas las hojas que quiere quedarán en él. Las que ya tienes hechas se pasan sin copiarlas a mano, "
+                         "con una consulta por hoja: SELECT * FROM %s%s." % (book, book, mine[-1], " (y otra igual para %s)" % ", ".join(mine[-7:-1]) if len(mine) > 1 else ""))
+    return "\n".join(lines)
 
 
 @tool("view_image", "read", "Mira una imagen del disco (png, jpg, webp, bmp, svg…). Si el modelo no ve imágenes, devuelve el texto que haya en ella.",
@@ -4289,14 +5763,14 @@ def create_video(a, ctx):
             if not sc.get("audio"):
                 sc["audio"] = os.path.join(tmp, "voz%03d.wav" % n)
                 _speech_file(text, sc["audio"], cfg, a.get("voice"), lang, None, ctx,
-                             label="Voz, escena %d de %d: " % (n + 1, len(raw)))
+                             label=tr("Voz, escena %d de %d") % (n + 1, len(raw)) + " · ")
                 spoken += 1
             if a.get("subtitles") is not False and not sc.get("caption"):
                 sc.update(subtitle=text, lang=lang)
 
         def prog(done, total, _txt=""):
             if ctx.call_id:
-                PROGRESS[ctx.call_id] = {"text": "Vídeo: %d %%" % int(100 * done / max(1, total))}
+                PROGRESS[ctx.call_id] = {"text": "%d %%" % int(100 * done / max(1, total))}
         secs = VID.assemble(scenes, out, music=music, music_volume=vol, aspect=aspect, progress=prog, stop=ctx.stop,
                             quality=quality, info=info)
     except RuntimeError as e:
@@ -4668,7 +6142,8 @@ def use_skill(a, ctx):
     return "Instrucciones de la habilidad «%s»:\n\n%s%s" % (s["name"], s["body"], tail)
 
 
-@tool("ask_user", "agent", "Pregunta al usuario cuando falta información o hay que elegir entre opciones. Espera su respuesta.",
+@tool("ask_user", "agent", "Pregunta al usuario cuando falta información o hay que elegir entre opciones y sin eso no puedes seguir. La tarea se para hasta que responda: si puedes "
+      "hacer el resto, hazlo y deja las dudas para la respuesta final. Si preguntas, junta todas las dudas en una sola pregunta.",
       {"question": S("Pregunta breve"), "options": {"type": "array", "items": {"type": "string"}, "description": "Opciones sugeridas (opcional)"}},
       ["question"])
 def ask_user(a, ctx):

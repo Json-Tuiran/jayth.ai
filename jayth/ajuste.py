@@ -34,8 +34,8 @@ def engine_caps(exe):
     if sig in _CAPS:
         return _CAPS[sig]
     saved = core.SET.snapshot().get("engine_caps") or {}
-    # (sin «moe»: guardado por una versión anterior; sin «ok»: aquella ayuda pudo salir vacía y se dio por buena)
-    if saved.get("sig") == sig and "moe" in (saved.get("caps") or {}):
+    # (sin «idle»: guardado por una versión anterior, que no lo miraba)
+    if saved.get("sig") == sig and "idle" in (saved.get("caps") or {}):
         _CAPS[sig] = saved["caps"]
         return saved["caps"]
     try:
@@ -45,7 +45,7 @@ def engine_caps(exe):
         out = ""
     m = re.search(r"--spec-type\s+([\w,.-]+)", out)
     caps = {"spec": m.group(1).split(",") if m else [], "fit": bool(re.search(r"--fit\b(?!-)", out)), "cram": "--cache-ram" in out,
-            "slots": "--slot-save-path" in out, "moe": "fit" if "--moe-cache-fit" in out else "mib" if "--moe-cache-mib" in out else ""}
+            "slots": "--slot-save-path" in out, "kvu": "--kv-unified" in out, "idle": "--no-cache-idle-slots" in out, "moe": "fit" if "--moe-cache-fit" in out else "mib" if "--moe-cache-mib" in out else ""}
     if "--port" not in out:
         # el programa no llegó a contestar (el antivirus lo revisaba, el equipo estaba ocupado…): no se guarda, que un motor
         # moderno quedaría para siempre como si no supiera repartir el modelo ni conservar lo leído. Se vuelve a preguntar
@@ -236,7 +236,7 @@ def tune(cfg=None, progress=None, stop=None, specs=True):
     best = pick(rows)
     report = {"model_sig": _sig(m["path"]), "model": core.model_title(m) or m.get("name"), "date": time.strftime("%Y-%m-%d %H:%M"),
               "rows": rows, "threads": best["threads"], "threads_batch": best["threads_batch"], "fa": best["fa"], "pp": best["pp"],
-              "tg": best["tg"], "spec": "", "spec_rows": {}}
+              "tg": best["tg"], "gpu": core.gpu_engine(cfg), "spec": "", "spec_rows": {}}
     caps = engine_caps(cfg.get("llama_exe") or "")
     tries = []
     if specs and cfg.get("llm_mode", "local") == "local":

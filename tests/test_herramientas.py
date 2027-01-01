@@ -494,6 +494,41 @@ class CrearDocumentos(Base):
         for algo in ["fila%d" % i for i in range(40)] + ["ultima", "imagen no encontrada: no.png"]:
             self.assertIn(algo, leido)
 
+    def test_cambiar_una_frase_sin_escribirlo_entero(self):
+        """En un equipo sin gráfica, reescribir un Word por una frase eran siete minutos."""
+        texto = "# Mensajes\n\n| Cliente | Mensaje |\n|---|---|\n| Ana | Hola, Ana |\n| Oficina Quintero | Confirmamos todo |\n\nFin"
+        for ext, tipo in (("docx", "Word"), ("pdf", "PDF"), ("pptx", "PowerPoint"), ("xlsx", "Excel")):
+            self.usa("write_file", path="r." + ext, content=texto)
+            r = self.usa("edit_file", path="r." + ext, old="Confirmamos todo", new="Lo estamos comprobando")
+            self.assertRegex(r, r"Editado .* \(1 reemplazo, .*Reemplazado documento %s" % tipo)
+            leido = self.usa("read_document", path="r." + ext)
+            self.assertIn("Lo estamos comprobando", leido)
+            self.assertIn("Hola, Ana", leido)
+            self.assertNotIn("Confirmamos todo", leido)
+        self.usa("multi_edit", path="r.docx", edits=[{"old": "Lo estamos comprobando", "new": "Te digo algo luego"}, {"old": "Hola, Ana", "new": "Hola, Anita"}])      # otra vez, sobre lo cambiado
+        self.assertIn("Te digo algo luego", self.usa("read_document", path="r.docx"))
+        self.assertIn("Anita", self.usa("read_document", path="r.docx"))
+        self.assertIn("No se encontró", self.falla("edit_file", path="r.docx", old="esto no está", new="x"))
+        self.pon("r.docx", self.lee("r.docx") + b"\0")                    # lo ha tocado el usuario: no se le pisa
+        self.assertIn("binario", self.falla("edit_file", path="r.docx", old="Anita", new="Ana"))
+        self.usa("create_document", path="otro.docx", content=texto)
+        self.ctx.extras.clear()
+        self.assertIn("binario", self.falla("edit_file", path="otro.docx", old="Fin", new="x"))
+
+    def test_dice_que_linea_confirma_lo_que_esta_por_aclarar(self):
+        """El modelo puso la duda en otro apartado y el mensaje al cliente siguió confirmando las empanadas de carne (panadería, 1-1-2027)."""
+        self.ctx.extras["por_aclarar"] = [("Oficina Quintero", "«Empanadas de carne» no está en la lista"), ("Yuli", "no dice: cantidad")]
+        r = T.create_document({"path": "c.docx", "content": "**Bar Sol**\n25 empanadas de carne.\n\n**Oficina Quintero**\nHola:\nHas pedido: 25 de pollo y 25 Empanadas de carne.\nTotal: 87500.\n\n**Yuli**\nTus pandebonos van mañana."}, self.ctx)
+        self.assertIn("parece confirmado, en esta línea: «Has pedido: 25 de pollo y 25 Empanadas de carne.»: ", r)
+        self.assertIn("(no dice: cantidad) y ahí parece confirmado: dilo", r)
+
+    def test_no_repite_mas_de_dos_veces_que_algo_esta_por_aclarar(self):
+        self.ctx.extras["por_aclarar"] = [("Oficina Quintero", "«Empanadas de carne» no está en la lista")]
+        for n in range(3):
+            r = self.usa("create_document", path="r.docx", content="| Oficina Quintero | Confirmamos todo%s |" % ("." * n))
+            self.assertEqual("sigue por comprobar" in r, n < 2)
+        self.assertIn("edit_file", self.usa("create_document", path="s.docx", content="| Oficina Quintero | Confirmamos todo |"))
+
     def test_dice_lo_que_no_pudo_poner(self):
         from jayth import office
         self.assertIn("quedaron fuera 2 párrafos", self.usa("create_document", path="e.xlsx", content="Hola\n\n| a |\n|---|\n| 1 |\n\nAdiós"))

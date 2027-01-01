@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Todo lo que cambia entre Windows, macOS y Linux, en un solo sitio: carpetas, terminal, abrir archivos,
 papelera, procesos, inicio con el sistema y fuentes."""
-import os, sys, shlex, shutil, signal, subprocess, platform
+import os, sys, shlex, shutil, signal, subprocess, platform, contextlib
 
 WIN = sys.platform == "win32"
 MAC = sys.platform == "darwin"
@@ -44,6 +44,38 @@ def os_label():
         return "Linux (%s)" % info.get("PRETTY_NAME", "").strip('"')
     except OSError:
         return "Linux"
+
+
+# ---------------------------------------------------------------- que el equipo no se suspenda a mitad de una tarea
+@contextlib.contextmanager
+def awake(why="Jayth"):
+    """Mientras dure el bloque, el equipo no se suspende solo (la pantalla sí puede apagarse). Hace falta en tareas de horas:
+    un portátil se dormía a los minutos y la tarea se quedaba parada hasta volver. No evita que se duerma al cerrar la tapa
+    ni si lo pide el usuario. En Windows el aviso pertenece al hilo que lo pone: hay que usarlo en el que trabaja."""
+    p = None
+    try:
+        if WIN:
+            import ctypes
+            ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(0x80000000 | 0x00000001))      # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+        else:
+            cmd = ["caffeinate", "-i", "-w", str(os.getpid())] if MAC else \
+                ["systemd-inhibit", "--what=idle:sleep", "--who=Jayth", "--why=" + why, "--mode=block", "tail", "--pid=%d" % os.getpid(), "-f", "/dev/null"]
+            if shutil.which(cmd[0]):
+                p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+    try:
+        yield
+    finally:
+        try:
+            if WIN:
+                import ctypes
+                ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(0x80000000))
+            elif p is not None:
+                p.terminate()
+                p.wait(5)
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------- terminal

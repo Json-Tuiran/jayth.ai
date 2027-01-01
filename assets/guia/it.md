@@ -34,7 +34,7 @@ Creato da Ing. Jeison Tuiran. Software libero con licenza GPL-3.0. Web: https://
 
 - **Invio** invia; **Maiusc+Invio** va a capo. Ctrl+V incolla un'immagine.
 - Pulsante **+**: Allega file o documenti…, Allega immagine…, Allega screenshot e **Usa un assistente**.
-  Si leggono Word, Excel, PowerPoint, PDF (anche scansionati), LibreOffice, EPUB, RTF, testo e codice; se un documento
+  Si leggono Word, Excel, PowerPoint, PDF (anche scansionati), LibreOffice, EPUB, RTF, e-mail salvate (.eml), testo e codice; se un documento
   non entra per intero, l'agente continua a leggerlo a parti.
 - **Microfono:** detta con la voce (la trascrizione avviene sul computer; il modello di dettatura viene scaricato la
   prima volta).
@@ -68,7 +68,8 @@ argomenti, inviare file ad altri computer o entrare nelle loro cartelle condivis
 account) chiedono il permesso anche in Automatico finché non dici «sempre»; quelle gravi (formattare, `sudo`, il
 registro, le cartelle di sistema, i dati privati di Jayth, i numeri di carta) si confermano ogni volta. Se nessuno
 risponde a un permesso entro il tempo di **Se non rispondi a una richiesta di autorizzazione** (10 minuti di default),
-quell'azione non viene fatta e l'agente prosegue con il resto e lo racconta alla fine. In **Pianifica** l'agente indaga
+quell'azione non viene fatta e l'agente prosegue con il resto e lo racconta alla fine;
+con una domanda aspetta lo stesso tempo, prosegue con ciò che non dipende dalla tua risposta e te la ripete alla fine. In **Pianifica** l'agente indaga
 e propone un piano; con **Esegui il piano** lo mette in pratica (oppure **Continua a perfezionare**). Per fermare
 all'istante il controllo del mouse: porta il puntatore nell'angolo in alto a sinistra dello schermo.
 
@@ -279,6 +280,38 @@ L'agente trasforma in testo qualsiasi registrazione o video (riunioni, lezioni, 
 lo chiedi, i sottotitoli (`.srt`). Tutto avviene sul computer, con lo stesso riconoscimento vocale della dettatura; con
 una scheda NVIDIA è varie volte più veloce.
 
+## Esaminare molti documenti
+Per ricavare gli stessi dati da molti file (contratti, fatture, curriculum, relazioni…; Word, Excel, PDF, anche scansionati,
+immagini e testo): «esamina i contratti di questa cartella e fai un Excel con la controparte, la data di fine…».
+- Legge i documenti **uno alla volta**, ciascuno per conto suo: funziona allo stesso modo con 5 o con 500 e con modelli piccoli.
+- Crea un Excel (o CSV) con una riga per documento, un foglio **Citazioni** con la frase esatta da cui viene ogni dato e, se
+  richiesto, fogli a parte (quelli che scadono tra due date, importi superiori a una cifra…).
+- Se ogni documento ha **più righe** (i prodotti di un ordine, le voci di una fattura), vanno in un foglio a parte, una per riga, con i
+  nomi del tuo listino prezzi o elenco prodotti, se lo indichi. Ciò che non è nell'elenco viene segnalato.
+- Per gli ordini, la colonna **Valido** dice quali non contano perché un altro messaggio li corregge, li ripete o li annulla.
+- Jayth verifica che ogni citazione, data e cifra sia davvero nel documento e fa lui i conti con le date. Ciò che non torna
+  è segnalato nella colonna **Da verificare**: conviene guardare l'originale. Non sostituisce un professionista.
+- Li confronta anche tra loro: segnala il documento a cui manca un dato che quasi tutti hanno o la cifra che non somiglia
+  alle altre (in una scansione, di solito uno zero letto male).
+- Gli elenchi che chiedi («dimmi quali scadono tra gennaio e marzo») li ricava Jayth dalla tabella, non il modello. E se la
+  risposta nomina qualcosa che non è nei documenti o ne dimentica uno, la fa correggere.
+- Se si interrompe (il computer si spegne, premi Ferma), chiedendo la stessa cosa **riprende da dove era rimasto**.
+- Richiede tempo: senza scheda grafica, da uno a tre minuti per documento di poche pagine. Si può lasciare di notte: mentre
+  Jayth lavora il computer non va in sospensione da solo (sì se chiudi il coperchio); meglio con il caricatore collegato.
+
+## Conti con le tabelle
+«Con questi ordini, il listino prezzi e l'inventario, dimmi quanto far pagare a ogni cliente e cosa devo comprare». L'agente somma,
+raggruppa e incrocia più file Excel, CSV o LibreOffice e mette ogni risultato in un foglio di un nuovo Excel.
+- I conti li fa **Jayth**, leggendo i file: il modello dice solo quale conto vuole. Non ricopia i numeri, quindi non salta righe e non
+  cambia le cifre. Non servono Excel né Python.
+- Se qualcosa è in una tabella e non nell'altra (un prodotto senza prezzo, un ingrediente che manca nell'inventario), lo dice.
+- I tuoi file non vengono toccati: il risultato va in uno nuovo. «Tomate» e «tomate», o «Pérez» e «Perez», contano come la stessa cosa.
+- Se un ordine dice «cornetti» e il tuo listino «Cornetto», li incrocia lo stesso e ti dice quali nomi ha considerato uguali.
+- Serve anche per le scartoffie: con le **fatture e i pagamenti**, cosa resta da pagare, quanto devi a ogni fornitore e cosa scade;
+  con i **preventivi di più fornitori**, il prezzo per unità e quale conviene; e nei tuoi, lo sconto e il totale. Segnala la fattura
+  doppia e quella che non torna.
+- Se poi chiedi un altro foglio, lo aggiunge allo stesso Excel. Un file tuo non viene mai sovrascritto: usa un altro nome.
+
 ## Conoscenza
 
 In **Impostazioni › Conoscenza** si scelgono delle cartelle (note, documenti, progetti) e l'agente cerca al loro interno
@@ -392,7 +425,9 @@ locale. Le modifiche del motore si applicano al riavvio del modello (**Riavvia m
 - **Condividi il modello con gli altri tuoi computer** (Impostazioni › Prestazioni): il modello di un computer potente
   si usa da un altro Jayth, o da qualsiasi programma compatibile con OpenAI, nella tua rete. **Copia l'indirizzo** e
   **Copia la chiave** danno ciò che va inserito nell'altro computer, in Impostazioni › Modelli › Provider. Chiede sempre
-  la chiave, e smette di essere condiviso quando chiudi Jayth o arresti il modello.
+  la chiave, e smette di essere condiviso quando chiudi Jayth o arresti il modello. Risponde a più persone
+  contemporaneamente, quante ne entrano nel contesto del modello (fino a 8; il numero si vede in quella stessa opzione);
+  la velocità del computer si divide tra chi sta chiedendo in quel momento.
 - **Memoria:** all'avvio del modello, Jayth avvisa se non entra nel computer (andrà molto lento e conviene una variante
   più piccola) o se in quel momento altri programmi occupano la memoria. La memoria che llama.cpp conserva delle
   conversazioni precedenti si adatta da sola a quella che avanza, per non toglierla al modello.

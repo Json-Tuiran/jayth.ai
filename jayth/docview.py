@@ -460,11 +460,13 @@ class Reader(QTextBrowser):
 
     def show_markdown(self, text):
         from .widgets import TextView
+        from .etiquetas import to_md
         self._last = ("md", text or "")
         y = self.verticalScrollBar().value()
-        self.setMarkdown(text or "")
+        self.setMarkdown(to_md(text or "", qt=True))      # (un LÉEME suele llevar <div>, <img> y <br>)
         TextView._wrap_code_blocks(self)                 # mismos bloques de código y tablas que en el chat
         TextView._style_tables(self)
+        TextView._style_lists(self)
         self._fit_images()
         self.verticalScrollBar().setValue(y)
 

@@ -7,6 +7,7 @@ A short guide for non-technical people. *Español: [primeros-pasos.md](primeros-
 Jayth is an AI assistant that **works on your computer**: it doesn't just answer, it does things. For example:
 
 - "From these sales spreadsheets, write a Word report with charts and tell me which product makes the most margin."
+- "Go through the contracts in this folder and make an Excel file with when each one ends and which ones renew by themselves."
 - "Transcribe this meeting and list the tasks and who does each one."
 - "Make a short video ad for my business, with my voice and music."
 - "Build a web page for my business and show it to me."

@@ -16,7 +16,8 @@ from PySide6.QtWidgets import (QTextBrowser, QFrame, QLayout, QSizePolicy, QHBox
                                QToolButton, QPushButton, QStyledItemDelegate, QScrollArea, QDialog, QBoxLayout)
 from PySide6.QtCore import QObject, QEvent, QRectF, QVariantAnimation
 from PySide6.QtWidgets import QCheckBox, QComboBox, QStackedWidget
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QKeySequence, QShortcut, QTextListFormat
+from . import etiquetas
 from .theme import C, pix, icon, css as _scaled
 from .i18n import tr
 
@@ -227,10 +228,11 @@ class TextView(QTextBrowser):
         text = text or ""
         self._quotes = []
         if self.fmt == "md":
-            self.setMarkdown(line_breaks(text))
+            self.setMarkdown(line_breaks(etiquetas.to_md(text, qt=True)))
             self._join_breaks()
             self._wrap_code_blocks()
             self._style_tables()
+            self._style_lists()
             self._style_quotes()
         elif self.fmt == "html":
             self.setHtml(text)
@@ -322,6 +324,21 @@ class TextView(QTextBrowser):
         while not c.isNull():                        # alguna que cayó donde no era un salto
             c.removeSelectedText()
             c = doc.find(BREAK, c)
+
+    def _style_lists(self):
+        """Las viñetas, por su nivel (● ○ ■) y no por el signo que escribió el modelo: Qt pinta «*» como un círculo hueco."""
+        seen, b = set(), self.document().begin()
+        while b.isValid():
+            lst = b.textList()
+            if lst is not None and lst.objectIndex() not in seen:
+                seen.add(lst.objectIndex())
+                f = lst.format()
+                if f.style() in (QTextListFormat.ListDisc, QTextListFormat.ListCircle, QTextListFormat.ListSquare):
+                    want = {1: QTextListFormat.ListDisc, 2: QTextListFormat.ListCircle}.get(f.indent(), QTextListFormat.ListSquare)
+                    if f.style() != want:
+                        f.setStyle(want)
+                        lst.setFormat(f)
+            b = b.next()
 
     def _style_quotes(self):
         """Citas (>): con sangría corta, algo más tenues y una línea a la izquierda (la pinta paintEvent)."""

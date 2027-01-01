@@ -1281,7 +1281,8 @@ class CanvasPanel(QWidget):
         f.setPointSizeF(11)
         doc.setDefaultFont(f)
         doc.setDocumentMargin(36)
-        doc.setMarkdown(text)
+        from .etiquetas import to_md
+        doc.setMarkdown(to_md(text, qt=True))
         doc.setTextWidth(860)
         w, h = 860, int(doc.size().height()) + 1
         k = 2

@@ -76,11 +76,12 @@ def perfil(cfg):
     size, tps = (0.0, 0.0) if external else _modelo(cfg)
     small = ctx <= 8192 or (not external and 0 < size < SMALL_B and ctx <= 32768)
     # todas las herramientas ocupan unos 15 000 tokens: con poco contexto, o si releerlas se nota, se dan por grupos. Con un
-    # servicio en la nube se dan todas (cambiar la lista a mitad anula su caché y se cobraría entera)
+    # servicio en la nube se dan todas (cambiar la lista a mitad anula su caché y se cobraría entera). El modelo de otro equipo de
+    # la casa es como uno de este: por grupos, y así lee lo mismo que su dueño y que los demás, que ya está leído
     if cfg.get("tools_mode", "auto") == "all":
         tools = "todas"
     elif external:
-        tools = "todas" if ctx >= 60000 else "a demanda"
+        tools = "todas" if ctx >= 60000 and not own_server else "a demanda"
     else:
         tools = "todas" if ctx >= 120000 and tps >= FAST_TPS else "a demanda"
     # dentro de una conversación no cambia aunque cambie la velocidad medida: es lo primero que lee el modelo, y si varía lo
@@ -88,6 +89,8 @@ def perfil(cfg):
     fix = cfg.get("_prof_fix") or {}
     tools, small = fix.get("tools") or tools, fix.get("small", small)
     helpers = 4 if (external and not own_server) else API.slots(url, cfg.get("external_model") or "") if own_server else 1
+    if own_server and cfg.get("_mate"):              # el modelo de otro equipo, con su memoria en común: no quedarse con todos los sitios
+        helpers = helpers // 5
     return {
         "ctx": ctx,
         "steps": manual(cfg, "max_steps") or (STEPS_SUB if cfg.get("_sub") else STEPS),

@@ -37,7 +37,7 @@ Erstellt von Ing. Jeison Tuiran. Freie Software unter der Lizenz GPL-3.0. Web: h
 
 - **Eingabetaste** sendet; **Umschalt+Eingabetaste** fügt einen Zeilenumbruch ein. Strg+V fügt ein Bild ein.
 - Schaltfläche **+**: Dateien oder Dokumente anhängen…, Bild anhängen…, Screenshot anhängen und **Assistent verwenden**.
-  Gelesen werden Word, Excel, PowerPoint, PDF (auch gescannte), LibreOffice, EPUB, RTF, Text und Code; passt ein Dokument
+  Gelesen werden Word, Excel, PowerPoint, PDF (auch gescannte), LibreOffice, EPUB, RTF, gespeicherte E-Mails (.eml), Text und Code; passt ein Dokument
   nicht ganz hinein, liest der Agent es in Teilen weiter.
 - **Mikrofon:** mit der Stimme diktieren (wird auf dem Computer transkribiert; das Diktiermodell wird beim ersten Mal
   heruntergeladen).
@@ -73,7 +73,8 @@ betreten, Skripte, die das Netzwerk nutzen, in einem Konto handeln) fragen auch 
 „immer“ sagst; Schwerwiegendes (formatieren, `sudo`, die Registry, Systemordner, die privaten Daten von Jayth,
 Kartennummern) wird jedes Mal bestätigt. Antwortet niemand innerhalb der Zeit von **Wenn du eine Berechtigungsanfrage
 nicht beantwortest** (standardmäßig 10 Minuten), wird die Aktion nicht ausgeführt; der Agent macht mit dem Rest weiter
-und berichtet am Ende davon. Im Modus **Planen** recherchiert der Agent und schlägt einen Plan vor; mit **Plan
+und berichtet am Ende davon; bei einer Frage wartet er genauso lange, macht mit allem weiter, was nicht von deiner Antwort
+abhängt, und fragt am Ende noch einmal. Im Modus **Planen** recherchiert der Agent und schlägt einen Plan vor; mit **Plan
 ausführen** setzt er ihn um (oder **Weiter anpassen**). Um die Maussteuerung sofort zu stoppen: den Mauszeiger in die
 obere linke Ecke des Bildschirms bewegen.
 
@@ -295,6 +296,38 @@ stundenlange: „Transkribiere diese Besprechung und liste die Aufgaben auf“. 
 Absatzes in „transcripciones“ und auf Wunsch die Untertitel (`.srt`). Alles geschieht auf dem Computer, mit derselben
 Spracherkennung wie beim Diktat; mit einer NVIDIA-Karte geht es um ein Vielfaches schneller.
 
+## Viele Dokumente prüfen
+Um dieselben Angaben aus vielen Dateien zu holen (Verträge, Rechnungen, Lebensläufe, Berichte…; Word, Excel, PDF, auch
+gescannte, Bilder und Text): „Prüfe die Verträge in diesem Ordner und erstelle ein Excel mit Vertragspartner, Enddatum…“.
+- Jayth liest die Dokumente **eines nach dem anderen**, jedes für sich: Das klappt mit 5 wie mit 500 und mit kleinen Modellen.
+- Es entsteht ein Excel (oder CSV) mit einer Zeile pro Dokument, ein Blatt **Zitate** mit dem genauen Satz, aus dem jede
+  Angabe stammt, und auf Wunsch eigene Blätter (Ablauf zwischen zwei Daten, Beträge über einer Summe…).
+- Enthält jedes Dokument **mehrere Positionen** (die Produkte einer Bestellung, die Posten einer Rechnung), kommen sie in ein eigenes
+  Blatt, eine pro Zeile, mit den Namen aus deiner Preis- oder Produktliste, wenn du sie angibst. Was dort fehlt, wird markiert.
+- Bei Bestellungen zeigt die Spalte **Gültig**, welche nicht zählen, weil eine andere Nachricht sie korrigiert, wiederholt oder storniert.
+- Jayth prüft, ob jedes Zitat, Datum und jede Zahl wirklich im Dokument steht, und rechnet Fristen selbst aus. Was nicht
+  stimmt, steht in der Spalte **Zu prüfen**: Sieh im Original nach. Das ersetzt keine Fachperson.
+- Außerdem vergleicht er sie miteinander: Fehlt einem Dokument etwas, das fast alle anderen haben, oder passt eine Zahl
+  nicht zu den übrigen (bei Scans oft eine falsch gelesene Null), wird das markiert.
+- Gewünschte Listen („Sag mir, welche zwischen Januar und März auslaufen“) zieht Jayth aus der Tabelle, nicht das Modell.
+  Nennt die Antwort etwas, das nicht in den Dokumenten steht, oder fehlt eines, lässt er sie korrigieren.
+- Bei einer Unterbrechung (Computer aus, Stoppen gedrückt) geht es bei derselben Bitte **an der gleichen Stelle weiter**.
+- Es dauert: ohne Grafikkarte ein bis drei Minuten pro Dokument mit wenigen Seiten. Es kann über Nacht laufen: Solange Jayth
+  arbeitet, geht der Computer nicht von selbst in den Ruhezustand (beim Zuklappen schon); am besten am Netzteil.
+
+## Rechnen mit Tabellen
+„Sag mir anhand dieser Bestellungen, der Preisliste und des Bestands, wie viel ich jedem Kunden berechne und was ich einkaufen muss.“
+Der Agent summiert, gruppiert und verknüpft mehrere Excel-, CSV- oder LibreOffice-Dateien; jedes Ergebnis kommt in ein Blatt eines neuen Excel.
+- Gerechnet wird von **Jayth**, direkt aus den Dateien: Das Modell sagt nur, was berechnet werden soll. Es schreibt keine Zahlen ab,
+  lässt also keine Zeilen aus und verändert keine Werte. Excel oder Python sind nicht nötig.
+- Steht etwas in der einen Tabelle, aber nicht in der anderen (ein Produkt ohne Preis, eine Zutat, die im Bestand fehlt), sagt er es.
+- Deine Dateien bleiben unverändert: Das Ergebnis kommt in eine neue. „Tomate“ und „tomate“ oder „Pérez“ und „Perez“ zählen als dasselbe.
+- Steht in einer Bestellung „Brote“ und in deiner Liste „Brot“, wird beides trotzdem zugeordnet, und du erfährst, welche Namen gleichgesetzt wurden.
+- Auch für den Papierkram: mit **Rechnungen und Zahlungen**, was noch offen ist, wie viel du jedem Lieferanten schuldest und was
+  fällig wird; mit **Angeboten mehrerer Lieferanten**, der Preis pro Stück und das günstigste; in deinen eigenen Angeboten der
+  Rabatt und die Summe. Doppelte Rechnungen und solche, die nicht aufgehen, meldet er.
+- Möchtest du später noch ein Blatt, kommt es in dieselbe Excel-Datei. Eine deiner Dateien überschreibt er nie: Er nimmt einen anderen Namen.
+
 ## Wissen
 
 Unter **Einstellungen › Wissen** wählst du Ordner (Notizen, Dokumente, Projekte), und der Agent durchsucht sie nach
@@ -416,7 +449,8 @@ an der Engine werden beim Neustart des Modells wirksam (**Modell neu starten**).
   Computers lässt sich von einem anderen Jayth oder jedem OpenAI-kompatiblen Programm in deinem Netzwerk nutzen.
   **Adresse kopieren** und **Schlüssel kopieren** liefern, was auf dem anderen Computer unter Einstellungen › Modelle ›
   Anbieter einzutragen ist. Der Schlüssel wird immer verlangt, und das Teilen endet, wenn du Jayth schließt oder das
-  Modell stoppst.
+  Modell stoppst. Es bedient mehrere Personen gleichzeitig, so viele, wie in den Kontext des Modells passen (bis zu 8;
+  die Zahl steht bei derselben Option); die Geschwindigkeit des Computers teilt sich auf alle auf, die gerade fragen.
 - **Speicher:** Beim Starten des Modells warnt Jayth, wenn es nicht auf den Computer passt (es wird sehr langsam, und
   eine kleinere Variante ist ratsam) oder wenn gerade andere Programme den Speicher belegen. Der Speicher, den llama.cpp
   für frühere Unterhaltungen vorhält, passt sich von selbst an das an, was übrig ist, damit er dem Modell nichts

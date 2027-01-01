@@ -539,9 +539,10 @@ def _installed(p):
 
 
 # ---------------------------------------------------------------- lo que pregunta el agente
-_PATH_ARGS = ("path", "paths", "source", "dest", "folder", "save_to", "cwd", "target", "file", "files", "audio", "image", "images", "reference", "music", "output")
+_PATH_ARGS = ("path", "paths", "source", "dest", "folder", "save_to", "cwd", "target", "file", "files", "audio", "image", "images", "reference", "music", "output",
+              "options_from")
 _OUT_ARGS = ("path", "dest", "save_to", "output")
-_WRITERS = {"write_file", "edit_file", "multi_edit", "replace_in_files", "create_document", "move_path", "download_file", "screenshot", "browser_screenshot",
+_WRITERS = {"write_file", "edit_file", "multi_edit", "replace_in_files", "create_document", "review_files", "query_tables", "move_path", "download_file", "screenshot", "browser_screenshot",
             "generate_image", "generate_speech", "generate_music", "create_video", "edit_video", "transcribe_audio"}
 
 

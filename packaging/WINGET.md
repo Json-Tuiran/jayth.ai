@@ -23,6 +23,10 @@ Datos del instalador: tipo `inno`, ámbito `user` (no pide permisos de administr
 `{8E5B2C61-4D7A-4F0E-9C3B-6A1D2F7E9B40}_is1` (el `AppId` de `windows/jayth.iss` más `_is1`). No cambiar nunca ese `AppId`:
 es lo que permite a winget y a Windows reconocer las versiones instaladas.
 
+Las dos fichas de idioma llevan `PrivacyUrl` con el enlace a `PRIVACY.md`: lo exige la norma 1.5.1 de winget a los programas
+que guardan o envían datos (lo pidieron el 31-12-2026). Las versiones siguientes lo heredan de la anterior; si algún día se
+escribe una ficha desde cero, hay que ponerlo.
+
 ## Versiones siguientes (automático)
 
 El trabajo «Actualizar winget» de `.github/workflows/release.yml` abre solo la petición de cambios de cada versión nueva

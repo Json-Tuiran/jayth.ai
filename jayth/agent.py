@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Bucle del agente (el «arnés»): habla con el modelo (API compatible con OpenAI), ejecuta herramientas con permisos,
 mantiene el contexto bajo control y aprovecha al máximo modelos locales pequeños y lentos."""
-import os, re, copy, json, time, uuid, base64, socket, difflib, hashlib, threading, datetime, http.client, urllib.parse
+import os, re, copy, json, itertools, time, uuid, base64, socket, difflib, hashlib, threading, datetime, http.client, urllib.parse
 from collections import Counter
 from . import tools as T
 from . import harness as H
@@ -11,6 +11,7 @@ from . import capacidad as CAP
 from . import consumo as USAGE
 from . import errores as ERR
 from . import claude as CL
+from . import plazas as SEAT
 from . import osys
 from . import i18n
 from .i18n import tr
@@ -23,8 +24,7 @@ MODES = {
     "auto": tr("Automático: hace todo sin preguntar (salvo acciones peligrosas)."),
 }
 
-WORKFLOW = """Eres Jayth, un agente que trabaja en el ordenador del usuario (%(os)s, terminal %(shell)s) con herramientas reales. Hoy es %(date)s.
-Carpeta de trabajo: %(ws)s
+WORKFLOW = """Eres Jayth, un agente que trabaja en el ordenador del usuario (%(os)s, terminal %(shell)s) con herramientas reales. %(when)s
 
 Cómo trabajas:
 - Si falta un dato importante que no puedes averiguar, o hay varias opciones que cambian el resultado, pregunta con ask_user (con opciones) en lugar de suponer.
@@ -102,8 +102,8 @@ GROUPS = {   # grupo: (para qué sirve, herramientas, cómo usarlas: se le da al
                  "list_windows", "focus_window", "window_action", "clipboard"],
                 "- Usar cualquier programa: ábrelo (open_target o run_command) y elige cómo manejarlo. ui_elements lista los botones, menús y campos de una ventana con su número y click_element los pulsa sin adivinar coordenadas (lo más fiable, y sirve aunque no veas imágenes). Con screenshot ves la pantalla o una ventana; zoom amplía una zona para leer texto pequeño; click, drag y scroll usan píxeles de la última captura. Además: type_text, press_keys (atajos), window_action (maximizar, mover, cerrar…) y clipboard para pasar datos entre programas."),
     "documentos": ("Word, Excel, PowerPoint y PDF, ver imágenes del disco y el lienzo junto al chat",
-                   ["read_document", "create_document", "view_image", "show_canvas", "edit_canvas", "read_canvas"],
-                   "- Documentos Word, Excel, PowerPoint y PDF: read_document para leerlos y create_document para crearlos (escribes el contenido en Markdown). Imágenes del disco: view_image.\n- Páginas web, documentos largos, diagramas SVG o programas completos que el usuario quiera VER: show_canvas (lienzo junto al chat). No pegues ese contenido en tu respuesta. Para cambiarlo después: edit_canvas con el fragmento exacto; read_canvas lee su última versión."),
+                   ["read_document", "create_document", "review_files", "query_tables", "view_image", "show_canvas", "edit_canvas", "read_canvas"],
+                   "- Documentos Word, Excel, PowerPoint y PDF: read_document para leerlos y create_document para crearlos (escribes el contenido en Markdown). Para sacar los mismos datos de más de tres documentos o de una carpeta entera, review_files: una sola llamada los revisa todos y crea la tabla. Para sumar, agrupar o cruzar tablas de Excel o CSV (totales, precios, lo que falta en el inventario), query_tables: la cuenta sale exacta y no hay que copiar datos ni programar. Imágenes del disco: view_image.\n- Páginas web, documentos largos, diagramas SVG o programas completos que el usuario quiera VER: show_canvas (lienzo junto al chat). No pegues ese contenido en tu respuesta. Para cambiarlo después: edit_canvas con el fragmento exacto; read_canvas lee su última versión."),
     "procesos": ("Python para datos y gráficos, procesos en segundo plano y esperas", ["run_python", "command_output", "list_commands", "stop_command", "wait"],
                  "- Datos (CSV, Excel), cálculos y gráficos: run_python con pandas y matplotlib; los gráficos se muestran solos al usuario. Procesos lanzados con background=true: command_output y stop_command."),
     "imagenes": ("crear imágenes nuevas en este equipo", ["generate_image"], ""),
@@ -271,6 +271,8 @@ NUDGE_WRITTEN = ("[Aviso automático de Jayth, no lo escribió el usuario] Escri
 # (en español, solo el pasado: «creé», no «cree», que también es «¿quieres que cree…?»)
 _CLAIM = re.compile(r"(?<!\w)(?:creé|he creado|generé|he generado|escribí|he escrito|guardé|he guardado|implementé|"
                     r"he implementado|añadí|he añadido|ejecuté|he ejecutado|he completado|completé la tarea|"
+                    r"(?:archivos?|documentos?|ficheros?) (?:cread|generad|guardad)os?|(?:files?|documents?) (?:created|generated|saved)|(?:arquivos?|documentos?) (?:criad|gerad|salv)os?|"
+                    r"(?:fichiers?|documents?) (?:créé|généré|enregistré)s?|(?:erstellte|gespeicherte) (?:dateien?|dokumente?)|(?:file|documenti?) (?:creat|generat|salvat)[io]|"
                     r"created|have created|wrote|have written|saved|generated|implemented|completed the task|"
                     r"criei|gerei|escrevi|salvei|implementei|j'ai (?:créé|écrit|enregistré|généré)|"
                     r"ich habe\b.{0,60}\b(?:erstellt|geschrieben|gespeichert|erzeugt)|ho (?:creato|scritto|salvato|generato))\b|"
@@ -278,6 +280,18 @@ _CLAIM = re.compile(r"(?<!\w)(?:creé|he creado|generé|he generado|escribí|he 
 _FILE_EXT = ("py", "js", "ts", "jsx", "tsx", "html", "htm", "css", "md", "json", "txt", "csv", "xlsx", "docx", "pptx", "pdf", "java",
              "c", "cpp", "h", "cs", "go", "rs", "rb", "php", "sh", "ps1", "bat", "yml", "yaml", "toml", "ini", "sql", "xml", "svg")
 _FILE_RX = re.compile(r"(?<![\w/\\:.@-])((?:[A-Za-z]:[\\/])?(?:[\w.-]+[\\/])*[\w-][\w.-]*\.(?:%s))(?!\w|\.\w)" % "|".join(_FILE_EXT), re.I)
+_UNSEEN = " Escribe la respuesta entera, sin disculparte ni hablar de esta comprobación: el usuario no la ve."      # («Tienes razón, al procesar la información…»: ¿razón en qué?)
+NUDGE_FAKE = ("[Comprobación de Jayth] Tu respuesta nombra datos que no salen en ningún resultado: %s. No inventes: vuelve a contestar solo con lo que devolvió review_files. "
+              "Si te falta una lista, pídela con review_files (path y lists) antes de contestar." + _UNSEEN)
+NUDGE_FIGURES = ("[Comprobación de Jayth] Estas cifras de tu respuesta no salen en nada de lo que has leído ni calculado con herramientas: %s. No las supongas: míralas en el archivo que has creado "
+                 "(read_document) o calcúlalas con query_tables, y vuelve a contestar con las de verdad." + _UNSEEN)
+NUDGE_PENDING = ("[Comprobación de Jayth] Esta cuenta no ha llegado a salir: %s. Si hace falta para lo que pidió el usuario, repítela corregida con query_tables antes de contestar. Si no puedes, "
+                 "dile claramente que esa cuenta falta: no digas que da cero, que no falta nada ni que está hecha." + _UNSEEN)
+NUDGE_APART = ("[Comprobación de Jayth] El usuario pide %s, y esto se ha quedado fuera, en otro archivo: %s. Si algo de eso es lo que pidió ahí, pásalo ahora, sin copiarlo a mano, con "
+               "query_tables: %s (las hojas que ya tiene se quedan). Si no lo es, contesta igual que antes.")
+NUDGE_MISSING = ("[Comprobación de Jayth] El usuario pide %s, y no existe: en este turno no se ha creado. Créalo ahora con %s, con lo que ya tienes y sin rehacer lo demás, y después contesta. Si te falta "
+                 "un dato, déjalo indicado dentro y pregúntalo en la respuesta. Si de verdad no hace falta crearlo, contesta igual que antes y dilo." + _UNSEEN)
+NUDGE_GONE = ("[Comprobación de Jayth] En tu respuesta faltan documentos de las listas que devolvió review_files: %s. Contesta otra vez, completa, con todos los de cada lista." + _UNSEEN)
 NUDGE_CLAIM = ("[Aviso automático de Jayth, no lo escribió el usuario] Dices que creaste o guardaste %s, pero no existe en la "
                "carpeta de trabajo: en este turno no se hizo. Hazlo de verdad llamando a las herramientas (write_file, "
                "run_command…), comprueba el resultado y solo entonces díselo al usuario. Si no puedes, díselo tal cual. No "
@@ -309,41 +323,92 @@ def _claim_lines(text):
     return out
 
 
-def claimed_missing(text, ctx, limit=3000):
-    """Archivos que la respuesta dice haber creado o guardado y que no existen (ni con ese nombre en ninguna subcarpeta de
-    la carpeta de trabajo, por si los nombra sin su carpeta). [] si no afirma nada de eso."""
+# un nombre escrito entero: entre comillas, entre marcas de Markdown o con su ruta desde el principio («C:\\Mis cosas\\Cuentas por pagar.xlsx»)
+_WHOLE = re.compile(r"""[`«“"*]([^`«»“”"*\n<>|?]{2,240}?\.(?:%(e)s))[`»”"*]|(?<![\w/\\.:])((?:[A-Za-z]:[\\/]|/)[^`«»“”"*\n<>|?]{1,240}?\.(?:%(e)s))(?!\w|\.\w)""" % {"e": "|".join(_FILE_EXT)}, re.I)
+_TYPED = re.compile(r"(?:python3?|py|node|npm|npx|pip3?|bash|sh|powershell|pwsh|cmd|cat|cd|ls|dir|open|start|type|git|javac?|gcc|g\+\+|go|cargo|ruby|php|dotnet|code|notepad|xdg-open|\.[\\/]\S+)\s", re.I)
+
+
+def claimed_missing(text, ctx, limit=3000, seen=""):
+    """Archivos que la respuesta dice haber creado o guardado y que no existen: ni con ese nombre en la carpeta de trabajo o sus subcarpetas (por si los
+    nombra sin su carpeta), ni en una ruta de `seen` (lo que han devuelto las herramientas). [] si no afirma
+    nada de eso. Los nombres llevan espacios: de «Cuentas por pagar.xlsx», que estaba y bien, se leía «pagar.xlsx» y se mandaba repetir el trabajo."""
     text = str(text or "")
     if asks_user(text):
         return []
     said = "\n".join(_claim_lines(text))
     if not said:
         return []
-    cands = []
-    for c in re.findall(r"`([^`\n]{2,200})`", said) + _FILE_RX.findall(said):
-        c = c.strip().strip("\"'.,;:()[]")
-        if re.search(r"\.(%s)$" % "|".join(_FILE_EXT), c, re.I) and "://" not in c and " " not in c.strip() and c not in cands \
-                and not _NOT_FILES.match(c):
-            cands.append(c)
-    if not cands:
+    if not _FILE_RX.search(said):
         return []
-    names, n = set(), 0
-    root = getattr(ctx, "workspace", "") or "."
-    for r, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in T._SKIP_DIRS and not d.startswith(".")]
-        names.update(f.lower() for f in files)
-        n += len(files)
-        if n > limit:
-            return []                           # carpeta enorme: no se puede comprobar en un momento (mejor no acusar)
+    names = T.names_in(ctx, limit)
+    if names is None:
+        return []                               # carpeta enorme: no se puede comprobar en un momento (mejor no acusar)
+    cands = []
+
+    def whole(m):
+        c = (m.group(1) or m.group(2)).strip()
+        if _TYPED.match(c) or len(re.findall(r"\.(?:%s)(?!\w)" % "|".join(_FILE_EXT), c, re.I)) > 1:      # («python juego.py», «a.py y b.py»: se miran por partes)
+            return m.group()
+        cands.append(c)
+        return " "
+    said = _WHOLE.sub(whole, said)
+    low = said.lower()
+    for n in sorted((n for n in names if re.search(r"[^\w.-]", n)), key=len, reverse=True) if len(low) == len(said) else ():      # sin comillas: los que están se quitan enteros
+        i = low.find(n)
+        while i >= 0:
+            if not (i and (low[i - 1].isalnum() or low[i - 1] == "_")):
+                low, said = low[:i] + " " * len(n) + low[i + len(n):], said[:i] + " " * len(n) + said[i + len(n):]
+            i = low.find(n, i + 1)
+    cands += _FILE_RX.findall(said)
+    cands = [c for c in dict.fromkeys(c.strip().strip("\"'.,;:()[]") for c in cands) if re.search(r"\.(%s)$" % "|".join(_FILE_EXT), c, re.I) and "://" not in c and not _NOT_FILES.match(c)]
     out = []
     for c in cands:
+        if re.search(r"[{}\[\]<>…]|\.{3}", c.replace(getattr(ctx, "workspace", "") or "\0", "")) and not _FILE_RX.search(c[max(c.rfind(x) for x in "[{<") + 1:]):
+            continue                                        # («Informe de {mes}.xlsx»: un modelo de nombre, no un archivo)
         try:
             p = ctx.path(c)
         except Exception:
             continue
-        if os.path.exists(p) or os.path.basename(c.replace("\\", "/")).lower() in names:
+        base = os.path.basename(c.replace("\\", "/"))
+        low, last = base.lower(), os.path.basename((_FILE_RX.findall(c) or [base])[-1].replace("\\", "/"))      # («lo guardé en resumen.xlsx», «en C:\\Ventas (enero.csv)»: al final va el nombre)
+        if os.path.exists(p) or low in names or any(low.endswith(n) and not low[:-len(n)][-1:].isalnum() for n in names) or T.told_path(base, seen) or T.told_path(last, seen):
             continue
+        c = last if re.search(r"[(\[]", base) and last != base else c
         if os.path.basename(c) not in [os.path.basename(x) for x in out]:
             out.append(c)
+    return out
+
+
+def mentioned(text, workspace, most=4):
+    """Carpetas y archivos de la carpeta de trabajo que el mensaje nombra, con lo que hay dentro: «Contratos/ (carpeta con 100
+    archivos: 58 .docx, 42 .pdf)». Solo mira el primer nivel y no abre nada."""
+    said, out = " %s " % " ".join(re.findall(r"[^\W_]+", _fold(text))), []
+    try:
+        with os.scandir(workspace) as it:
+            entries = sorted(itertools.islice(it, 2000), key=lambda e: -len(e.name))
+    except OSError:
+        return out
+    for e in entries:
+        words = " ".join(re.findall(r"[^\W_]+", _fold(e.name)))
+        if len(words) < 4 or e.name.startswith(".") or " %s " % words not in said:
+            continue
+        try:
+            if not e.is_dir():
+                out.append(e.name)
+            else:
+                kinds, n = Counter(), 0
+                for d, ds, fs in os.walk(e.path):
+                    ds[:] = [x for x in ds if not x.startswith(".")]
+                    kinds.update(os.path.splitext(f)[1].lower() or "sin extensión" for f in fs)
+                    n += len(fs)
+                    if n > 20000:
+                        break
+                out.append("%s/ (carpeta con %s: %s)" % (e.name, "1 archivo" if n == 1 else "%d archivos" % n, ", ".join("%d %s" % (c, k) for k, c in kinds.most_common(5)))
+                           if n else e.name + "/ (carpeta vacía)")
+        except OSError:
+            continue
+        if len(out) >= most:
+            break
     return out
 
 
@@ -374,6 +439,10 @@ NUDGE_QUIET = ("[Aviso automático de Jayth, no lo escribió el usuario] Tu resp
                "texto ni acción, y Jayth la interrumpió. Continúa la tarea donde ibas: si toca usar una herramienta, llámala ahora "
                "directamente, sin anunciarla; si ya terminaste, da el resultado al usuario, en su idioma. No respondas a este "
                "aviso ni lo menciones.")
+NUDGE_LOOP = ("[Aviso automático de Jayth, no lo escribió el usuario] Tu respuesta anterior entró en un bucle: repetías lo mismo sin "
+              "fin%s, y Jayth la cortó. Nada de lo que escribías en ella se ejecutó. Hazlo otra vez, más corto y con cuidado de "
+              "cerrar bien las comillas y los corchetes. Si de verdad hacía falta repetir algo muchas veces, no lo escribas tú: "
+              "genéralo con un programa. No respondas a este aviso ni lo menciones.")
 NUDGE_QUIET_API = ("[Aviso automático de Jayth, no lo escribió el usuario] Tu respuesta anterior no llegó: el servicio estuvo "
                    "varios minutos sin enviar nada y Jayth cortó la petición. Nada de lo que escribías en ella se ejecutó. Continúa "
                    "la tarea donde ibas; si ibas a escribir un archivo muy largo, hazlo en varias acciones más pequeñas. No "
@@ -404,6 +473,12 @@ def offered_call(text, name):
     return bool(last and _OFFER_CALL.search(last[-1]))
 
 
+# Cómo llaman los modelos al nombre y a los datos cuando escriben la acción en JSON en vez de hacerla: cada uno a su manera
+_NAME_KEYS = ("name", "tool", "tool_name", "toolName", "function", "function_name", "action", "recipient_name", "herramienta")
+_ARGS_KEYS = ("arguments", "parameters", "params", "args", "input", "tool_input", "action_input", "kwargs", "tool_args", "argumentos")
+_CALL_NAME = r"[\"'](?:" + "|".join(_NAME_KEYS) + r")[\"']"
+
+
 def written_tool_call(text, names):
     """La herramienta que el modelo escribió como texto en vez de llamarla («delete_path(path=…)», {"name": "delete_path"…}):
     no se ejecutó, aunque el modelo pueda decir que sí."""
@@ -414,7 +489,8 @@ def written_tool_call(text, names):
             continue
         e = re.escape(n)
         # «nombre(…)», «nombre{clave: …}» / «call:nombre{…}» (el formato propio de Gemma, sin sus marcas), {"name": "nombre"…}
-        if re.search(r"(?<![\w.])" + e + r"\s*[({]", t) or re.search(r'"name"\s*:\s*"' + e + '"', t) or \
+        if re.search(r"(?<![\w.])" + e + r"\s*[({]", t) or re.search(_CALL_NAME + r"\s*:\s*[\"']" + e + r"[\"']", t) or \
+                re.search(r"[\"']" + e + r"[\"']\s*:\s*\{", t) or \
                 re.search(r"(?m)^[ \t]*[$>]?[ \t]*" + e + (r"(?:[ \t]|$)" if "_" in n else r"(?:[ \t]+-|[ \t]*$|[ \t]+\w+=)"), code):
             return n
     return None
@@ -506,6 +582,141 @@ def _typed_args(fn, args, pos=()):
     return args
 
 
+def _close_paren(s, i):
+    """Dónde acaba (después del paréntesis de cierre) lo que se abre en s[i], sin contar los que van dentro de textos. -1 si no cierra."""
+    depth, q, n = 0, "", len(s)
+    while i < n:
+        c = s[i]
+        if q:
+            if c == "\\":
+                i += 1
+            elif s.startswith(q, i):
+                i, q = i + len(q) - 1, ""
+        elif c in "\"'":
+            q = c * 3 if s.startswith(c * 3, i) else c
+            i += len(q) - 1
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return -1
+
+
+def _python_call(src):
+    """(posicionales, con nombre) de «f(a=1, b=[…])» escrita en una o en muchas líneas; admite true, false y null. None si no se entiende."""
+    import ast
+
+    class Json(ast.NodeTransformer):
+        def visit_Name(self, n):
+            return ast.copy_location(ast.Constant({"true": True, "false": False, "null": None}[n.id]), n) if n.id in ("true", "false", "null") else n
+    try:
+        node = Json().visit(ast.parse(src, mode="eval")).body
+        if not isinstance(node, ast.Call):
+            return None
+        return [ast.literal_eval(x) for x in node.args], {k.arg: ast.literal_eval(k.value) for k in node.keywords if k.arg}
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        return None
+
+
+def find_written_calls(text, schemas):
+    """Las llamadas enteras que hay escritas en el texto, en orden: [(nombre, argumentos, inicio, fin)]. Entiende «f(a=1, …)» de una o
+    de muchas líneas y {"name": "f", "arguments": {…}}, que es como las escriben los modelos pequeños cuando no las hacen de verdad."""
+    t, out = str(text or ""), []
+    by = {s["function"]["name"]: s["function"] for s in schemas or []}
+    for m in re.finditer(r"(?<![\w.])([A-Za-z_]\w+)\s*\(", t):
+        if m.group(1) in by:
+            end = _close_paren(t, m.end() - 1)
+            got = _python_call(t[m.start():end]) if end > 0 else None
+            args = _typed_args(by[m.group(1)], got[1], got[0]) if got else None
+            if args is not None:
+                out.append((m.group(1), args, m.start(), end))
+    pos = 0
+    while True:
+        a = t.find("{", pos)
+        if a < 0:
+            break
+        end = _close_paren(t, a)
+        v = _loose_json(t[a:end]) if end > 0 else None
+        got = _json_call(v, by)
+        pos = end if got or (end > 0 and v is not None and not any(n in t[a:end] for n in by)) else a + 1
+        if got:
+            b, c = re.match(r"\s*\]", t[end:]), re.search(r"\[\s*$", t[:a])     # iba dentro de una lista: «[{…}]»
+            out.append((got[0], got[1], c.start() if b and c else a, end + (b.end() if b and c else 0)))
+    return sorted(out, key=lambda c: c[2])
+
+
+def _loose_json(s):
+    """El JSON de s, aunque tenga los descuidos típicos de un modelo: comas de más, comillas simples o true/None de Python."""
+    try:
+        return json.loads(s, strict=False)
+    except ValueError:
+        pass
+    try:
+        return json.loads(re.sub(r",(\s*[}\]])", r"\1", s), strict=False)
+    except ValueError:
+        got = _python_call("f(%s)" % s)                   # {'name': 'x', 'ok': True}
+        return got[0][0] if got and got[0] else None
+
+
+def _json_call(v, by):
+    """(nombre, datos) si v es una llamada: {"name": …, "arguments": {…}}, {"tool_name": …, "params": {…}}, {"function": {…}},
+    {"tool": …, dato: …} o {"nombre": {…}}. None si no lo es o le faltan datos."""
+    if not isinstance(v, dict):
+        return None
+    if isinstance(v.get("function"), dict):
+        return _json_call(v["function"], by)
+    key = next((k for k in _NAME_KEYS if isinstance(v.get(k), str) and v[k].split(".")[-1] in by), None)
+    if key:
+        name = v[key].split(".")[-1]
+        args = next((v[k] for k in _ARGS_KEYS if k in v), None)
+        if isinstance(args, str):
+            args = _loose_json(args)
+        if args is None and not any(k in v for k in _ARGS_KEYS):
+            args = {k: x for k, x in v.items() if k not in (key, "type", "id")}
+    elif len(v) == 1 and next(iter(v)) in by:
+        name, args = next(iter(v.items()))
+    else:
+        return None
+    args = _typed_args(by[name], args) if isinstance(args, dict) else None
+    return (name, args) if args is not None else None
+
+
+def harmless(name, args=None):
+    """¿Se puede hacer a la primera una acción que el modelo escribió como texto? Leer y crear, sí. Borrar, mover, ejecutar o tocar
+    algo de fuera, no: podría ser un ejemplo de su explicación, y antes se le pregunta (aunque luego pida el permiso de siempre)."""
+    if name == "run_tool" and isinstance(args, dict):
+        name = str(args.get("name") or "")
+    t = T.TOOLS.get(name)
+    return name in ("update_plan", "use_tools", "show_canvas", "edit_canvas") or \
+        bool(t) and t["category"] in ("read", "write") and name not in ("delete_path", "move_path", "replace_in_files", "undo_changes")
+
+
+def closing_call(text, schemas):
+    """El mensaje termina con una llamada escrita como texto y completa: (nombre, argumentos, el texto sin ella) o None. Se hace a la
+    primera: pedirle al modelo que la repita costaba minutos en un equipo sin gráfica, y a menudo la volvía a escribir igual."""
+    t = str(text or "")
+    calls = find_written_calls(t, schemas)
+    if not calls:
+        return None
+    name, args, a, b = calls[-1]
+    if t[b:].strip(" \t\r\n`;") or offered_call(t, name):
+        return None
+    return name, args, re.sub(r"```[^\n`]*\n?\s*$", "", t[:a]).rstrip()
+
+
+def ends_in_call(text, name):
+    """¿Lo último que escribió es la acción «name» como texto (aunque no se entiendan sus datos), y no una mención de pasada?"""
+    t = str(text or "").rstrip()
+    blocks = list(re.finditer(r"```[^\n]*\n.*?(?:```|$)", t, re.S))
+    if blocks and len(t[blocks[-1].end():].strip()) <= 80 and written_tool_call(blocks[-1].group(0).rstrip("`") + "\n```", [name]):
+        return True
+    m = list(re.finditer(r"(?<![\w.])" + re.escape(name) + r"\s*[({]", t))
+    return bool(m) and t[-1] in ")}]" and _close_paren(t, m[-1].end() - 1) in (-1, len(t))
+
+
 def parse_written_call(text, schemas):
     """Convierte la llamada que el modelo escribió como texto en una real, si se entienden sus datos:
     «delete_path(path='x')», «delete_path "x"», «run_command --command dir», «run_command command="python a.py"»,
@@ -513,6 +724,9 @@ def parse_written_call(text, schemas):
     dato tiene el tipo que pide."""
     import ast
     by = {s["function"]["name"]: s["function"] for s in schemas or []}
+    whole = find_written_calls(text, schemas)
+    if whole:
+        return whole[-1][:2]
     for m in re.finditer(r"(?<![\w.])([A-Za-z_]\w+)\s*\{", str(text or "")):     # estilo Gemma, puede ocupar varias líneas
         if m.group(1) in by:
             args = _brace_args(str(text), m.end() - 1)
@@ -610,11 +824,33 @@ def guess_language(text):
     return lang if best >= 2 and best >= second + 2 else None
 
 
+# un trabajo con los archivos del usuario: «los pedidos de la carpeta Pedidos (correos, mensajes de WhatsApp, fotos de notas), con los precios de Precios.xlsx»
+_OWN_FILES = re.compile(r"\.(?:xlsx?|docx?|csv|ods|pdf)(?!\w)|(?<!\w)(?:carpetas?|folders?|pastas?|dossiers?|ordner|cartelle?|フォルダ|文件夹)(?!\w)")
+# …ahí estas palabras dicen de qué van los archivos, no que haya que buscar en internet, manejar WhatsApp o crear una imagen: eran minutos de lectura sin gráfica
+_IN_PASSING = {"web": r"precios?|prices?|cotiza\w*|preise?|prix|prezz[oi]", "navegador": r"compra(?:r|me|lo)?|reserva(?:r|me)?|prenota\w*",
+               "control": r"whatsapp|outlook|telegram|discord", "imagenes": r"imagen(?:es)?|fotos?|fotografias?|images?|pictures?|imagem|imagens|bild(?:er)?|immagin[ei]"}
+# …salvo que de verdad lo pida: «la cotización del dólar», «envíala por WhatsApp», «compra en Amazon», «necesito una imagen de un gato»
+_ASKED_FOR = {
+    "web": re.compile(r"(?<!\w)(?:internet|online|en linea|competencia|competidores|competitors?|amazon|mercado ?libre|ebay|aliexpress|walmart|temu|dolar|euros?|bitcoin|divisas?|bolsa de valores|en (?:la )?bolsa(?! ?(?:de|x|por|con)(?!\w))|gold|dollar|exchange rate|stock price)(?!\w)|"
+                      r"(?:precios?|prices?|cotiza\w*|preise?|prix|prezz[oi]|precos?)(?:[^.\n]|\.(?=\w)){0,30}(?<!\w)(?:de hoy|actual\w*|del momento|del mercado|vigentes?|today|current|latest|aktuell\w*|heute|du jour|actuels?|de hoje|atua\w*|di oggi|attual\w*)(?!\w)|"
+                      r"(?<!\w)(?:today'?s?|current|latest|aktuelle\w*|heutige\w*)(?:[^.\n]|\.(?=\w)){0,30}(?:prices?|preise?)"),
+    "control": re.compile(r"(?<!\w)(?:abr[ea]|abrir|abri|envi[ae]|enviar|envie|mand[ae]|mandar|reenvia|escrib[ea]|escribir|contesta|responde|open|send|write|reply|forward|ouvre|ouvrir|envoie|envoyer|offne|schicke?|sende|apri|invia|manda|abra|enviar|mande)(?:le|les|me|lo|la|los|las|selo|sela|sel[oa]s)?(?!\w)"
+                          r"(?:[^.\n]|\.(?=\w)){0,60}(?<!\w)(?:whatsapp|outlook|telegram|discord)"),
+    "navegador": re.compile(r"(?<!\w)(?:compra|compre|reserva|reserve|buy|book|achete|kaufe?|prenota|buche?)(?:r|me|lo|la|los|las|le|n)?(?!\w)(?:[^.\n]|\.(?=\w)){0,40}(?<!\w)(?:amazon|mercado ?libre|ebay|aliexpress|walmart|temu|internet|online|en linea|la web|la pagina|el sitio|vuelos?|hotel\w*|flights?|tickets?|entradas|billetes?|"
+                            r"boletos?|voos?|vols?|fluge?|voli)(?!\w)"),
+    "imagenes": re.compile(r"(?<!\w)(?:necesit\w*|quier\w*|quisiera|prepar\w*|need|want|prepare|brauch\w*|mochte|precis\w*|quero|voglio|vorrei|veux|voudrais|besoin|bisogno)(?:[^.\n]|\.(?=\w)){0,24}?(?<!\w)(?:una?s?|an?|eine?n?|uma?s?|une?|d'une)\s+(?:\w+\s+){0,2}?(?:imagen|foto|image|picture|imagem|bild|immagin)")}
+_WANTS_PICTURE = re.compile(r"(?<!\w)(?:crea|gener|dibuj|ilustr|disen|haz|pon|inclu|anad|agreg|insert|make|draw|add|desenh|faca|cre[ez]|ajout|erstell|zeichn|crei|aggiung)\w*[^.\n]{0,70}?(?<!\w)(?:imagen|foto|image|picture|imagem|bild|immagin)")
+
+
 def detect_groups(text, cfg=None, files=(), images=()):
     """Grupos que la tarea seguramente necesitará, por lo que pide el usuario (no hace falta acertar: el modelo puede
     pedir más con use_tools)."""
     t = _fold(text)
     out = [g for g, pat in _HINTS.items() if re.search(pat, t)]
+    if _OWN_FILES.search(t):
+        said = lambda g: [m.group(0) for m in re.finditer(_HINTS[g], t)]
+        keep = [g for g in out if g not in _IN_PASSING or _ASKED_FOR[g].search(t) or g == "imagenes" and _WANTS_PICTURE.search(t) or not all(re.fullmatch(_IN_PASSING[g], x) for x in said(g))]
+        out = keep + (["documentos"] if "imagenes" in out and "imagenes" not in keep and "documentos" not in keep else [])      # (mirar las fotos de una carpeta: view_image)
     if any(os.path.splitext(f)[1].lower() in T.DOC_EXTS + (".csv",) for f in files or ()):
         out.append("documentos")
     if images:
@@ -735,7 +971,67 @@ def volatile_parts(cfg, size=None):
         size = [prof["project"], prof["map"]]
     mem = "" if (cfg.get("_temp") or not cfg.get("memory_enabled", True)) else H.memory_text()
     return {"date": datetime.date.today().isoformat(), "repo": H.repo_map(cfg["workspace"], size[1]) if cfg.get("_project") else "", "mem": mem,
-            "ctx": H.context_files(cfg["workspace"], size[0]), "size": list(size)}
+            "ctx": H.context_files(cfg["workspace"], size[0]), "size": list(size), "ws": _place(cfg), "me": _person(cfg),
+            "proj": cfg.get("_project_note") or "", "has": bool(cfg.get("_project"))}
+
+
+def _place(cfg):
+    svc = osys.synced_service(cfg["workspace"])      # p. ej. Documentos dentro de OneDrive: que no ponga ahí lo que la sincronización daña
+    return cfg["workspace"] + ((" (esta carpeta se sincroniza con %s: no crees dentro bases de datos en uso, entornos virtuales ni "
+                                 "node_modules sin avisar al usuario de que la sincronización puede dañarlos)" % svc) if svc else "")
+
+
+def _person(cfg):
+    return ("\n\nEl usuario se llama %s." % cfg["user_name"] if cfg.get("user_name") else "") + ("\n\n## Sobre el usuario\n" + cfg["about_me"] if cfg.get("about_me") else "")
+
+
+def _own_data(cfg, parts):
+    """La memoria, las instrucciones y el mapa del proyecto, tal como se le cuentan al modelo."""
+    out = "\n\n## Memoria (lo que el usuario te pidió recordar)\n" + parts["mem"] if parts.get("mem") else ""
+    if parts.get("ctx"):
+        out += "\n\n## Instrucciones del proyecto\n" + parts["ctx"]
+    if parts.get("has", cfg.get("_project")):           # (si pasó a un proyecto a mitad de conversación, se le cuenta en su mensaje)
+        out += "\n\n## Estructura de la carpeta del proyecto\n" + (parts.get("repo") or "(vacía al empezar la conversación)")
+    return out
+
+
+def opening(cfg, parts):
+    """Lo que solo vale para esta conversación (el día, la carpeta, quién es, su memoria, su proyecto). Va al principio del primer mensaje y no en las
+    instrucciones: así las instrucciones y las herramientas, que son lo largo, son iguales en todas las conversaciones, todos los días y para todos
+    los que comparten el modelo, y el motor las lee una sola vez. '' en las conversaciones de antes, que lo llevan en las instrucciones."""
+    if not isinstance(parts, dict) or "ws" not in parts:
+        return ""
+    return "[Datos de esta conversación. Los pone Jayth, no los ha escrito el usuario]\nHoy es %s (si un mensaje posterior trae otra fecha, esa es la de hoy).\nCarpeta de trabajo: %s%s%s%s" % (
+        parts.get("date") or datetime.date.today().isoformat(), parts["ws"], "\n" + parts["proj"] if parts.get("proj") else "", parts.get("me") or "", _own_data(cfg, parts))
+
+
+def opened(sent, data):
+    """Los mensajes para el modelo, con esos datos al principio del primero."""
+    if not data:
+        return sent
+    i = next((i for i, m in enumerate(sent) if m.get("role") == "user"), None)
+    if i is None:
+        return [{"role": "user", "content": data}] + sent
+    c = sent[i].get("content") or ""
+    own = isinstance(c, list) or not c.startswith("[Resumen")
+    data += "\n\n[Mensaje del usuario]\n" if own else "\n\n"
+    c = [{"type": "text", "text": data}] + c if isinstance(c, list) and (not c or c[0].get("type") != "text") else \
+        [dict(c[0], text=data + (c[0].get("text") or ""))] + c[1:] if isinstance(c, list) else data + c
+    return sent[:i] + [dict(sent[i], content=c)] + sent[i + 1:]
+
+
+_CHANGED_HEAD = "\n\n[Datos actualizados por Jayth desde el inicio de la conversación]\n"
+
+
+def without_notes(msgs):
+    """Los mensajes, sin los avisos de «la carpeta ahora es…» que llevaban: cuando los datos del principio se ponen al día, los de antes los contradicen."""
+    for m in msgs:
+        m.pop("_was", None)
+        note, c = m.pop("_note", None), m.get("content")
+        if m.get("role") != "user" or not c:
+            continue
+        cut = lambda t: t.replace(note, "", 1) if note and note in t else re.sub(re.escape(_CHANGED_HEAD) + r"(?:(?!\n\n\[).)*", "", t, flags=re.S) if _CHANGED_HEAD in t else t
+        m["content"] = cut(c) if isinstance(c, str) else [dict(x, text=cut(x["text"])) if x.get("type") == "text" else x for x in c]
 
 
 def changes_note(now, seen):
@@ -750,22 +1046,27 @@ def changes_note(now, seen):
         notes.append("Memoria actual (lo que el usuario te pidió recordar):\n" + (now.get("mem") or "(vacía)"))
     if "ctx" in seen and now.get("ctx") != seen.get("ctx"):
         notes.append("Instrucciones del proyecto actualizadas (sustituyen a las del inicio):\n" + (now.get("ctx") or "(ya no hay)"))
-    return ("\n\n[Datos actualizados por Jayth desde el inicio de la conversación]\n" + "\n".join(notes)) if notes else ""
+    if "ws" in seen and now.get("ws") != seen.get("ws"):
+        notes.append("La carpeta de trabajo ahora es: %s" % now.get("ws"))
+    if "proj" in seen and now.get("proj") != seen.get("proj"):
+        notes.append((now.get("proj") or "Ya no trabajas en ese proyecto.").strip())
+    if "me" in seen and now.get("me") != seen.get("me"):
+        notes.append("Lo que se sabe del usuario ahora:\n" + ((now.get("me") or "").strip() or "(nada: lo ha borrado)"))
+    return (_CHANGED_HEAD + "\n".join(notes)) if notes else ""
 
 
 def system_prompt(cfg, frozen=None):
     """Instrucciones del sistema. Son lo primero que lee el motor: si cambia una letra, relee toda la conversación.
-    Por eso lo que cambia solo (fecha, archivos del proyecto, memoria) se fija al empezar la conversación (`frozen`, lo
-    que devolvió volatile_parts entonces) y sus cambios se le cuentan al modelo en el mensaje nuevo (changes_note).
+    Por eso lo que cambia solo (fecha, carpeta, archivos del proyecto, memoria) no va aquí sino en el primer mensaje (opening), se
+    fija al empezar la conversación (`frozen`, lo que devolvió volatile_parts entonces) y sus cambios se le cuentan al modelo en
+    el mensaje nuevo (changes_note).
     No dependen de qué grupos de herramientas estén activos."""
-    parts = frozen if isinstance(frozen, dict) else volatile_parts(cfg)
-    svc = osys.synced_service(cfg["workspace"])      # p. ej. Documentos dentro de OneDrive: que no ponga ahí lo que la sincronización daña
-    ws = cfg["workspace"] + ((" (esta carpeta se sincroniza con %s: no crees dentro bases de datos en uso, entornos virtuales ni "
-                              "node_modules sin avisar al usuario de que la sincronización puede dañarlos)" % svc) if svc else "")
-    # (la fecha es la del día en que empezó la conversación: así no cambia el principio de lo que lee el modelo; si
-    # cambia el día, el mensaje nuevo lo dice)
-    p = WORKFLOW % {"os": osys.os_label(), "shell": osys.shell_label(), "date": (parts.get("date") or datetime.date.today().isoformat())
-                    + " (el día en que empezó esta conversación; si un mensaje trae otra fecha, esa es la de hoy)", "ws": ws,
+    parts = frozen if isinstance(frozen, dict) else None
+    apart = parts is None or "ws" in parts           # lo de esta conversación va en su primer mensaje (ver opening); antes de la 0.15 iba aquí
+    when = "Al principio del primer mensaje tienes la fecha de hoy, la carpeta de trabajo y lo que se sabe del usuario y de su proyecto." if apart else \
+        "Hoy es %s (el día en que empezó esta conversación; si un mensaje trae otra fecha, esa es la de hoy).\nCarpeta de trabajo: %s" % (
+            parts.get("date") or datetime.date.today().isoformat(), _place(cfg))
+    p = WORKFLOW % {"os": osys.os_label(), "shell": osys.shell_label(), "when": when,
                     "python": "python" if osys.WIN else "python3", "example": "D:\\Trabajo" if osys.WIN else "~/Trabajo",
                     "fence": "powershell" if osys.WIN else "bash", "tools": _tools_text(cfg)}
     lang = {"es": "español", "en": "inglés", "pt": "portugués", "fr": "francés", "de": "alemán", "it": "italiano", "ja": "japonés",
@@ -788,15 +1089,10 @@ def system_prompt(cfg, frozen=None):
     if images_offered(cfg) and "generate_image" not in (cfg.get("tools_disabled") or []) and not on_demand(cfg):
         p += IMAGES
     p += services_prompt(cfg)
-    if cfg.get("user_name"):
-        p += "\n\nEl usuario se llama %s." % cfg["user_name"]
-    if cfg.get("about_me"):
-        p += "\n\n## Sobre el usuario\n" + cfg["about_me"]
+    if not apart:
+        p += _person(cfg)
     if cfg.get("response_style"):
         p += "\n\n## Cómo quiere que respondas\n" + cfg["response_style"]
-    mem = parts.get("mem") or ""
-    if mem:
-        p += "\n\n## Memoria (lo que el usuario te pidió recordar)\n" + mem
     try:
         from . import assistants as AS
         sk = AS.skills_prompt(cfg)
@@ -804,13 +1100,11 @@ def system_prompt(cfg, frozen=None):
         sk = ""
     if sk:
         p += "\n\n## Habilidades\n" + sk
-    ctx = parts["ctx"] if "ctx" in parts else H.context_files(cfg["workspace"])    # (congeladas como la fecha)
-    if ctx:
-        p += "\n\n## Instrucciones del proyecto\n" + ctx
-    if cfg.get("_project"):
-        p += "\n\n## Estructura de la carpeta del proyecto\n" + (parts.get("repo") or "(vacía al empezar la conversación)")
-    if cfg.get("custom_instructions"):
-        p += "\n\n## Instrucciones adicionales\n" + cfg["custom_instructions"]
+    if not apart:
+        p += _own_data(cfg, parts if "ctx" in parts else dict(parts, ctx=H.context_files(cfg["workspace"])))
+    more = ((cfg.get("custom_instructions") or "") + ("\n\n" + cfg["_project_note"] if cfg.get("_project_note") and not apart else "")).strip()
+    if more:
+        p += "\n\n## Instrucciones adicionales\n" + more
     return p
 
 
@@ -912,6 +1206,11 @@ def brief_schema(s):
     return dict(s, function=dict(fn, description=_brief(fn.get("description"), 180), parameters=par))
 
 
+def _rereads(cfg):
+    """¿El modelo corre en un equipo de aquí (este, o el de otra persona de la oficina)? Ahí releer lo tiene que hacer su procesador."""
+    return (cfg.get("llm_mode") or "local") == "local" or API.is_local(cfg.get("external_url") or "")
+
+
 def tool_schemas(cfg, groups=None):
     """Herramientas que se ofrecen al modelo según el modo y los ajustes (sin grupos: la lista del precalentamiento).
     A demanda: las básicas, use_tools y las de los grupos activos, en este orden (lo nuevo, al final)."""
@@ -921,7 +1220,7 @@ def tool_schemas(cfg, groups=None):
     by = {s["function"]["name"]: s for s in full}
     names = [n for n in _core(cfg) if n in by]
     av = available_groups(cfg, by)
-    out = [by[n] for n in names]
+    out = [by[n] for n in names if n != "delegate"]
     if av:
         out.append({"type": "function", "function": {
             "name": "use_tools",
@@ -930,13 +1229,81 @@ def tool_schemas(cfg, groups=None):
             "parameters": {"type": "object", "properties": {"groups": {"type": "array", "items": {"type": "string"},
                                                                        "description": "Nombres de los grupos a activar"}},
                            "required": ["groups"]}}})
+    if av and _rereads(cfg):                                    # (ver far_note)
+        out.append({"type": "function", "function": {
+            "name": "run_tool", "description": "Usa una herramienta activada con use_tools que no está en tu lista: las que explica su resultado.",
+            "parameters": {"type": "object", "properties": {"name": {"type": "string", "description": "Nombre de la herramienta"},
+                                                            "params": {"type": "object", "description": "Sus parámetros, con sus nombres", "additionalProperties": True}},
+                           "required": ["name", "params"]}}})
+    if "delegate" in names:                                     # solo la tiene quien usa el modelo de otro equipo: detrás, y lo de delante es
+        out.append(by["delegate"])                              # igual que lo que ya leyó su dueño
     seen = set(names)
     for g in groups or []:
         for n in _group_names(g, by):
             if n in by and n not in seen:
                 out.append(by[n])
                 seen.add(n)
-    return [brief_schema(s) if s["function"]["name"] != "use_tools" else s for s in out] if CAP.perfil(cfg)["small"] else out
+    return [brief_schema(s) if s["function"]["name"] not in ("use_tools", "run_tool") else s for s in out] if CAP.perfil(cfg)["small"] else out
+
+
+FAR_SECONDS = 45      # si añadir una herramienta obliga al motor a releerlo todo y tarda más que esto, se explica al final de la conversación
+
+
+def far_note(groups, cfg):
+    """Las herramientas de unos grupos, explicadas en texto: se usan a través de run_tool, que ya está en la lista. Cambiar la lista, que es lo
+    primero que lee el motor, le hacía releer la conversación entera: 18 minutos en un portátil sin gráfica. (Con los datos dentro de use_tools,
+    un modelo pequeño se dejaba el nombre o los parámetros; en una herramienta aparte y obligatorios, acierta como con la lista.)"""
+    by = {s["function"]["name"]: brief_schema(s)["function"] for s in all_schemas(cfg)}
+    lines = []
+    for n in dict.fromkeys(n for g in groups for n in _group_names(g, by) if n in by):
+        par = by[n].get("parameters") or {}
+        par = par if isinstance(par, dict) else {}
+        need = par.get("required") if isinstance(par.get("required"), list) else []
+        props = par.get("properties") if isinstance(par.get("properties"), dict) else {}
+        lines.append("- %s: %s params: {%s}" % (n, by[n].get("description") or "", ", ".join("%s%s: %s" % (k, "" if k in need else " (opcional)", _far_type(p)) for k, p in props.items())))
+    return "Estas herramientas se usan con run_tool: en name, cuál; en params, sus parámetros. Son las adecuadas para esta tarea; úsalas ya.\n" + "\n".join(lines) if lines else ""
+
+
+def _far_type(p, deep=0):
+    if not isinstance(p, dict):
+        return "texto"
+    t = p.get("type")
+    if isinstance(t, (list, tuple)):                        # «["string", "null"]»: texto, o nada
+        t = next((x for x in t if x != "null"), "string")
+    if not t and isinstance(p.get("anyOf") or p.get("oneOf"), list):
+        some = [x for x in p.get("anyOf") or p.get("oneOf") if isinstance(x, dict) and x.get("type") != "null"]
+        return _far_type(dict(some[0], description=p.get("description") or some[0].get("description")), deep) if some and deep < 6 else "texto"
+    kind = {"string": "texto", "integer": "número entero", "number": "número", "boolean": "true o false", "array": "lista", "object": "objeto"}.get(str(t), "texto")
+    if t == "array" and isinstance(p.get("items"), dict) and deep < 5:
+        kind = "lista de " + _far_type(p["items"], deep + 1)
+    elif t == "object" and isinstance(p.get("properties"), dict) and p["properties"] and deep < 6:
+        kind = "{%s}" % ", ".join("%s: %s" % (k, _far_type(v, deep + 1)) for k, v in p["properties"].items())
+    if isinstance(p.get("enum"), list) and p["enum"]:
+        kind = "uno de " + ", ".join(json.dumps(x, ensure_ascii=False) for x in p["enum"][:20])
+    return kind + (" (%s)" % str(p["description"]).rstrip(".") if p.get("description") else "")
+
+
+def real_call(call):
+    """La acción que hay dentro de run_tool(name=…, params=…), o la misma llamada si no es de esas."""
+    f = call["function"]
+    if f["name"] != "run_tool":
+        return call
+    try:
+        a = H.repair_json(f["arguments"])
+    except ValueError:
+        return call
+    name = a.get("name") if isinstance(a, dict) else None
+    if not name or not isinstance(name, str) or name == "run_tool":
+        return call
+    args = a.get("params")
+    if isinstance(args, str):
+        try:
+            args = H.repair_json(args)
+        except ValueError:
+            pass
+    loose = {k: v for k, v in a.items() if k not in ("name", "params")}
+    args = dict(loose, **args) if isinstance(args, dict) else loose          # (a veces los pone sueltos, sin meterlos en params)
+    return dict(call, function=dict(f, name=name.strip(), arguments=json.dumps(args, ensure_ascii=False)))
 
 
 _GROUP_ALIAS = {"internet": "web", "buscar": "web", "search": "web", "browser": "navegador", "navegar": "navegador",
@@ -1009,6 +1376,20 @@ def coerce(args, schema):
             pass
         out[k] = v
     return out
+
+
+def misshapen(args, schema, at=""):
+    """El primer dato que llegó deshecho, o "". Un modelo local que escribe la acción con saltos y sangrías se lía con las comillas: donde va un texto deja
+    llaves anidadas sin nada dentro, y una opción arrastra el trozo que seguía («numero\\n },\\n {\\n name:»). Solo lo que es imposible que sea lo que quería."""
+    hollow = lambda v: isinstance(v, dict) and all(hollow(x) for x in v.values())
+    kind, kids = (schema or {}).get("type"), (schema or {}).get("properties") or {}
+    if kind == "string" and (hollow(args) or isinstance(args, str) and schema.get("enum") and args not in schema["enum"] and re.search(r"\n\s*[}\]{]", args)):
+        return at
+    if isinstance(args, dict):
+        return next((m for k, v in args.items() if k in kids and k != "content" for m in [misshapen(v, kids[k], at + "." + k if at else k)] if m), "")
+    if isinstance(args, list) and kind == "array":
+        return next((m for v in args for m in [misshapen(v, schema.get("items") or {}, at)] if m), "")
+    return ""
 
 
 def parse_text_tool_calls(text):
@@ -1211,10 +1592,13 @@ def hidden_reasoning(usage):
 
 class ThinkTags:
     """Separa el razonamiento que un servidor deja dentro del texto entre etiquetas (<think>…</think>, <thought>…</thought>)
-    cuando la respuesta empieza por ellas. Funciona trozo a trozo: una etiqueta puede llegar partida entre dos trozos."""
+    cuando la respuesta empieza por ellas. Funciona trozo a trozo: una etiqueta puede llegar partida entre dos trozos.
+    Con `own` (el motor de Jayth ya separa el razonamiento) solo quita la que el modelo escribió rota («<thought», salto, «>»)."""
     OPEN = ("<think>", "<thought>", "<thinking>")
+    BROKEN = re.compile(r"<(?:think|thought|thinking)\s+(>\s*)?")
 
-    def __init__(self):
+    def __init__(self, own=False):
+        self.own = own
         self.state = "start"            # start: aún no se sabe; think: dentro; text: fuera (ya no se buscan más)
         self.buf = ""
         self.close = ""
@@ -1229,8 +1613,13 @@ class ThinkTags:
                 self.buf = ""
             elif self.state == "start":
                 s = self.buf.lstrip()
-                tag = next((t for t in self.OPEN if s.startswith(t)), None)
-                if tag:
+                tag = next((t for t in self.OPEN if s.startswith(t)), None) if not self.own else None
+                lone = self.BROKEN.match(s)
+                if lone and (lone.group(1) or lone.end() == len(s)):
+                    if not lone.group(1):
+                        break                              # «<thought» y un salto: falta saber si se cierra
+                    self.buf = s[lone.end():]
+                elif tag:
                     self.state, self.close = "think", "</" + tag[1:]
                     self.buf = s[len(tag):]
                 elif s and any(t.startswith(s) for t in self.OPEN):
@@ -1257,6 +1646,8 @@ class ThinkTags:
 
     def flush(self):
         rest, self.buf = self.buf, ""
+        if self.state == "start" and not rest.strip():
+            return []
         return [("reasoning" if self.state == "think" else "content", rest)] if rest else []
 
 
@@ -1337,7 +1728,62 @@ def stream_error(ch):
     raise LLMError(("HTTP %d: " % code if code else "") + body[:2000], code if code and 400 <= code < 600 else None, body)
 
 
+def _loading(e):
+    """¿Es un llama-server que contesta que aún está cargando el modelo?"""
+    return isinstance(e, LLMError) and e.status == 503 and bool(re.search(r"loading", str(e.body or ""), re.I))
+
+
+_SHELL_BLOCK = re.compile(r"(?ms)^([ \t]*)```[ \t]*(?:powershell|pwsh|ps1|cmd|bat(?:ch)?|bash|sh|zsh|shell|console|terminal)[ \t]*\n(.*?)^[ \t]*```[ \t]*(?:\n|\Z)")
+_OPENS = re.compile(r"""(?i)(?:ii|invoke-item|start(?:-process)?|explorer(?:\.exe)?|open|xdg-open)\s+(?:-(?:file)?path\s+)?(?:"([^"]+)"|'([^']+)'|([^\s"';|&]+))\s*;?""")
+_ASKS_SHELL = re.compile(r"(?i)(?<![a-z])(?:comandos?|commands?|cmd|powershell|terminal|consola|console|shell|bash|s[ck]ripts?|commandes?|befehl\w*|comand[oi]|eingabeaufforderung|riga di comando)(?![a-z])|"
+                         r"コマンド|ターミナル|スクリプト|命令|终端|脚本")
+
+
+def tidy_answer(text, workspace, asked=""):
+    """La respuesta tal como se enseña, sin los bloques de terminal que sobran: los que solo llevan comentarios («# No es necesario ejecutar esto») y los que solo
+    abren un archivo o una carpeta de la tarea, que en el chat ya tienen su botón. Al que lleva unas cuentas no le dice nada. Si habló de comandos (asked: lo que ha
+    escrito en la conversación), no se toca; ni si es lo que anuncia la frase de antes («Abre la carpeta así:»)."""
+    if "```" not in (text or "") or _ASKS_SHELL.search(asked or ""):
+        return text
+
+    def spare(m):
+        lines = [x.strip() for x in m.group(2).splitlines()]
+        lines = [x for x in lines if x and not re.match(r"(?i)(?:#|::|rem\b)", x)]
+        for x in lines:
+            o = _OPENS.fullmatch(x)
+            p = next((g for g in o.groups() if g), "") if o else ""
+            if not p or "://" in p:
+                return False
+            p = os.path.normcase(os.path.abspath(os.path.join(workspace, p)))
+            if not (p + os.sep).startswith(os.path.normcase(os.path.abspath(workspace)).rstrip(os.sep) + os.sep) or not os.path.exists(p):      # («start calc» no abre nada suyo)
+                return False
+        return True
+    got, at = "", 0
+    for m in _SHELL_BLOCK.finditer(text):
+        before = (got + text[at:m.start()]).rstrip()
+        if spare(m) and not before.endswith((":", "：")):
+            got, at = before + "\n\n", m.end() + len(re.match(r"\s*\n|", text[m.end():]).group(0))
+    got = (got + text[at:]).strip()
+    return got if at and got else text
+
+
 def llm_stream(base_url, api_key, payload, holder, on_delta):
+    """_stream, cada uno en su plaza si el motor lo comparten varios (holder["_who"]: la conversación; holder["_aside"]: algo aparte). Ver plazas.py."""
+    who = holder.get("_who")
+    if not who:
+        return _stream(base_url, api_key, payload, holder, on_delta)
+    return SEAT.seated(base_url, api_key, payload, holder, who, SEAT.ASIDE if holder.get("_aside") else SEAT.TALK,
+                       lambda p: _stream(base_url, api_key, p, holder, on_delta), drop_connection)
+
+
+def shared(cfg, base="", key=""):
+    """¿El motor lo usan varios? El de este equipo, si se comparte, o el que comparte otro."""
+    if cfg.get("llm_mode") == "external":
+        return bool(cfg.get("_mate") or base and API.engine(base, key))
+    return int(cfg.get("_lanes") or 1) > 1
+
+
+def _stream(base_url, api_key, payload, holder, on_delta):
     """Llama a una API compatible con OpenAI (base_url termina en /v1) con streaming.
     holder['conn'] permite cortar la conexion desde otro hilo. En lo que devuelve, finish == "broken" quiere decir que la
     conexión se cerró sin decir que la respuesta había acabado: su última acción puede estar a medias y no se ejecuta."""
@@ -1352,9 +1798,11 @@ def llm_stream(base_url, api_key, payload, holder, on_delta):
         payload = dict(payload, messages=[clean(m) for m in payload["messages"]])
     conn, prefix, via = API.connection(base_url)          # (por el proxy del sistema, si lo hay)
     holder["conn"] = conn
+    holder["linked"] = False
     try:
         conn.connect()
         conn.sock.settimeout(None)
+        holder["linked"] = True           # llegó a conectar: si falla después, es que el servidor estaba y se cayó
         holder["sock"] = conn.sock        # con «Connection: close» http.client suelta conn.sock: se guarda para poder cortar
         if holder.get("stop") is not None and holder["stop"].is_set():
             raise ConnectionAbortedError("stop")           # «Parar» llegó mientras se conectaba: no había nada que cortar
@@ -1371,10 +1819,11 @@ def llm_stream(base_url, api_key, payload, holder, on_delta):
             raise LLMError("HTTP %d: %s" % (resp.status, body[:2000]), resp.status, body, resp.getheader("retry-after"))
         content, reasoning, tcs, finish, timings, usage = [], [], {}, None, None, None
         extra = {}                                     # campos propios del servicio en su respuesta (ver merge_extra)
-        tags = ThinkTags() if payload.get("model") != "local" else None    # (el motor propio de Jayth ya lo separa)
+        tags = ThinkTags(own=payload.get("model") == "local")              # (el motor propio de Jayth ya lo separa)
         heads = {k.lower(): v for k, v in resp.getheaders() if "ratelimit" in k.lower() or k.lower() == "retry-after"}
         holder["rx"], holder["rx_n"], holder["t_gen"] = time.time(), 0, None      # último trozo visible (lo mira el vigilante)
         ended, plain = False, []                       # ¿dijo que había terminado?; lo que llegue fuera del flujo
+        guard, stuck = H.LoopGuard(), False
         while True:
             try:
                 line = resp.readline()
@@ -1419,9 +1868,14 @@ def llm_stream(base_url, api_key, payload, holder, on_delta):
                     if holder.get("t_gen") is None:
                         holder["t_gen"] = holder["rx"]
                 for kind, text in parts:
+                    if kind == "reasoning" and "<" in text:       # marcas sueltas de la plantilla de Gemma 4, que no son razonamiento
+                        text = re.sub(r"<\|?(?:tool_call|tool_response|channel|turn)\|?>(?:thought\n)?", "", text)
+                        if not text:
+                            continue
                     for kind2, text2 in (tags.feed(text) if (tags is not None and kind == "content") else [(kind, text)]):
                         (reasoning if kind2 == "reasoning" else content).append(text2)
                         on_delta(kind2, text2)
+                        stuck = stuck or guard.feed(kind2, text2)
                 more = {k: v for k, v in d.items() if k not in _KNOWN_DELTA and v not in (None, "", [], {})}
                 if more:
                     merge_extra(extra, more)
@@ -1437,10 +1891,17 @@ def llm_stream(base_url, api_key, payload, holder, on_delta):
                         slot["name"] += f["name"]
                     if f.get("arguments"):
                         slot["args"] += f["arguments"]
+                        stuck = stuck or guard.feed(tc.get("index", 0), f["arguments"], True, slot["name"] == "update_plan")
                     if slot["name"]:                # el modelo está escribiendo una acción: cuál y cuánto lleva
-                        on_delta("tool", "%s\t%d" % (slot["name"], len(slot["args"])))
+                        if slot["name"] == "run_tool" and not slot.get("real"):     # (cuál de verdad: ver far_note)
+                            m = re.search(r'"name"\s*:\s*"(\w+)"', slot["args"][:2000])
+                            slot["real"] = m.group(1) if m else ""
+                        on_delta("tool", "%s\t%d" % (slot.get("real") or slot["name"], len(slot["args"])))
                 if c.get("finish_reason"):
                     finish, ended = c["finish_reason"], True
+            if stuck and not ended:                       # repite lo mismo sin fin: no se espera a que agote el límite de salida
+                holder["cut"], finish = "loop", "cut"
+                break
         if plain and not (content or reasoning or tcs):   # contestó de una vez, sin flujo: un error dentro de un 200 o la respuesta entera
             try:
                 whole = json.loads("\n".join(plain))
@@ -1462,7 +1923,16 @@ def llm_stream(base_url, api_key, payload, holder, on_delta):
         for kind, text in (tags.flush() if tags is not None else []):
             (reasoning if kind == "reasoning" else content).append(text)
             on_delta(kind, text)
-        return {"content": "".join(content), "reasoning": "".join(reasoning), "tool_calls": [tcs[k] for k in sorted(tcs)],
+        said = "".join(content)
+        for slot in tcs.values():                          # la lista de tareas repetida treinta veces: se queda una de cada, sin rehacer nada
+            tidy = H.tidy_plan_args(slot["args"]) if slot["name"] == "update_plan" and (holder.get("cut") == "loop" or finish != "cut") else None
+            if tidy:
+                slot["args"] = tidy
+                if holder.get("cut") == "loop" and not any(H.loop_start(x["args"]) is not None for x in tcs.values() if x is not slot):
+                    holder["cut"], finish = None, "tool_calls"
+        if holder.get("cut") == "loop" and H.loop_start(said) is not None:
+            said = said[:H.loop_start(said)].rstrip()
+        return {"content": said, "reasoning": "".join(reasoning), "tool_calls": [tcs[k] for k in sorted(tcs)],
                 "finish": finish, "timings": timings, "usage": usage, "headers": heads, "extra": extra}
     finally:
         try:
@@ -1530,8 +2000,8 @@ def slot_decoded(port, key=""):
     """Tokens que lleva escritos el motor local en la respuesta en curso (0 = aún lee; None = no se sabe)."""
     try:
         slots = _local_get(port, "/slots", key)
-        if slots is None:
-            return None
+        if slots is None or len(slots) > 1:       # modelo compartido: no se sabe cuál es la de esta conversación, y contar lo que
+            return None                           # escribe un compañero como propio haría cortar una respuesta que va bien
         best = None
         for s in slots:
             if isinstance(s, dict) and s.get("is_processing"):
@@ -1561,7 +2031,7 @@ def text_then_call_apart(cfg):
     name = (cfg.get("external_model") or "") if external else (cfg.get("_model_title") or "")
     guess = bool(_GEMMA4.search(name))
     if external:
-        return guess
+        return cfg["_mate"]["split"] if cfg.get("_mate") else guess
     key = (int(cfg.get("llm_port") or 0), name)
     if key in _SPLIT_CACHE:
         return _SPLIT_CACHE[key]
@@ -1626,7 +2096,8 @@ def make_title(cfg, messages):
         kw, extra = local_think("low", cfg.get("_think_style") or "", None, cfg.get("_think_levels"))
         payload.update({"temperature": 0.3, "cache_prompt": False, "chat_template_kwargs": kw}, **extra)
     try:
-        return clean_title((ext_stream if external else llm_stream)(base, key, payload, {"_sid": cfg.get("_sid", "")}, lambda k, t: None)["content"])
+        holder = {"_sid": cfg.get("_sid", ""), "_aside": True, "_who": "aparte " + cfg.get("_sid", "") if shared(cfg, base, key) else ""}
+        return clean_title((ext_stream if external else llm_stream)(base, key, payload, holder, lambda k, t: None)["content"])
     except Exception:
         return ""
 
@@ -1691,20 +2162,33 @@ class Run:
         self._asked, self._made = [], []  # nombres de archivo que escribió el usuario en este turno, y los que creó el agente
         self._tainted = ""                # contenido de fuera que intentó dar órdenes (ver _external)
         self._deltas = 0                  # trozos de respuesta recibidos (si ya llegó algo, un error no se reintenta: se duplicaría)
+        self._miss_nudged = False         # ya se le dijo que falta un archivo que pidió el usuario (ver tools.asked_missing)
         self._claim_nudged = False        # ya se le dijo que lo que afirma haber hecho no existe (ver claimed_missing)
+        self._seen, self._counted, self._figures_nudged = [], False, False       # lo que devolvieron las herramientas en este turno, si hubo cuentas, y si ya se le dijo que daba cifras de la nada
+        self._apart_nudged = False        # ya se le dijo que algo se quedó en otro archivo (ver tools.left_apart)
+        self._due_nudged = False          # ya se le dijo que una cuenta no había salido (ver query_tables)
+        self._review, self._review_nudged = "", False  # lo que devolvió review_files en este turno, y si ya se le dijo que contestó con datos inventados
         self._cut_ids = set()             # acciones que llegaron cortadas por el límite de salida (no se ejecutan)
         self._cut_nudges = 0
         self._read_ev, self._ptps = 0.0, 0.0           # avance de lectura: último aviso y velocidad medida (tok/s)
         self._cuts = 0                                 # respuestas cortadas por generar sin producir nada visible
+        self._loops = 0                                # respuestas seguidas cortadas por repetir lo mismo sin fin
+        self._blanks, self._voids, self._void_last = 0, 0, False        # respuestas vacías: repeticiones seguidas, avisos dados y si el último paso fue uno
+        self._must_act = False                         # la próxima respuesta tiene que ser una acción (motor local o servidor propio)
         self._broken = 0                               # respuestas seguidas a las que se les cortó la conexión
+        self._falls, self._told_back = 0, 0.0          # veces seguidas que el motor se ha caído a mitad; cuándo se avisó en el chat
+        self._gone, self._first, self._eng = False, True, None      # ya se esperó y no volvió; primer paso del turno; qué motor lo atiende
         self._split = None                             # ¿texto y acción en mensajes separados? (se averigua una vez)
         # instrucciones fijas durante toda la CONVERSACIÓN (no solo la tarea): lo que cambia solo se fijó en su primer
         # mensaje y los cambios van en el mensaje nuevo; así el motor reutiliza lo ya leído de un mensaje al siguiente
         self._profile()
         self._freeze()
-        self.system = system_prompt(settings, self.s["_sys"])
+        self.system, self.opening = system_prompt(settings, self.s["_sys"]), opening(settings, self.s["_sys"])
         self.groups = list(self.s.get("tool_groups") or [])     # grupos de herramientas ya activos en esta conversación
-        self.tools = tool_schemas(settings, self.groups)
+        self.far = [g for g in self.s.get("tool_far") or [] if g in self.groups]      # de ellos, los que no están en la lista (ver far_note)
+        if self.far and not self._explained():
+            self.far = []
+        self._set_tools()
         self.sampling = self._sampling()
         self.t0 = time.time()
         self.inbox = []             # mensajes que el usuario escribe mientras trabaja: los ve en su próximo paso
@@ -1730,7 +2214,9 @@ class Run:
         self.s["_tools_how"] = c["_prof_fix"] = how
         self.ctx.max_out = self.prof["tool_output"]
         vis = can_see(c)                 # (de un servicio que no lo dice no se sabe: None, y entonces se le mandan)
-        self.ctx.extras.update(images=self.prof["per_action"], vision=vis if not external or not vis else
+        # ¿tiene ya el modelo este texto delante, en lo que devolvió otra herramienta? (si se recortó o se resumió, no)
+        self.ctx.extras["shown"] = lambda s: any(m["role"] == "tool" and isinstance(m.get("content"), str) and s in m["content"] for m in self.s["messages"])
+        self.ctx.extras.update(ask=self._apart(), images=self.prof["per_action"], vision=vis if not external or not vis else
                                API.card(c.get("external_url") or "", c.get("external_model") or "")["vis"])
         return changed
 
@@ -1740,12 +2226,23 @@ class Run:
         old, new = self.s.get("_sys"), [self.prof["project"], self.prof["map"]]
         keep = (old.get("size") or [6000, 160]) if isinstance(old, dict) else None        # (sin «size»: de antes de la 0.14)
         started = any(m.get("role") == "assistant" for m in self.s["messages"])      # (antes de contestar nada no hay qué conservar)
-        if keep and (keep == new or (started and keep[0] <= new[0])):
+        if keep and started and (keep == new or keep[0] <= new[0]):
             self._sys_now = volatile_parts(self.cfg, keep)            # con las mismas medidas, para comparar lo comparable
             return False
         self._sys_now = volatile_parts(self.cfg, new)
+        if old == self._sys_now == self.s.get("_sys_seen"):
+            return False
         self.s["_sys"], self.s["_sys_seen"] = dict(self._sys_now), dict(self._sys_now)
+        without_notes(self.s["messages"])
         return True
+
+    def _renew(self):
+        """Tras resumir la conversación el motor lo relee todo: los datos del principio se ponen al día ya, y no en el próximo mensaje. Si el usuario había
+        cambiado de carpeta, el aviso se iba con lo resumido y el agente seguía la tarea en la de antes."""
+        self.s.pop("_sys", None)
+        self.s.pop("_sys_seen", None)
+        self._freeze()
+        self.system, self.opening = system_prompt(self.cfg, self.s["_sys"]), opening(self.cfg, self.s["_sys"])
 
     def _relearn(self, ctx, text=""):
         """El modelo tiene otro contexto del que se creía: topes, herramientas e instrucciones, a su medida."""
@@ -1755,8 +2252,14 @@ class Run:
                 valid = {g for g, d in available_groups(self.cfg)}
                 self.groups += [g for g in detect_groups(text, self.cfg) if g in valid and g not in self.groups]
                 self.s["tool_groups"] = list(self.groups)
-            self.system = system_prompt(self.cfg, self.s["_sys"])
-            self.tools = tool_schemas(self.cfg, self.groups)
+            self.system, self.opening = system_prompt(self.cfg, self.s["_sys"]), opening(self.cfg, self.s["_sys"])
+            self.far = []
+            self._set_tools()
+            return
+        now = system_prompt(self.cfg, self.s["_sys"])            # lo que el servicio acaba de contar de su modelo (si ve imágenes) también cuenta
+        if now != self.system:
+            self.system = now
+            self._set_tools()
 
     # ---- mensajes escritos mientras trabaja (para corregirle sin pararlo)
     def queue(self, text):
@@ -1872,6 +2375,7 @@ class Run:
     QUIET_CUT = (250, 90)        # …y para cortar la primera vez (lo normal son huecos de 10-30 tokens)
     QUIET_CUT_AGAIN = (1500, 300)   # la segunda, mucho más margen (por si ese modelo entrega las acciones de golpe)
     WATCH_EVERY = 2.0            # segundos entre miradas al motor
+    WATCH_SHARED = 5.0           # …si lo usan varios: mira cada uno, y el motor tiene que pararse a contestar
     API_QUIET_SHOW = 20          # servicio por API: segundos sin que llegue nada para decirlo en el chat
     API_QUIET_CUT = 600          # …y para dar la petición por colgada
     OWN_QUIET_CUT = 3600         # un servidor propio puede estar leyendo un mensaje largo en un equipo lento: mucho más margen
@@ -1887,7 +2391,8 @@ class Run:
         t_mark = last_ev = 0.0
         quiet_cut = self.OWN_QUIET_CUT if external and API.is_local(self.cfg.get("external_url") or "") else self.API_QUIET_CUT
         limit = None if self.s.get("_quiet_ok") else (self.QUIET_CUT if self._cuts == 0 else self.QUIET_CUT_AGAIN)
-        while not done.wait(self.WATCH_EVERY):
+        while not done.wait(self.WATCH_SHARED if h.get("_who") else self.WATCH_EVERY):
+            who, kind = h.get("_who"), SEAT.ASIDE if h.get("_aside") else SEAT.TALK       # motor compartido: se mira la plaza de esta conversación, no la de un compañero
             if self.stop.is_set():               # «Parar» pudo llegar justo antes de que hubiera conexión que cortar
                 drop_connection(h)
                 return
@@ -1902,7 +2407,7 @@ class Run:
                     drop_connection(h)
                     return
                 continue
-            n = None if external else slot_decoded(port, self.cfg.get("_local_key") or "")
+            n = SEAT.written(h["_at"][0], h["_at"][1], who, kind) if who and h.get("_at") else None if external else slot_decoded(port, self.cfg.get("_local_key") or "")
             if n is None:
                 # Sin dato del motor. Un servicio por API piensa sin mostrarlo y entrega cada acción de una vez, así que es
                 # normal que calle minutos: se dice en el chat y, si pasa de lo que tardaría en escribir la respuesta más
@@ -1947,7 +2452,7 @@ class Run:
         return n * float(self.s.get("_ratio", 1.0))    # calibrado con los tokens reales que informa el servidor
 
     def _fixed_tokens(self):
-        return (len(self.system) + len(json.dumps(self.tools, ensure_ascii=False))) / 3.2 * float(self.s.get("_ratio", 1.0))
+        return (len(self.system) + len(self.opening) + len(json.dumps(self.tools, ensure_ascii=False))) / 3.2 * float(self.s.get("_ratio", 1.0))
 
     def _max_out(self, effort=None):
         """Tokens de salida que se piden en cada respuesta (con esfuerzo alto, el doble: el pensamiento también cuenta)."""
@@ -2084,7 +2589,7 @@ class Run:
         c = m.get("content")
         text = c if isinstance(c, str) else " ".join(p.get("text", "") for p in (c or []) if p.get("type") == "text")
         if m.get("tool_calls"):
-            text += " [acciones: %s]" % ", ".join(tc["function"]["name"] for tc in m["tool_calls"])
+            text += " [acciones: %s]" % ", ".join(real_call(tc)["function"]["name"] for tc in m["tool_calls"])
         if m["role"] == "tool":
             limit = 400
         if text.startswith("[Resumen"):
@@ -2117,10 +2622,119 @@ class Run:
         else:                                             # sin razonar: el resumen sale antes (en CPU cada token cuenta)
             kw, extra = local_think("low", self.cfg.get("_think_style") or "", None, self.cfg.get("_think_levels"))
             payload.update({"chat_template_kwargs": kw}, **extra)
+        self._seat(True)
         try:
             return ((ext_stream if external else llm_stream)(base, key, payload, self.holder, lambda k, t: None)["content"] or "").strip()
         except Exception:
             return ""
+
+    def _apart(self):
+        """Lo que necesita una herramienta para preguntar al modelo fuera de la conversación (review_files): cada pregunta va
+        sola, en blanco, y con el motor local la respuesta cumple un esquema JSON."""
+        from . import revision
+        cfg = self.cfg
+        external = cfg.get("llm_mode") == "external"
+        base = cfg["external_url"].rstrip("/") if external else "http://127.0.0.1:%d/v1" % int(cfg["llm_port"])
+        key = (cfg.get("external_key") if external else cfg.get("_local_key")) or ""
+        model = (cfg.get("external_model") or "local") if external else "local"
+        out = lambda n: 300 + 170 * n                    # cada dato: su valor, su cita y las comillas
+
+        def ask(messages, schema=None):
+            lend = cfg.get("_slot_lend") or cfg.get("_slot_other")
+            if callable(lend) and not external:          # el motor va a leer otra cosa: lo de la conversación se guarda para después
+                lend()
+            n = len(((schema or {}).get("properties") or {})) or 1
+            n += sum(5 if p.get("maxItems", 0) <= 8 else revision.EXTRA for p in ((schema or {}).get("properties") or {}).values() if p.get("type") == "array")
+            payload = {"model": model, "stream": True, "max_tokens": out(n), "messages": messages}
+            mate = external and cfg.get("_mate")         # el modelo que comparte otro equipo: las mismas ayudas que con el de este
+            if external:
+                payload["max_tokens"] += 2000            # margen por si razona
+                payload.update(API.effort_params(base, "low", model))
+            else:
+                kw, extra = local_think("low", cfg.get("_think_style") or "", None, cfg.get("_think_levels"))
+                payload.update({"chat_template_kwargs": kw}, **extra)
+            if mate or not external:
+                payload.update({"temperature": 0, "cache_prompt": True})
+                if mate or (cfg.get("_think_style") or "none") in ("toggle", "always"):
+                    payload["thinking_budget_tokens"] = 0          # hay modelos (Gemma 4 E4B) que a veces piensan aunque se les apague: 6 minutos en vez de 2
+                if schema:
+                    payload["response_format"] = {"type": "json_schema", "json_schema": {"name": "datos", "strict": True, "schema": schema}}
+            holder = {"stop": self.stop, "_sid": self.sid, "_aside": True, "_who": "aparte " + self.sid if shared(cfg) else ""}
+            line = type("Aparte", (), {"holder": holder})()
+            self._subs.append(line)                      # «Parar» corta también esta petición
+            try:
+                for i in range(len(RETRY_WAITS) + 1):
+                    try:
+                        res = (ext_stream if external else llm_stream)(base, key, payload, holder, lambda k, t: None)
+                        if res["finish"] != "broken" or res["content"].strip():
+                            break
+                        raise ConnectionResetError("la respuesta se cortó antes de empezar")
+                    except (LLMError, OSError) as e:
+                        passing = ERR.transient(e.status, e.body) if isinstance(e, LLMError) else external
+                        if (mate or not external) and i < len(RETRY_WAITS) and (_loading(e) or not isinstance(e, LLMError)):
+                            if not self._gone and self._engine_back(external, base):
+                                continue
+                            if self._gone:
+                                raise
+                        if self.stop.is_set() or not passing or i >= len(RETRY_WAITS):
+                            raise
+                        self.stop.wait(RETRY_WAITS[i])
+            finally:
+                self._subs.remove(line)
+            if external and (res.get("spent") or {}).get("usd") is not None:
+                self._spend_check()
+            return res["content"]
+
+        def look(path):
+            """Lo que pone en una foto, leído por el modelo. '' si no ve imágenes o no pudo (entonces vale el reconocimiento de texto)."""
+            try:
+                with open(path, "rb") as f:
+                    raw = f.read()
+                raw = raw if T.image_mime(raw) else T.to_png(raw) or raw
+                url = "data:%s;base64,%s" % (T.image_mime(raw, path), base64.b64encode(raw).decode())
+                got = ask([{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}, {"type": "text", "text":
+                           "Copia todo el texto que se ve en la imagen, tal cual y línea por línea, también lo escrito a mano. Solo el texto, sin comentarios."}]}])
+            except (LLMError, OSError, ValueError):
+                return ""
+            return re.sub(r"^```\w*\n|\n?```\s*$", "", (got or "").strip())
+
+        def chars(n):
+            """Cuánto documento cabe en una petición: el contexto menos las instrucciones, la respuesta y repetir la pregunta."""
+            free = int(cfg["n_ctx"]) - 2 * out(n + 5) - 900 - 60 * n
+            return int(max(3000, free * CAP.CHARS_PER_TOKEN * 0.85 / float(self.s.get("_ratio", 1.0))))
+        def request():
+            """Lo último que pidió el usuario, sin lo que Jayth le añade detrás."""
+            m = next((m for m in reversed(self.s["messages"]) if m["role"] == "user" and not m.get("_auto")), None)
+            c = m["content"] if m else ""
+            c = c if isinstance(c, str) else "\n".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+            return re.split(r"\n\n\[(?=[^\]\n]{3,90}:)", c)[0]
+        return {"fn": ask, "request": request, "look": look if can_see(cfg) else None, "chars": chars, "model": cfg.get("_model_title") or model, "workers": self.prof["helpers"]}
+
+    def _invented(self, text):
+        """Lo que la respuesta da por sacado de los documentos revisados y no sale en ninguna parte de la conversación."""
+        from . import revision
+        known, asked = [self._review], []
+        for m in self.s["messages"][:-1]:
+            c = m.get("content")
+            known += [str((x.get("function") or {}).get("arguments") or "") for x in m.get("tool_calls") or [] if (x.get("function") or {}).get("name") in ("review_files", "query_tables")]      # («entre hoy y el 1 de marzo»: son los límites que puso)
+            if m["role"] == "user" and not m.get("_auto"):
+                asked.append(c if isinstance(c, str) else "\n".join(p.get("text", "") for p in c or [] if isinstance(p, dict) and p.get("type") == "text"))
+            if m["role"] != "assistant" and not str(c).startswith("[Comprobación de Jayth]"):       # (el aviso nombra lo inventado: a la segunda ya parecía sabido)
+                known.append(c if isinstance(c, str) else "\n".join(p.get("text", "") for p in c or [] if isinstance(p, dict) and p.get("type") == "text"))
+        day = revision.today(asked[-1] if asked else "")
+        return revision.made_up(text, "\n".join(known), {day, datetime.date.today()} | revision.reaches("\n".join(asked), day))
+
+    def _loose_figures(self, text):
+        """Las cifras de la respuesta que no salen de ninguna herramienta ni las dijo el usuario."""
+        from . import revision
+        said = [m["content"] if isinstance(m["content"], str) else "\n".join(p.get("text", "") for p in m["content"] or [] if isinstance(p, dict) and p.get("type") == "text")
+                for m in self.s["messages"][:-1] if m["role"] != "assistant" and m.get("content") and not str(m["content"]).startswith("[Comprobación de Jayth]")]
+        return revision.loose_figures(text, "\n".join(said + self._seen)[-3_000_000:])
+
+    def _left_out(self, text):
+        from . import revision
+        miss = revision.unsaid(text, *(self.ctx.extras.get("review_odd") or ([], "")))      # (avisó de una que estaba bien, y de la mal sumada no dijo nada)
+        return revision.left_out(text, self.ctx.extras.get("review_lists") or []) + ([("Comprobado por Jayth", miss)] if miss else [])
 
     def _maybe_compact(self, base, key, force=False):
         """Antes de cada paso: si la conversación se acerca al tope de memoria del modelo, primero se recortan las salidas
@@ -2157,8 +2771,7 @@ class Run:
                 return changed
             self.s["messages"] = [{"role": "user", "_auto": True, "content": "[Resumen de la conversación anterior]\n" + summary + self._facts()},
                                   {"role": "assistant", "content": "Entendido. Continúo con ese contexto."}] + msgs[last_user:]
-            self.s.pop("_sys", None)                 # el motor releerá todo de todas formas: las instrucciones se
-            self.s.pop("_sys_seen", None)            # ponen al día en el próximo mensaje
+            self._renew()
         else:
             # 2) una sola tarea muy larga: se resumen sus primeros pasos y se conservan los últimos tal cual
             starts = [i for i in range(last_user + 1, len(msgs)) if msgs[i]["role"] == "assistant"]
@@ -2211,7 +2824,9 @@ class Run:
         base = self.cfg["external_url"].rstrip("/") if external else "http://127.0.0.1:%d/v1" % int(self.cfg["llm_port"])
         key = self.cfg.get("external_key") if external else self.cfg.get("_local_key") or ""
         try:
-            self._maybe_compact(base, key, force=True)
+            if self._maybe_compact(base, key, force=True):
+                self.far = []
+                self._set_tools()
         except Exception as e:
             self.emit({"t": "error", "text": tr("No pude resumir la conversación: %s") % e})
         finally:
@@ -2230,6 +2845,8 @@ class Run:
                     return msgs
         while self._estimate(msgs) > budget:              # 2) ultimo recurso: descartar lo mas antiguo, hasta el siguiente
             nxt = next((i for i in range(1, len(msgs)) if msgs[i]["role"] == "user"), None)    # mensaje del usuario
+            if nxt is not None and any(_CHANGED_HEAD in _plain(m.get("content")) for m in msgs[:nxt] if m["role"] == "user"):
+                self._lost_note = True      # con ellos se va el aviso de que cambió la carpeta o el día: van al principio (ver opening)
             if nxt is None:
                 break       # nunca el mensaje en curso ni lo que va detrás: antes se iba todo y el modelo solo recibía sus
             del msgs[:nxt]  # instrucciones (sin nada que responder); así, como mucho, el servicio dice que no cabe
@@ -2322,18 +2939,30 @@ class Run:
 
     def _wait(self, cid, minutes=0):
         """Espera la respuesta del usuario. Con `minutes`, si nadie responde en ese tiempo se da por denegada
-        («timeout») y el agente sigue con lo demás: un permiso no deja parado un trabajo largo sin nadie delante."""
+        («timeout») y el agente sigue con lo demás: un permiso no deja parado un trabajo largo sin nadie delante.
+        Mientras alguien está escribiendo la respuesta (typing) no se le corta."""
         ev = {"event": threading.Event(), "decision": None}
         self.pending[cid] = ev
         end = time.time() + minutes * 60 if minutes else None
         while not ev["event"].wait(0.3):
             if self.stop.is_set():
                 break
-            if end and time.time() > end:
+            if end and time.time() > max(end, ev.get("typing", 0) + 120):
                 ev["decision"] = "timeout"
                 break
         self.pending.pop(cid, None)
         return ev["decision"]
+
+    def _told(self, roles=("tool",)):
+        return "\n".join(m["content"] for m in self.s["messages"][-60:] if m.get("role") in roles and isinstance(m.get("content"), str))
+
+    def _lacking(self):
+        """Los archivos que pidió crear el usuario en su mensaje y que siguen sin existir."""
+        said = ((self.ctx.extras.get("ask") or {}).get("request") or str)()
+        try:
+            return T.asked_missing(said, self.ctx, self._told(("tool", "assistant")))
+        except OSError:
+            return []
 
     def _files_of(self, name, args):
         if name == "replace_in_files":               # los archivos que va a tocar (para poder deshacerlo): los mismos que cambiará
@@ -2344,9 +2973,29 @@ class Run:
         if name == "move_path":
             return [self.ctx.path(args.get("source", "")), self.ctx.path(args.get("dest", ""))]
         if args.get("path"):
-            p = self.ctx.path(args["path"])
+            p = T.written_to(name, self.ctx.path(args["path"]))
             return [p] + ([os.path.splitext(p)[0] + ".srt"] if name == "transcribe_audio" and args.get("srt") else [])
         return []
+
+    def _set_tools(self):
+        self.s["tool_far"] = list(self.far)
+        self.tools = tool_schemas(self.cfg, [g for g in self.groups if g not in self.far])
+
+    def _explained(self):
+        """¿Siguen en la conversación las instrucciones de las herramientas que no están en la lista? Al reintentar, editar o resumir se pueden perder, y al
+        salir del modo plan hay más de las que se explicaron."""
+        if not _rereads(self.cfg) or not on_demand(self.cfg):
+            return False
+        by = {s["function"]["name"] for s in all_schemas(self.cfg)}
+        said = "\n".join(m["content"] if isinstance(m.get("content"), str) else " ".join(str(p.get("text") or "") for p in m.get("content") or [] if isinstance(p, dict)) for m in self.s["messages"])
+        return all("\n- %s: " % n in said for g in self.far for n in _group_names(g, by) if n in by)
+
+    def _costly(self):
+        """¿Tardaría mucho el motor de este equipo en releer lo que lleva leído? Se mide con lo que tardó antes, no con una cifra por equipo."""
+        speed = float(self.s.get("_read_tps") or 0)
+        if not speed or not _rereads(self.cfg) or not on_demand(self.cfg):
+            return False
+        return (self._estimate(self.s["messages"]) + self._fixed_tokens()) / speed > FAR_SECONDS
 
     def _activate(self, groups):
         """Añade grupos de herramientas (al final de la lista: lo ya procesado por el modelo sigue valiendo). Devuelve los nuevos."""
@@ -2354,7 +3003,8 @@ class Run:
         if new:
             self.groups += new
             self.s["tool_groups"] = list(self.groups)
-            self.tools = tool_schemas(self.cfg, self.groups)
+            self.far = self.far + new if self._costly() else []
+            self._set_tools()
         return new
 
     def _use_tools(self, args):
@@ -2369,12 +3019,19 @@ class Run:
             return False, "Grupos desconocidos: %s. Disponibles: %s." % (", ".join(bad) or "(ninguno)", ", ".join(g for g, d in available_groups(self.cfg)))
         had = [g for g in dict.fromkeys(ok_g) if g in self.groups]
         new = self._activate(ok_g)
-        txt = ("Activadas: %s. Ya puedes usar sus herramientas." % ", ".join(new)) if new else "Esos grupos ya estaban activos."
+        txt = ("Activadas: %s. Ya puedes usar sus herramientas." % ", ".join(new)) if new else "Esos grupos ya estaban activos: úsalos ya."
+        near = [g for g in had if g not in self.far]
+        if near and not new:                            # un modelo pequeño vuelve a pedir lo que ya tiene
+            by = {s["function"]["name"] for s in self.tools}
+            txt += " En tu lista tienes %s." % ", ".join([n for g in near for n in _group_names(g, by) if n in by][:14])
         if new and had:                                 # que no parezca que los demás se ignoraron
             txt += " (Ya estaban activos: %s.)" % ", ".join(had)
         guides = [group_guide(g) for g in new if group_guide(g)]
         if guides:
             txt += "\n" + "\n".join(guides)
+        far = far_note([g for g in ok_g if g in self.far], self.cfg)
+        if far:
+            txt += "\n" + far
         if bad:
             txt += "\n(No existen: %s.)" % ", ".join(bad)
         return True, txt
@@ -2387,7 +3044,7 @@ class Run:
     def _name_of(self, call):
         """Nombre de la herramienta que pide el modelo, corregido si se parece a una de las que hay."""
         name = call["function"]["name"]
-        if name == "use_tools" or self._tool(name) is not None:
+        if name in ("use_tools", "run_tool") or self._tool(name) is not None:
             return name
         return closest_tool(name, [s["function"]["name"] for s in all_schemas(self.cfg)]) or name
 
@@ -2492,13 +3149,16 @@ class Run:
         if name == "use_tools":                         # activar grupos de herramientas (lo gestiona el bucle; no se muestra)
             self.emit({"t": "tool_call", "id": cid, "name": name, "args": args, "category": "agent", "approval": "auto"})
             return self._use_tools(args) + (None, {})
+        if name == "run_tool":                          # (con su nombre bien puesto ya no llega aquí: ver real_call)
+            self.emit({"t": "tool_call", "id": cid, "name": name, "args": args, "category": "agent", "approval": "auto"})
+            return False, "run_tool necesita name (el nombre de una herramienta) y params (un objeto con sus parámetros).", None, {}
         if tool is None:
             self.emit({"t": "tool_call", "id": cid, "name": name, "args": args, "category": "read", "approval": "auto"})
             near = difflib.get_close_matches(str(name).lower(), [s["function"]["name"] for s in all_schemas(self.cfg)
                                                                  if s["function"]["name"] != "delete_path"], 3, 0.6)      # (borrar no se sugiere)
             return False, "No existe ninguna herramienta «%s». %s" % (name, ("¿Quizá %s?" % " o ".join(near)) if near else
                                                                       "Usa una de las de tu lista."), None, {}
-        offered = {s["function"]["name"] for s in self.tools}
+        offered = {s["function"]["name"] for s in tool_schemas(self.cfg, self.groups)}
         if name not in offered:
             if name not in {s["function"]["name"] for s in all_schemas(self.cfg)}:   # desactivada en Ajustes, sin internet…
                 self.emit({"t": "tool_call", "id": cid, "name": name, "args": args, "category": tool["category"], "approval": "blocked"})
@@ -2508,6 +3168,7 @@ class Run:
         # (solo las herramientas propias: las de conectores tienen esquemas ajenos y más laxos)
         args, missing_args, extra_args = T.normalize_args(tool, args) if name in T.TOOLS else (args if isinstance(args, dict) else {}, [], [])
         args = coerce(args, tool["parameters"])
+        args, renamed = T.as_asked(name, args, self.ctx) if name in T.TOOLS else (args, "")
         # firma con todos los argumentos (antes, cortados a 2000 letras: dos write_file distintos con el mismo principio
         # contaban como el mismo). Solo cuenta como repetida si entre medias no se hizo nada: después de un clic, volver a
         # mirar es lo correcto, y después de editar, volver a pasar las pruebas también. Esperar no es repetir: de eso se
@@ -2528,10 +3189,17 @@ class Run:
             return False, ("Faltan parámetros obligatorios de %s: %s.%s Sus parámetros son: %s. Vuelve a llamarla con esos nombres exactos."
                            % (name, ", ".join(missing_args), (" Recibí estos, que no existen en ella: %s." % ", ".join(extra_args)) if extra_args else "",
                               T.describe_params(tool))), None, {}
+        broken = misshapen(args, tool["parameters"]) if name in T.TOOLS else ""
+        if broken:
+            self.fails_seen[sig] += 1
+            self.emit({"t": "tool_call", "id": cid, "name": name, "args": args, "category": tool["category"], "approval": "auto"})
+            return False, ("La acción llegó mal escrita y no se ha hecho nada: «%s» no trae lo que tiene que traer. Escríbela otra vez entera, seguida, sin saltos de línea ni sangrías entre los datos. "
+                           "Los parámetros de %s son: %s." % (broken, name, T.describe_params(tool))), None, {}
         note = ("\n[Nota de Jayth: %s no tiene %s (%s): se ignoró. Sus parámetros son: %s.]"
                 % (name, "el parámetro" if len(extra_args) == 1 else "los parámetros", ", ".join(extra_args), T.describe_params(tool))) if extra_args else ""
         if name != asked:
             note += "\n[Nota de Jayth: «%s» no existe aquí; usé %s, que hace eso.]" % (str(asked)[:60], name)
+        note += renamed
         for k in extra_args:
             args.pop(k, None)
         # --- herramientas del propio agente
@@ -2541,8 +3209,14 @@ class Run:
                 return False, ("Error: la pregunta no se entiende («%s»). Si de verdad necesitas preguntar algo, escríbela de "
                                "nuevo con palabras; si no, sigue con la tarea." % q[:60]), None, {}
             opts = [str(o) for o in (args.get("options") or [])][:6]
-            self.emit({"t": "question", "id": cid, "question": str(args.get("question", "")), "options": opts})
-            d = self._wait(cid)
+            wait_min = int(self.cfg.get("approval_timeout") or 0)      # como con los permisos: una pregunta no deja parada toda la noche una tarea larga
+            self.emit({"t": "question", "id": cid, "question": str(args.get("question", "")), "options": opts, "timeout": wait_min})
+            d = self._wait(cid, wait_min)
+            if d == "timeout":
+                self.emit({"t": "answer", "id": cid, "text": "", "late": True})
+                return True, ("Nadie respondió en %d minutos y la tarea no puede quedarse parada. Sigue con todo lo que no depende de la respuesta. En lo que sí "
+                              "depende, haz lo más prudente que se pueda corregir después: no inventes el dato que falta, y no borres ni envíes nada por tu cuenta. "
+                              "Al terminar, di al usuario qué hiciste con esto y repítele la pregunta." % wait_min), None, {}
             if not d or not d.startswith("answer:"):
                 self.emit({"t": "answer", "id": cid, "text": ""})
                 return False, "El usuario no respondió (detuvo la tarea).", None, {}
@@ -2652,8 +3326,11 @@ class Run:
                 except Exception:
                     pass
             if name == "update_plan":
-                self.s["plan"] = [{"content": str(i.get("content", "")), "status": str(i.get("status", "pending"))} for i in args.get("items") or []]
+                self.s["plan"] = [{"content": str(i.get("content", "")), "status": str(i.get("status", "pending"))} for i in H.tidy_plan([x for x in args.get("items") or [] if isinstance(x, dict)])]
                 self.emit({"t": "plan", "items": self.s["plan"]})
+            if name in ("query_tables", "create_document") and new:      # recién hecho el Excel, un modelo pequeño daba por hecho también el Word
+                lack = self._lacking()
+                note += "\n[De lo que pide el usuario, falta por crear: %s.]" % ", ".join(lack[:5]) if lack else ""
             if isinstance(r, dict):
                 if r.get("ui"):                          # datos para la interfaz (lienzo, archivos creados…)
                     extra.update(r["ui"])
@@ -2767,10 +3444,10 @@ class Run:
         if len(task) < 20:
             return False, ("Describe la subtarea con todo su contexto en 'task': el ayudante no ve esta conversación. Di qué debe "
                            "averiguar, dónde buscar y qué debe devolverte."), None, {}
-        other = self.cfg.get("_slot_other")
-        if callable(other):                          # motor local: lo que tenía leído de esta conversación se guarda y se recupera después
+        lend = self.cfg.get("_slot_lend") or self.cfg.get("_slot_other")
+        if callable(lend):                           # motor local: lo que tenía leído de esta conversación se guarda y se recupera después
             try:
-                other()
+                lend()
             except Exception:
                 pass
         mode = sub_mode(args.get("mode"))
@@ -2897,12 +3574,19 @@ class Run:
         if not d or ans.strip() == halt:
             self.stop.set()
 
+    def _seat(self, aside):
+        """De quién es la petición que viene, si el motor lo usan varios: cada ayudante es otro, y al acabar deja la plaza."""
+        who = ("ayudante %x " % id(self) if self.cfg.get("_sub") else "aparte " if aside else "") + self.sid
+        self.holder.update(_aside=aside, _who=who if shared(self.cfg) else "")
+
     def _call_llm(self, external, base, key, payload):
         """Pide la respuesta al modelo. Con un servicio por API, un error pasajero (saturado, demasiadas peticiones por
         minuto, fallo del servidor, se cortó antes de empezar a responder) se reintenta solo, esperando cada vez más (o lo
         que pida el servicio) y diciéndolo en el chat; antes la tarea se paraba con el error tal cual. Si ya había llegado
         parte de la respuesta no se reintenta (se duplicaría): queda el error y «Reintentar»."""
         fn = ext_stream if external else llm_stream
+        self._seat(bool(self.cfg.get("_sub")))
+        self.holder["_at"] = (base, key)
         tries = 0
         while True:
             n0 = self._deltas
@@ -2911,13 +3595,22 @@ class Run:
                 res = fn(base, key, payload, self.holder, self._delta)
                 if res["finish"] == "broken" and not (res["content"].strip() or res["reasoning"] or res["tool_calls"]):
                     raise ConnectionResetError("la respuesta se cortó antes de empezar")
+                self._gone = False
                 return res
-            except LLMError as e:
-                err, again = e, external and ERR.transient(e.status, e.body)
+            except LLMError as e:         # (el motor propio también, si se comparte: lo que falla es que ahora no hay sitio para todos)
+                err, again = e, (external or int(self.cfg.get("_lanes") or 1) > 1) and ERR.transient(e.status, e.body)
             except (socket.timeout, TimeoutError, ConnectionResetError, ConnectionAbortedError) as e:
                 if not external:
                     raise
                 err, again = e, True
+            # el modelo que comparte otro equipo se está encendiendo (o se cayó y vuelve): se espera a que esté, sin gastar intentos
+            if again and (not external or self.cfg.get("_mate")) and (_loading(err) or not isinstance(err, LLMError) and self._was_there(external)) and self._deltas == n0 and \
+                    not self.holder.get("cut") and self._falls < 4:
+                self._falls += 1
+                if not self._gone and self._engine_back(external, base):
+                    continue
+                if self._gone:                          # ya se esperó bastante: se dice, sin otra ronda de reintentos
+                    raise err
             if not again or tries >= len(RETRY_WAITS) or self.stop.is_set() or self._deltas != n0 or self.holder.get("cut"):
                 if isinstance(err, LLMError):
                     err.tries = tries
@@ -2936,6 +3629,37 @@ class Run:
                 time.sleep(0.2)
             if self.stop.is_set():
                 raise err
+
+    def _was_there(self, external):
+        """¿El motor estaba y se ha caído? Si un mensaje nuevo ni siquiera llega a conectar, es que está apagado: esperar minutos para decirlo no ayuda."""
+        on = self.cfg.get("_engine_on")
+        return not self._first or bool(self.holder.get("linked")) or not external and callable(on) and on() == "reviving"
+
+    ENGINE_GONE, ENGINE_LOAD, ENGINE_ASK, ENGINE_SETTLE = 240, 1800, 2.0, 10.0    # segundos que se espera a un equipo que no contesta y a un modelo que está cargando; cada cuánto se pregunta; lo que se le deja al volver
+
+    def _engine_back(self, external, base):
+        """El motor se cayó, o el equipo que comparte su modelo se fue un momento: ¿vuelve? Se espera a que conteste (un modelo grande tarda minutos en cargar)
+        para seguir donde iba. Antes, una caída de un minuto dejaba a medias el trabajo de una hora, y el de todos los que lo estuvieran usando."""
+        on, here, t0, lost = self.cfg.get("_engine_on"), self.cfg.get("_engine_here"), time.time(), False
+        seen = alive = t0
+        while not self.stop.is_set():
+            if not external and callable(here) and self._eng not in (None, here()):
+                break                                       # lo apagó el usuario o eligió otro modelo: no va a volver
+            code, now = API.health(base), time.time()
+            if code == 200:                                 # se están poniendo las instrucciones ya leídas: llegar antes es releerlas
+                while lost and time.time() - now < (self.ENGINE_SETTLE if external else 30) and not self.stop.is_set() and (external or callable(on) and on() == "reviving"):
+                    self.stop.wait(min(0.5, self.ENGINE_SETTLE))
+                return not self.stop.is_set()
+            seen, lost = now if code == 503 else seen, lost or code is None
+            alive = now if external or callable(on) and on() else alive
+            if now - t0 > self.ENGINE_LOAD or external and now - seen > self.ENGINE_GONE or now - alive > 5:
+                break
+            if now - self._told_back > 120 and now - t0 > 1:
+                self._told_back = now
+                self.emit({"t": "info", "text": tr("Se cortó la conexión con el modelo. Espero a que vuelva y sigo donde iba.") if lost else tr("Cargando el modelo…")})
+            self.stop.wait(self.ENGINE_ASK)
+        self._gone = not self.stop.is_set()
+        return False
 
     def _repair(self):
         """Si se corto a mitad, toda llamada a herramienta debe tener su respuesta para que el historial sea valido."""
@@ -2968,18 +3692,20 @@ class Run:
             guides = [group_guide(g) for g in new if group_guide(g)]
             if new:                                     # sus pautas van con el mensaje (no cambian las instrucciones fijas)
                 body += "\n\n[Herramientas activadas para esta tarea: %s]%s" % (", ".join(new), ("\n" + "\n".join(guides)) if guides else "")
+                far = far_note([g for g in new if g in self.far], self.cfg)
+                body += "\n" + far if far else ""
         edits = self._canvas_edits()
         if edits:                                       # el usuario cambió a mano algo del lienzo desde el último mensaje
             if on_demand(self.cfg) and "documentos" in {g for g, d in available_groups(self.cfg)}:
                 new = self._activate(["documentos"])
                 if new and group_guide("documentos"):
-                    body += "\n\n[Herramientas activadas para esta tarea: documentos]\n" + group_guide("documentos")
+                    body += "\n\n[Herramientas activadas para esta tarea: documentos]\n" + group_guide("documentos") + ("\n" + far_note(["documentos"], self.cfg) if "documentos" in self.far else "")
             body += ("\n\n[Aviso de Jayth: el usuario editó a mano en el lienzo %s. Si vas a cambiarlo, parte de esa versión "
                      "(read_canvas la lee).]" % ", ".join(edits))
         note = changes_note(self._sys_now, self.s.get("_sys_seen"))
         if note:                                        # la fecha, los archivos del proyecto o la memoria cambiaron
             body += note
-            self.s["_sys_seen"] = dict(self._sys_now)
+            was, self.s["_sys_seen"] = self.s.get("_sys_seen"), dict(self._sys_now)
         if (self.cfg.get("response_language") or "auto") == "auto":
             lang = guess_language(text)
             if lang and lang != "es":                   # en español ya están las instrucciones
@@ -3002,9 +3728,14 @@ class Run:
         self._failed = False
         self._asked, self._made = list(dict.fromkeys(os.path.basename(f.replace("\\", "/")) for f in _FILE_RX.findall(text or ""))), []
         self._tainted = self.cfg.get("_taint") or ""     # (un ayudante hereda la alarma de quien le encarga)
+        here = mentioned(text, self.ctx.workspace)       # un modelo pequeño preguntaba dónde está una carpeta que tenía delante
+        if here:
+            body += "\n\n[De lo que nombra el mensaje, en tu carpeta de trabajo está: %s]" % "; ".join(here)
         content = body if not image_names else [{"type": "text", "text": body}] + [{"type": "image_ref", "name": n} for n in image_names]
         # _attach: los adjuntos tal cual, para reintentar o editar sin arrastrar los avisos que Jayth añadió al mensaje
         msgs.append({"role": "user", "content": content, "_attach": attachments or ""})
+        if note:                                        # (al reintentar o editar este mensaje hay que volver a contárselo)
+            msgs[-1].update(_note=note, _was=was)
         uev = {"t": "user", "text": text, "images": list(image_names), "files": [l[4:].strip() for l in attachments.splitlines() if l.startswith("### ")]}
         if marker:                                      # p. ej. «plan»: el chat lo muestra como marca, no como mensaje tuyo
             uev["marker"] = marker
@@ -3017,13 +3748,18 @@ class Run:
         e = self.cfg.get("effort") or ""
         effort = e if e in ("low", "medium", "high", "max") else ("medium" if self.cfg.get("thinking") else "low")
         own_server = external and API.is_local(base)
+        if own_server:
+            if not self.cfg.get("external_model"):       # no dijo cuál: el que tenga ese servidor (sin nombre no se sabe ni su contexto)
+                self.cfg["external_model"] = self._own["external_model"] = API.first_model(base, key)
+            self.cfg["_mate"] = self._own["_mate"] = API.engine(base, key)
+        mate = self.cfg.get("_mate") if own_server else None
         if external:                # cuánto contexto y cuánta salida admite ese modelo: se le pregunta al servicio (una vez)
             try:
                 API.limits(base, key, self.cfg.get("external_model") or "", ask=True)
                 self._relearn(API.context(dict(self._own, _ctx_real=None)), text)
             except Exception:
                 pass
-        nudged = False
+        nudged = forced = False
         # Cuántos pasos: los que hagan falta mientras avance (Progress). El número es solo un seguro, o lo que puso el usuario
         steps = self.cfg["max_steps"] = self.prof["steps"]
         role = "sub" if self.cfg.get("_sub") else "main"
@@ -3035,18 +3771,23 @@ class Run:
                 if role == "sub" and step == steps - 1 and steps > 1 and not closing:      # su último paso es su informe
                     closing = True
                     self.s["messages"].append({"role": "user", "_auto": True, "content": CLOSE[role]})
-                self._maybe_compact(base, key)
+                if self._maybe_compact(base, key) and self.far:      # va a releerlo de todas formas: las de fuera, a la lista
+                    self.far = []
+                    self._set_tools()
                 msgs = self.s["messages"]
                 if self._deliver(msgs):                 # el usuario escribió mientras trabajaba: lo ve ahora
-                    nudged = False
+                    nudged = forced = False
                 self.emit({"t": "turn_start", "step": step + 1})
+                self._lost_note = False
                 sent = self._fit(self._to_llm())
                 payload = {"model": (self.cfg.get("external_model") or "local") if external else "local", "stream": True,
                            "stream_options": {"include_usage": True},
-                           "messages": [{"role": "system", "content": self.system}] + sent,
+                           "messages": [{"role": "system", "content": self.system}] + opened(sent, opening(self.cfg, self.s.get("_sys_seen")) or self.opening if self._lost_note else self.opening),
                            "max_tokens": self._out_for(sent, effort)}
-                now_eff, quick = effort, self._answer    # «Responde ya»: esta petición, sin pensar más
-                self._answer = 0
+                now_eff, quick, must = effort, self._answer, self._must_act      # «Responde ya»: esta petición, sin pensar más
+                self._answer, self._first = 0, step == 0
+                here = self.cfg.get("_engine_here")
+                self._eng = here() if callable(here) and not external else None
                 if quick and external and not (quick == 1 and API.provider(base) == "claude"):
                     now_eff = "low"                      # (Claude: a la primera se deja igual, que cambiarlo anula su caché)
                 if external:       # el esfuerzo, con el parámetro propio de cada servicio; la temperatura, solo a mano
@@ -3056,6 +3797,10 @@ class Run:
                         payload["messages"][0] = dict(payload["messages"][0], content=payload["messages"][0]["content"] + "\n\n" + hint)
                     if self.cfg.get("sampling", "auto") != "auto":
                         payload.update({"temperature": self.sampling["temperature"], "top_p": self.sampling["top_p"]})
+                    elif mate:         # el modelo de otro equipo: con lo que recomienda su laboratorio, como en el suyo
+                        payload.update(H.sampling_for("%s %s" % (payload["model"], mate["name"]), effort != "low") or {})
+                    if mate:
+                        payload.update({"cache_prompt": True, "return_progress": True})
                 else:              # parametros propios de llama.cpp (una API estricta podria rechazarlos)
                     payload.update({"temperature": self.sampling["temperature"], "top_p": self.sampling["top_p"]})
                 if not external:
@@ -3068,9 +3813,14 @@ class Run:
                     payload.update({"top_k": self.sampling["top_k"], "cache_prompt": True, "min_p": self.sampling["min_p"],
                                     "repeat_penalty": float(self.cfg.get("repeat_penalty", 1.0)), "chat_template_kwargs": kw}, **think_extra)
                     if int(self.cfg.get("seed", -1)) >= 0:
-                        payload["seed"] = int(self.cfg["seed"])
+                        payload["seed"] = int(self.cfg["seed"]) + self._loops + self._blanks      # (con la misma semilla volvería a lo mismo)
                     payload["return_progress"] = True       # cuánto lleva leído (el chat lo muestra mientras espera)
+                if self._loops and (mate or not external):   # acaba de perderse: esta vez, sin arriesgar
+                    payload["temperature"] = min(0.3, float(payload.get("temperature", 1.0)))
                 payload["tools"] = self.tools
+                if self._must_act:                           # la escribió como texto y no se entendió: ahora, de verdad
+                    payload["tool_choice"] = "required"
+                self._must_act = False
                 for k in ("cut", "cut_tokens", "quiet_max", "rx", "rx_n", "t_gen"):
                     self.holder.pop(k, None)
                 hook = self.cfg.get("_before_llm")
@@ -3082,7 +3832,8 @@ class Run:
                     if self.stop.is_set():               # recuperar la conversación en el motor puede tardar: «Parar» también vale aquí
                         break
                 self._phase = "wait"
-                self.holder["t_req"] = time.time()
+                self._seat(bool(self.cfg.get("_sub")))
+                self.holder.update(t_req=time.time(), _at=(base, key))
                 watched = threading.Event()
                 threading.Thread(target=self._watch, args=(external, watched), daemon=True).start()
                 try:
@@ -3090,6 +3841,13 @@ class Run:
                 except (ConnectionRefusedError, socket.timeout, OSError) as e:
                     watched.set()
                     self._flush()
+                    if self.stop.is_set():
+                        break
+                    if (mate or not external) and self._falls < 4 and not self._gone and self._was_there(external) and self._engine_back(external, base):
+                        self._falls += 1
+                        self._answer, self._must_act = quick, must         # (la misma petición otra vez)
+                        self.emit({"t": "assistant_end", "text": "", "drop": True})      # lo que llevaba escrito a medias lo vuelve a escribir
+                        continue
                     if self.stop.is_set():
                         break
                     if isinstance(e, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)) or \
@@ -3148,6 +3906,21 @@ class Run:
                         ("\nLo que llevabas pensado:\n" + thought) if thought else "")})
                     self.emit({"t": "info", "text": tr("Le pido que responda ya con lo que lleva pensado.")})
                     continue
+                if res["finish"] == "cut" and self.holder.get("cut") == "loop":        # repetía lo mismo sin fin
+                    self._loops += 1
+                    if res["content"].strip():
+                        msgs.append({"role": "assistant", "content": res["content"]})
+                    self.emit({"t": "assistant_end", "text": res["content"]})
+                    name = next((c["name"] for c in reversed(res["tool_calls"]) if c.get("name")), "")
+                    if self._loops > 2:
+                        self.emit({"t": "error", "text": tr("El modelo repite lo mismo sin fin y no consigue seguir. Pulsa «Reintentar»; si vuelve "
+                                                            "a pasar, prueba otro modelo.")})
+                        break
+                    msgs.append({"role": "user", "_auto": True, "content": NUDGE_LOOP % (" al escribir la acción «%s»" % name if name else "")})
+                    self.emit({"t": "nudge", "written": name, "loop": True})
+                    continue
+                self._loops = 0
+                self._falls = 0 if res["finish"] != "broken" else self._falls
                 if res["finish"] == "cut":              # escribía sin producir nada visible: se cortó y se le pide que siga
                     self._cuts += 1
                     text_out = res["content"]
@@ -3202,6 +3975,8 @@ class Run:
                         except ValueError:
                             c["function"]["arguments"] = json.dumps({"_cortado": c["function"]["arguments"][:300]}, ensure_ascii=False)
                 tm = res.get("timings") or {}
+                if (mate or not external) and int(tm.get("prompt_n") or 0) >= 64 and tm.get("prompt_ms"):
+                    self.s["_read_tps"] = round(1000.0 * tm["prompt_n"] / tm["prompt_ms"], 1)      # lo que tarda en leer: ver _costly
                 speed = self.cfg.get("_note_speed")
                 if callable(speed) and not external and int(tm.get("predicted_n") or 0) >= 32 and tm.get("predicted_per_second"):
                     speed(tm["predicted_per_second"])    # para que el menú del esfuerzo diga cuánto tardaría cada nivel
@@ -3222,6 +3997,17 @@ class Run:
                            "think_summary": bool(res.get("blocks") and (res.get("reasoning") or "").strip()) or None})
                 if external and spent.get("usd") is not None:
                     self._spend_check()
+                if not calls and not broken and res["finish"] not in ("length", "cut") and self.cfg.get("mode") != "plan" and not res.get("blocks"):
+                    rec = closing_call(text_out, tool_schemas(self.cfg, self.groups))     # la escribió entera como texto: se hace, con los permisos de siempre
+                    if rec and harmless(*rec[:2]):
+                        text_out = rec[2]
+                        calls = [{"id": "call_" + uuid.uuid4().hex[:12], "type": "function",
+                                  "function": {"name": rec[0], "arguments": json.dumps(rec[1], ensure_ascii=False)}}]
+                if not calls and not text_out.strip() and res["finish"] == "stop" and (mate or not external) and self._blanks < 2 and not closing:
+                    self._blanks += 1                   # Gemma 4 suelta a veces una marca de cierre y calla. Lo tiene todo leído: repetirlo cuesta un segundo
+                    self.emit({"t": "assistant_end", "text": ""})
+                    continue
+                self._blanks = 0
                 am = {"role": "assistant", "content": text_out}
                 if calls:
                     am["tool_calls"] = calls
@@ -3235,7 +4021,8 @@ class Run:
                     if res.get("extra"):
                         am["_x"] = res["extra"]
                 msgs.append(am)
-                self.emit({"t": "assistant_end", "text": text_out})
+                # (solo lo que se ve: si se cambiara también lo que se le devuelve, el motor volvería a leer la conversación)
+                self.emit({"t": "assistant_end", "text": tidy_answer(text_out, self.ctx.workspace, "\n".join([str(text or "")] + [m["content"] for m in msgs[-40:] if m.get("role") == "user" and not m.get("_auto") and isinstance(m.get("content"), str)]))})
                 if self._broken > 3:
                     self.emit({"t": "error", "text": tr("La conexión con el modelo se corta una y otra vez a mitad de la respuesta. Comprueba tu "
                                                         "conexión o el servidor y pulsa «Reintentar».")})
@@ -3254,23 +4041,34 @@ class Run:
                     written_tool_call(text_out, list(T.TOOLS) + [s["function"]["name"] for s in self.tools or []])
                 offer = bool(wrote) and offered_call(text_out, wrote)    # se la propone al usuario: no dice haberla hecho
                 if wrote and nudged and not offer:
-                    rec = parse_written_call(text_out, self.tools)
+                    rec = parse_written_call(text_out, tool_schemas(self.cfg, self.groups))
                     if rec:
                         calls = [{"id": "call_" + uuid.uuid4().hex[:12], "type": "function",
                                   "function": {"name": rec[0], "arguments": json.dumps(rec[1], ensure_ascii=False)}}]
                         am["tool_calls"] = calls                 # el mensaje ya está en el historial: que lleve la llamada
                         self.emit({"t": "recovered", "name": rec[0]})
+                self._must_act = not calls and (not external or own_server) and not offer and not forced and bool(wrote) and (nudged or harmless(wrote)) \
+                    and ends_in_call(text_out, wrote)
+                forced = forced or self._must_act            # una vez por mensaje del usuario
+                if self._must_act:
+                    nudged = False
                 written = None if calls or nudged else wrote
                 if written or (not calls and not nudged and self.cfg.get("mode") != "plan" and announced_action(text_out)):
                     nudged = True                   # una sola vez por mensaje del usuario
-                    msgs.append({"role": "user", "content": ((NUDGE_OFFER if offer else NUDGE_WRITTEN) % written) if written else NUDGE})
+                    msgs.append({"role": "user", "_auto": True, "content": ((NUDGE_OFFER if offer else NUDGE_WRITTEN) % written) if written else NUDGE})
                     self.emit({"t": "nudge", "written": written or "", "offer": offer})
                     continue
-                if not calls and not text_out.strip() and not nudged and res["finish"] != "length":
-                    nudged = True                   # respuesta vacía (gpt-oss tras una lista larga): se le pide que siga, una vez
-                    msgs.append({"role": "user", "content": NUDGE_EMPTY})
+                if not calls and not text_out.strip() and not self._void_last and self._voids < 4 and res["finish"] != "length":
+                    self._voids += 1                # respuesta vacía (gpt-oss tras una lista larga): se le pide que siga. Otra vez, solo si entretanto
+                    self._void_last = True          # avanzó: dejar a medias una tarea de una hora sin decir nada es lo peor que puede pasar
+                    msgs.append({"role": "user", "_auto": True, "content": NUDGE_EMPTY})
                     self.emit({"t": "nudge", "written": "", "empty": True})
                     continue
+                if not calls and not text_out.strip() and self._seen and res["finish"] != "length":
+                    closing = True                  # dos veces vacío con trabajo hecho: que al menos cuente cómo va
+                    msgs.append({"role": "user", "_auto": True, "content": CLOSE[role].replace(": sigues sin avanzar", "")})
+                    continue
+                self._void_last = False
                 if not calls and res["finish"] == "length" and text_out.strip() and self._cut_nudges < 2:
                     self._cut_nudges += 1           # se cortó a mitad de escribir: que siga (dos veces como mucho)
                     msgs.append({"role": "user", "_auto": True, "content": CUT_TEXT})
@@ -3279,7 +4077,7 @@ class Run:
                 if not calls:
                     if self.queued():                   # te escribió mientras acababa: sigue, con su mensaje
                         continue
-                    miss = [] if self.cfg.get("mode") == "plan" or self.cfg.get("_sub") else claimed_missing(text_out, self.ctx)
+                    miss = [] if self.cfg.get("mode") == "plan" or self.cfg.get("_sub") else claimed_missing(text_out, self.ctx, seen=self._told())
                     if miss:                            # dice haber creado archivos que no existen: se comprueba en el disco
                         shown = ", ".join("«%s»" % m for m in miss[:3])
                         if not self._claim_nudged:
@@ -3295,6 +4093,56 @@ class Run:
                         self.emit({"t": "info", "warn": True,
                                    "text": tr("Atención: el modelo dice haber creado %s, pero no existe en la carpeta de trabajo. Lo "
                                               "que afirma haber hecho en este turno no se hizo.") % shown})
+                    # «Archivos creados: Producción.xlsx y Respuestas.docx», y el segundo no estaba: lo que pidió crear el usuario se mira en el disco, lo diga o no
+                    lack = [] if miss or self.cfg.get("mode") == "plan" or self.cfg.get("_sub") or not self._made and asks_user(text_out) else self._lacking()
+                    if lack:
+                        shown = ", ".join("«%s»" % m for m in lack[:3])
+                        if not self._miss_nudged:
+                            self._miss_nudged = True
+                            by = " o ".join(dict.fromkeys("create_document" if re.search(r"(?i)\.(?:docx|pdf|pptx)$", m) else "query_tables o create_document" if m.lower().endswith(".xlsx") else "write_file" for m in lack))
+                            msgs.append({"role": "user", "_auto": True, "content": NUDGE_MISSING % (", ".join(lack[:5]), by)})
+                            self.emit({"t": "info", "text": tr("Falta crear %s: se lo recuerdo al modelo.") % shown})
+                            continue
+                        self.emit({"t": "info", "warn": True, "text": tr("Atención: pediste %s y no se ha creado.") % shown})
+                    due = self.ctx.extras.get("cuentas_sin_salir") or []
+                    if due and self._counted:           # contestó «no hace falta comprar nada» con esa cuenta sin hacer
+                        shown = ", ".join("«%s»" % n for n, _ in due[:3])
+                        if not self._due_nudged:
+                            self._due_nudged = True
+                            msgs.append({"role": "user", "_auto": True, "content": NUDGE_PENDING % "; ".join("«%s» (%s)" % (n, why[:300]) for n, why in due[:3])})
+                            self.emit({"t": "info", "text": tr("Una cuenta no había salido (%s): le pido al modelo que la arregle.") % shown})
+                            continue
+                        self.emit({"t": "info", "warn": True, "text": tr("Atención: esta cuenta no llegó a salir: %s. Lo que diga la respuesta sobre eso no está calculado.") % shown})
+                    book, apart = T.left_apart(self.ctx, ((self.ctx.extras.get("ask") or {}).get("request") or str)()) if self._counted and self.ctx.extras.get("tablas") and not self._apart_nudged and self.cfg.get("mode") != "plan" else ("", [])
+                    if apart:                           # lo que falta comprar, en un Excel que nadie pidió, y sin decirlo
+                        self._apart_nudged = True
+                        call = {"files": [os.path.basename(f) for f, _ in apart], "path": book, "queries": [{"sheet": t[:31].replace("_", " ").capitalize(), "sql": "SELECT * FROM %s" % t} for _, ts in apart for t in ts]}
+                        msgs.append({"role": "user", "_auto": True, "content": NUDGE_APART % (book, ", ".join(os.path.basename(f) for f, _ in apart), json.dumps(call, ensure_ascii=False))})
+                        self.emit({"t": "info", "text": tr("Parte del trabajo se quedó en %s y no en %s: le pido al modelo que lo reúna.") % (", ".join("«%s»" % os.path.basename(f) for f, _ in apart), book)})
+                        continue
+                    fake = self._invented(text_out) if self._review else []
+                    gone = self._left_out(text_out) if self._review and not fake and not self._review_nudged else []
+                    if gone:                            # de lo que pidió saber el usuario, se deja documentos
+                        self._review_nudged = True
+                        msgs.append({"role": "user", "_auto": True, "content": NUDGE_GONE % "; ".join("%s: %s" % (n, ", ".join(x)) for n, x in gone)})
+                        self.emit({"t": "info", "text": tr("La respuesta se dejaba %d documentos de las listas: le pido al modelo que la complete.") % sum(len(x) for _, x in gone)})
+                        continue
+                    if fake:                            # da fechas o nombres que no salen en ningún resultado: los documentos no dicen eso
+                        shown = ", ".join("«%s»" % m for m in fake[:3])
+                        if not self._review_nudged:
+                            self._review_nudged = True
+                            msgs.append({"role": "user", "_auto": True, "content": NUDGE_FAKE % ", ".join(fake[:8])})
+                            self.emit({"t": "info", "text": tr("La respuesta decía %s, que no sale en los documentos: le pido al modelo que la corrija.") % shown})
+                            continue
+                        self.emit({"t": "info", "warn": True, "text": tr("Atención: la respuesta nombra %s, que no sale en los documentos revisados. Fíate de la tabla.") % shown})
+                    loose = self._loose_figures(text_out) if self._counted and not fake else []
+                    if loose:                           # el programa solo dijo «completado» y la respuesta trae cifras: no las ha leído en ningún sitio
+                        if not self._figures_nudged:
+                            self._figures_nudged = True
+                            msgs.append({"role": "user", "_auto": True, "content": NUDGE_FIGURES % ", ".join(loose[:12])})
+                            self.emit({"t": "info", "text": tr("La respuesta daba cifras que no salen de ningún cálculo (%s): le pido al modelo que las mire.") % ", ".join(loose[:3])})
+                            continue
+                        self.emit({"t": "info", "warn": True, "text": tr("Atención: estas cifras de la respuesta no salen de ningún archivo ni cálculo: %s. Compruébalas.") % ", ".join(loose[:5])})
                     if not text_out.strip():
                         self.emit({"t": "info", "text": (tr("El modelo no escribió respuesta (se alcanzó el límite de tokens; sube «longitud máxima» o desactiva el pensamiento).")
                                                        if res["finish"] == "length" else tr("El modelo no escribió respuesta."))})
@@ -3303,10 +4151,12 @@ class Run:
                 self._step_room(sum(1 for c in calls if c["id"] not in self._cut_ids))
                 if any(c["id"] in self._cut_ids for c in calls):    # llegó cortada: no se hace a medias
                     cut = [c for c in calls if c["id"] in self._cut_ids]
-                    label = T.TOOL_LABELS.get(cut[0]["function"]["name"], cut[0]["function"]["name"])
+                    label = real_call(cut[0])["function"]["name"]
+                    label = T.TOOL_LABELS.get(label, label)
                     self.emit({"t": "info", "text": (tr("La acción «%s» llegó cortada porque falló la conexión y no se ejecutó: el modelo la repetirá.")
                                                      if broken else tr("La acción «%s» llegó cortada por el límite de salida y no se ejecutó: "
                                                                        "el modelo la repetirá en partes.")) % label})
+                calls = [real_call(c) for c in calls]           # (en la conversación queda como lo escribió el modelo)
                 for kind, group in self._batches(calls):
                     if self.stop.is_set():
                         done = ((c, None) for c in group)
@@ -3333,6 +4183,11 @@ class Run:
                             extra = dict(extra, images=names)    # la interfaz las muestra todas
                         self.emit(dict({"t": "tool_result", "id": call["id"], "ok": ok, "text": out, "image": name}, **extra))
                         msgs.append({"role": "tool", "tool_call_id": call["id"], "content": out if ok else "ERROR: " + out})
+                        if ok and isinstance(out, str):
+                            self._seen.append(out[:400_000])
+                            self._counted = self._counted or call["function"]["name"] in ("review_files", "query_tables") or call["function"]["name"] in ("run_command", "run_python") and "Documentos que ha dejado" in out
+                        if ok and (call["function"]["name"] == "review_files" or self._review and call["function"]["name"] == "query_tables"):
+                            self._review += "\n" + out
                         results.append((call["function"]["name"] + call["function"]["arguments"], ok, seen))
                 if images:
                     msgs.append({"role": "user", "_auto": True,

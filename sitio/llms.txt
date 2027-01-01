@@ -5,6 +5,8 @@
 - Interface in Spanish, English, Portuguese, French, German, Italian, Japanese and Simplified Chinese.
 - Models: downloads GGUF models from Hugging Face inside the app, uses local .gguf files, Ollama or LM Studio, self-hosted OpenAI-compatible servers (llama.cpp, vLLM, SGLang) on the local network or over Tailscale, or API models (Claude, Gemini, Kimi, OpenRouter and other OpenAI-compatible services).
 - Two modes: Chat for any task, and Jayth Code for projects (file explorer, editor, terminal and agent).
+- Batch document review: reads tens or hundreds of files (Word, Excel, PDF, scans, emails, images) one by one and writes an Excel file with one row per document, the source sentence for each value and doubtful values flagged. Table queries: joins and adds up Excel and CSV files itself, so a small model never copies numbers.
+- Sharing: one computer can serve its local model to several people on the same network at once (up to 8), always with a key.
 - Canvas and file viewer: preview web pages, documents and code the agent creates, and play audio and video; the user can edit, ask for changes and export to PDF, Word, HTML or PNG.
 - Voice, all local: dictation and audio transcription (Whisper), reading answers aloud and creating voice-overs in 8 languages, including the user's own cloned voice (ZONOS3, VoxCPM2, Kokoro); Microsoft Azure voices with the user's key are optional.
 - Media, all local: images (stable-diffusion.cpp), songs and instrumental music (YuE2, MiniMax Music 3) and MP4 videos that combine images, voice, music and subtitles.

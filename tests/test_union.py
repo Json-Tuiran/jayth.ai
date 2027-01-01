@@ -78,6 +78,20 @@ class Nombres(unittest.TestCase):
         self.assertEqual(nombre("voz.wav", "audios", "x", ".wav"), "voz.wav")
 
 
+class CodigoLimpio(unittest.TestCase):
+    def test_ningun_nombre_se_define_dos_veces(self):
+        """Un segundo «def spans» o «_NO = …» más abajo cambia lo que hacía el primero, sin avisar."""
+        import ast, glob
+        for p in sorted(glob.glob(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "jayth", "*.py"))):
+            seen, twice = {}, []
+            for n in ast.parse(open(p, encoding="utf-8").read()).body:
+                names = [n.name] if isinstance(n, (ast.FunctionDef, ast.ClassDef)) else [x.id for x in n.targets if isinstance(x, ast.Name)] if isinstance(n, ast.Assign) else []
+                uses = {x.id for x in ast.walk(n) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Load)}
+                twice += ["%s (líneas %d y %d)" % (x, seen[x], n.lineno) for x in names if x in seen and x not in uses]       # (X = f(X) la completa, no la pisa)
+                seen.update({x: n.lineno for x in names})
+            self.assertEqual([], twice, os.path.basename(p))
+
+
 class Conocimiento(unittest.TestCase):
     def test_el_indice_lee_todos_los_formatos_y_enteros(self):
         from jayth import conocimiento as KN

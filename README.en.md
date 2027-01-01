@@ -61,6 +61,8 @@ Each link downloads the latest version for that system. All versions and their n
 
 - **Uses your programs:** it reads the buttons and fields of any program, clicks, types and manages windows.
 - **Uses the web:** it has its own browser, always visible; you can step in at any time.
+- **Reviews hundreds of documents** (contracts, invoices, orders) and leaves an Excel file with every value and the sentence it came from.
+- **Sums from your tables:** it joins and adds up Excel and CSV files; Jayth does the maths from the files, not the model.
 - **Reads your documents,** scanned PDFs included, and searches the folders you choose by meaning.
 - **Your services, if you want:** Gmail, Google Drive, Calendar, Notion, Canva and more, with your account (you sign in on
   their page; Jayth never sees your password). Sending, publishing or spending credits always asks you first.
@@ -117,6 +119,7 @@ Nothing else to install: no Python, no dependencies.
 |---|---|---|
 | Windows 10/11 (64-bit) | [Jayth-Setup-x64.exe](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-Setup-x64.exe) | Open it and follow the wizard. It installs for your user, no admin rights needed. |
 | Windows, no install | [Jayth-windows-x64-portable.zip](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-windows-x64-portable.zip) | Unzip and open `Jayth.exe`. Data is stored next to the program (great for a USB drive). |
+| Windows, with winget | `winget install JeisonTuiran.Jayth` | Type it in a terminal. Microsoft reviews every version, so the latest one may take a few days to get there. |
 | macOS Apple Silicon (M1 or later) | [Jayth-macos-arm64.dmg](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-macos-arm64.dmg) | Open the `.dmg` and drag Jayth to Applications. |
 | macOS Intel | [Jayth-macos-x64.dmg](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-macos-x64.dmg) | Same as above. |
 | Linux x86_64 | [Jayth-linux-x86_64.AppImage](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-linux-x86_64.AppImage) | `chmod +x Jayth-*.AppImage` and open it. There is also a [`.tar.gz`](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-linux-x86_64.tar.gz). |

@@ -470,6 +470,8 @@ class ChatPanel(QWidget):
             if self._plan_late is not None:
                 self.plan_panel.set_items(self._plan_late, live=s is not None and s.run is not None)
                 self._plan_late = None
+            if s is not None and s.run is None:
+                self._plan_rest(s)
             self.stick = True
             self.pump()                                          # lo que haya llegado entretanto y el estado (ocupado, cola)
             QTimer.singleShot(0, lambda: self._settle(load, 0, -1))
@@ -746,6 +748,7 @@ class ChatPanel(QWidget):
             self.busy = busy
             if not busy:
                 self._stale()
+                self._plan_rest(s)
             self.sync()
             self.changed.emit()
         left = [] if busy else list(getattr(s, "leftover", None) or [])
@@ -842,6 +845,11 @@ class ChatPanel(QWidget):
             self.ctx_ring.set_value(int(ev.get("used") or 0), int(ev.get("max") or 0))
         elif t in ("trimmed", "compact_end"):
             pass
+        elif t == "assistant_end" and ev.get("drop"):       # se cayó el motor a mitad: lo que llevaba lo vuelve a escribir entero
+            if self.cur is not None:
+                self.cur.hide()
+                self.cur.deleteLater()
+                self.cur = None
         elif t == "assistant_end":
             if self.cur is None and ev["text"]:
                 self.cur = self.add(AssistantBlock(ev["ts"]))
@@ -858,7 +866,7 @@ class ChatPanel(QWidget):
                     if not self.cur.thought_only():   # solo pensó: su «Pensó 4 s ›» irá dentro de las acciones que siguen
                         self._end_steps()
                 self.cur = None
-        elif t == "tool_call" and ev["name"] in ("update_plan", "use_tools"):     # plan: en su panel; activar herramientas: interno
+        elif t == "tool_call" and ev["name"] in ("update_plan", "use_tools", "run_tool"):     # plan: en su panel; activar herramientas: interno
             pass                                        # se muestra en el panel del plan (evento «plan»)
         elif t == "plan":
             self._plan_items = list(ev.get("items") or [])
@@ -872,7 +880,7 @@ class ChatPanel(QWidget):
                 self.plan_panel.set_items(ev.get("items") or [], live=getattr(self, "_live", False))
         elif t == "question":
             self._seg_close()                           # espera tu respuesta: lo contado hasta aquí ya se puede escuchar
-            card = QuestionCard(ev, self.answer, live=getattr(self, "_live", False) or self.busy)
+            card = QuestionCard(ev, self.answer, live=getattr(self, "_live", False) or self.busy, on_typing=self.answering)
             self.questions[ev["id"]] = card
             self.add(card)
             self._end_steps()
@@ -887,7 +895,7 @@ class ChatPanel(QWidget):
                 if q.inputs.isVisible():
                     self.waiting = max(0, self.waiting - 1)
                     self._follow_again()
-                q.answered(ev.get("text", ""))
+                q.answered(ev.get("text", ""), ev.get("late"))
                 self.sync()
         elif t == "undo":
             for cid in ev.get("ids") or []:
@@ -923,7 +931,9 @@ class ChatPanel(QWidget):
                              "permisos de siempre.") % T.TOOL_LABELS.get(ev["name"], ev["name"])))
             self._end_steps()
         elif t == "nudge":                          # el modelo anunció una acción y no la hizo: Jayth se lo recordó
-            if ev.get("quiet") and ev.get("api"):   # el servicio por API dejó la petición colgada
+            if ev.get("loop"):                      # repetía lo mismo sin fin
+                self.add(note(tr("El modelo entró en bucle, repitiendo lo mismo sin fin; Jayth lo cortó y le pidió que lo haga de nuevo.")))
+            elif ev.get("quiet") and ev.get("api"):   # el servicio por API dejó la petición colgada
                 self.add(note(tr("El servicio estuvo varios minutos sin enviar nada; Jayth cortó la petición y le pidió al modelo que continúe.")))
             elif ev.get("quiet"):                   # escribía sin producir nada visible: se cortó
                 self.add(note(tr("El modelo se quedó escribiendo sin producir texto ni acción; Jayth lo interrumpió y le pidió que continúe.")))
@@ -1028,7 +1038,7 @@ class ChatPanel(QWidget):
                             r._undo_wired = True
                             r.b_undo.clicked.connect(lambda _=False, cid=ev["id"]: self.undo(cid))
                         self.turn_undo = True
-                if ev["ok"] and r.ev["name"] in ("write_file", "edit_file", "multi_edit", "create_document") and ev["ts"] > time.time() - 10:
+                if ev["ok"] and r.ev["name"] in ("write_file", "edit_file", "multi_edit", "create_document", "review_files", "query_tables") and ev["ts"] > time.time() - 10:
                     p = str((r.ev.get("args") or {}).get("path", ""))
                     if p:
                         self.file_written.emit(os.path.normpath(p if os.path.isabs(p) else os.path.join(self.workspace(), p)))
@@ -1530,6 +1540,11 @@ class ChatPanel(QWidget):
         if s:
             s.answer(cid, text)
 
+    def answering(self, cid):
+        s = self.session()
+        if s:
+            s.typing(cid)
+
     def undo(self, cid):
         s = self.session()
         if s and s.run is None:
@@ -1563,6 +1578,11 @@ class ChatPanel(QWidget):
             except RuntimeError:               # el widget ya se borró
                 pass
         self.steps = None
+
+    def _plan_rest(self, s):
+        """El turno no está en marcha: el plan, recogido si respondió (y no se detuvo, ni falló, ni te propone el plan)."""
+        last = [e["t"] for e in s.events[-4:]]
+        self.plan_panel.rest(last[-1:] == ["turn_end"] and not {"error", "info", "plan_ready"} & set(last))
 
     def _stale(self):
         for r in self.rows.values():
@@ -4483,6 +4503,8 @@ class Main(QMainWindow):
             if kind == "cpu":
                 self.toast(tr("La gráfica no pudo cargar el modelo (%s). Lo enciendo en el procesador: irá más lento, pero funciona.") % (note or "?"),
                            ms=15000, icon_name="est_aviso", color=C["warn"])
+            elif kind == "caida":
+                self.toast(tr("El modelo se cerró solo y lo he vuelto a encender. Lo que estaba a medias sigue donde iba."), ms=12000, icon_name="est_aviso", color=C["warn"])
             elif kind == "motor":
                 self.toast(tr("El modelo no arrancó con el motor recién actualizado: vuelvo al anterior (%s) y no se ofrecerá "
                               "otra vez esa versión.") % (note or "?"), ms=15000, icon_name="est_aviso", color=C["warn"])

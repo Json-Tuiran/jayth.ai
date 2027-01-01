@@ -118,6 +118,27 @@ class LoDichoFrenteALoHecho(unittest.TestCase):
         open(os.path.join(CTX.workspace, "hecho.py"), "w").close()
         self.assertEqual(A.claimed_missing("Creé `hecho.py`.", CTX), [])
 
+    def test_los_nombres_con_espacios_se_leen_enteros(self):
+        # «Cuentas por pagar.xlsx» estaba, y bien: se leía «pagar.xlsx», se le decía que no existía y el modelo volvía a hacerlo todo
+        from jayth import agent as A
+        fuera = tempfile.mkdtemp(prefix="jayth otra carpeta ")
+        for d, n in ((CTX.workspace, "Cuentas por pagar.xlsx"), (CTX.workspace, "Balance (final).docx"), (CTX.workspace, "resumen.xlsx"), (fuera, "Informe de enero.pdf"), (fuera, "notas.txt")):
+            open(os.path.join(d, n), "w").close()
+        for dicho in ("He generado el archivo `Cuentas por pagar.xlsx` con lo pedido.", "He generado el archivo Cuentas por pagar.xlsx.", "He creado **Cuentas por pagar.xlsx** y Balance (final).docx.",
+                      "He guardado todo.\n\nArchivos creados:\n- CUENTAS POR PAGAR.xlsx\n- «Balance (final).docx»", "He guardado el Excel en `%s`." % os.path.join(CTX.workspace, "Cuentas por pagar.xlsx"),
+                      "He guardado el Excel en %s." % os.path.join(CTX.workspace, "Cuentas por pagar.xlsx"), "He creado “lo que pediste en resumen.xlsx”.",
+                      "He guardado el archivo en %s (resumen.xlsx)." % CTX.workspace, "He guardado el archivo en %s [resumen.xlsx]." % CTX.workspace,
+                      "He guardado el archivo en %s con el nombre 'resumen.xlsx'." % CTX.workspace, "He creado resumen.xlsx. Los siguientes se llamarán `Informe de {mes}.xlsx` y he creado `Factura [cliente].pdf`.",
+                      "He guardado `%s` y %s." % (os.path.join(fuera, "Informe de enero.pdf"), os.path.join(fuera, "notas.txt"))):
+            self.assertEqual(A.claimed_missing(dicho, CTX), [], dicho)
+        self.assertEqual(A.claimed_missing("He guardado Informe de enero.pdf y notas.txt.", CTX, seen="Creado: %s\nCreado: %s" % (os.path.join(fuera, "Informe de enero.pdf"), os.path.join(fuera, "notas.txt"))), [])
+        self.assertEqual(A.claimed_missing("He guardado el resultado en %s con el nombre notas.txt, “lo que pediste en notas.txt”." % fuera, CTX, seen="Creado: %s" % os.path.join(fuera, "notas.txt")), [])
+        # y lo que de verdad falta se dice con su nombre
+        self.assertEqual(A.claimed_missing("He guardado el archivo en %s (ventas.csv)." % CTX.workspace, CTX), ["ventas.csv"])
+        self.assertEqual(A.claimed_missing("He creado `Cuentas por cobrar.xlsx` y Cuentas por pagar.xlsx.", CTX), ["Cuentas por cobrar.xlsx"])
+        self.assertEqual(A.claimed_missing("He creado `python juego.py` y `uno.py y dos.py`.", CTX), ["juego.py", "uno.py", "dos.py"])
+        self.assertEqual(A.claimed_missing("He guardado Informe de enero.pdf.", CTX, seen="No existe Informe de enero.pdf"), ["enero.pdf"])
+
 
 class PermisosRecordados(unittest.TestCase):
     """«Siempre en esta conversación» y «Permitir siempre»: lo que el usuario ya permitió no se vuelve a preguntar, pero

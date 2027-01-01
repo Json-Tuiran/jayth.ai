@@ -43,7 +43,7 @@ def fmt_secs(s):
 # ---------------------------------------------------------------- qué está haciendo
 TOOL_ICON = {
     "read_file": "acc_examinar", "read_document": "acc_examinar", "list_dir": "act_carpeta_abierta", "search_files": "acc_buscar",
-    "write_file": "acc_nuevo", "create_document": "acc_nuevo", "edit_file": "acc_renombrar", "multi_edit": "acc_renombrar",
+    "write_file": "acc_nuevo", "create_document": "acc_nuevo", "review_files": "acc_examinar", "query_tables": "acc_examinar", "edit_file": "acc_renombrar", "multi_edit": "acc_renombrar",
     "move_path": "act_carpeta", "delete_path": "acc_eliminar",
     "run_command": "cod_terminal", "command_output": "cod_terminal", "stop_command": "trans_detener", "run_python": "pan_editor_codigo",
     "web_search": "herr_espacio_mundo", "web_fetch": "herr_espacio_mundo", "download_file": "acc_descargar",
@@ -66,7 +66,7 @@ def tool_icon(name):
     return "hub_conectar" if str(name or "").startswith("mcp__") else TOOL_ICON.get(name, "acc_ajustes")
 
 
-_KIND = {"write_file": "write", "edit_file": "write", "multi_edit": "write", "create_document": "write", "move_path": "write",
+_KIND = {"write_file": "write", "edit_file": "write", "multi_edit": "write", "create_document": "write", "review_files": "write", "query_tables": "write", "move_path": "write",
          "delete_path": "write", "show_canvas": "write", "edit_canvas": "write", "read_canvas": "read", "generate_image": "write", "search_knowledge": "read",
          "run_command": "run", "run_python": "run", "command_output": "run", "stop_command": "run",
          "read_file": "read", "read_document": "read", "list_dir": "read", "search_files": "read",
@@ -400,6 +400,26 @@ _CODE = {".py", ".pyw", ".js", ".ts", ".tsx", ".jsx", ".json", ".html", ".htm", 
          ".gd", ".log", ".vue", ".kt", ".swift", ".dart", ".r"}
 
 
+def _u16(s):
+    """Lo que ocupa un texto en el documento de Qt, que cuenta un emoji como dos."""
+    return len(s.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def short_path(path, base=None):
+    """Cómo se enseña una ruta: la de la carpeta de trabajo, desde ella; otra muy larga, con sus dos últimos nombres. La ruta
+    completa sigue al pasar el ratón, en el menú y al copiar."""
+    full = os.path.normpath(path)
+    if base:
+        root = os.path.normpath(base)
+        a, b = os.path.normcase(full), os.path.normcase(root)
+        if a == b:
+            return os.path.basename(full) or path
+        if a.startswith(b.rstrip("\\/") + os.sep):
+            return full[len(root.rstrip("\\/")) + 1:]
+    parts = full.split(os.sep)
+    return os.sep.join([parts[0], "…"] + parts[-2:]) if len(full) > 60 and len(parts) > 4 else path
+
+
 def _ico_name(path):
     if rutas.kind(path) == "dir":
         return "act_carpeta"
@@ -412,7 +432,7 @@ class RichText(TextView):
     botón de copiar; un clic en la ruta abre un menú (abrir, mostrar en la carpeta, copiar)."""
 
     def __init__(self, size="10.5pt"):
-        self._links, self._seen, self._asked = [], {}, None
+        self._links, self._short, self._seen, self._asked = [], {}, {}, None
         super().__init__("", "md", size=size)
         self.highlighted.connect(self._hover)
 
@@ -469,7 +489,7 @@ class RichText(TextView):
 
     def _linkify(self):
         doc = self.document()
-        self._links = []
+        self._links, self._short = [], {}
         host = host_of(self)
         base = None
         if host is not None:
@@ -490,12 +510,12 @@ class RichText(TextView):
                             p = self._code_path(t, base)
                             if p:
                                 lead = len(t) - len(t.lstrip())
-                                spans.append((pos + lead, pos + len(t.rstrip()), p))
+                                spans.append((pos + lead, pos + _u16(t.rstrip()), p, t.strip()))
                         else:
                             for m in _ABS.finditer(t):
                                 p = os.path.expanduser(m.group(0))
                                 if self._exists(p) or self._exists(os.path.dirname(p)):
-                                    spans.append((pos + m.start(), pos + m.end(), p))
+                                    spans.append((pos + _u16(t[:m.start()]), pos + _u16(t[:m.end()]), p, m.group(0)))
                     it += 1
             b = b.next()
         if not spans:
@@ -504,12 +524,19 @@ class RichText(TextView):
             col = C["faint"] if name == "acc_copiar" else C["acc"]
             doc.addResource(QTextDocument.ImageResource, QUrl("jico:" + name), pix(name, col, 26).toImage())
         plain = QTextCharFormat()
-        for start, end, p in reversed(spans):          # de atrás hacia delante: las posiciones anteriores no se mueven
+        for start, end, p, said in reversed(spans):    # de atrás hacia delante: las posiciones anteriores no se mueven
             i = len(self._links)
             self._links.append(p)
             c = QTextCursor(doc)
             c.setPosition(start)
             c.setPosition(end, QTextCursor.KeepAnchor)
+            label = short_path(p, base) if os.path.isabs(os.path.expanduser(said)) and self._exists(p) else said
+            if label != p and len(label) < len(said):
+                c.insertText(label, c.charFormat())
+                end = start + _u16(label)
+                c.setPosition(start)
+                c.setPosition(end, QTextCursor.KeepAnchor)
+                self._short[i] = label
             f = QTextCharFormat()
             f.setAnchor(True)
             f.setAnchorHref("jpath:%d" % i)
@@ -564,10 +591,30 @@ class RichText(TextView):
                 QToolTip.showText(QCursor.pos(), tr("%s\nClic: abrir, mostrar en la carpeta o copiar") % p, self)
 
     def createMimeDataFromSelection(self):
-        """Al copiar texto seleccionado, sin los iconos ni los espacios finos de las rutas."""
-        src = super().createMimeDataFromSelection()
+        """Al copiar texto seleccionado, sin los iconos ni los espacios finos de las rutas, y con las rutas enteras."""
+        text = super().createMimeDataFromSelection().text()
+        if self._short:
+            doc = QTextDocument()
+            QTextCursor(doc).insertFragment(self.textCursor().selection())
+            found, b = [], doc.begin()
+            while b.isValid():
+                it = b.begin()
+                while not it.atEnd():
+                    f = it.fragment()
+                    href = f.charFormat().anchorHref() if f.isValid() else ""
+                    if href.startswith("jpath:") and f.text() == self._short.get(int(href[6:])):
+                        found.append((f.position(), f.length(), self._link_path(href)))
+                    it += 1
+                b = b.next()
+            for pos, n, p in reversed(found):
+                c = QTextCursor(doc)
+                c.setPosition(pos)
+                c.setPosition(pos + n, QTextCursor.KeepAnchor)
+                c.insertText(p)
+            if found:
+                text = doc.toPlainText()
         md = QMimeData()
-        md.setText(src.text().replace("\ufffc", "").replace("\u2009", ""))
+        md.setText(text.replace("\ufffc", "").replace("\u2009", ""))
         return md
 
 

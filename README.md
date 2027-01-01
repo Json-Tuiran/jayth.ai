@@ -57,6 +57,8 @@ Cada enlace baja directamente la última versión para ese sistema. Todas las ve
 
 - **Usa tus programas:** lee los botones y campos de cualquier programa, hace clic, escribe y maneja ventanas.
 - **Usa la web:** tiene un navegador propio que ves en todo momento; puedes intervenir cuando quieras.
+- **Revisa cientos de documentos** (contratos, facturas, pedidos) y deja un Excel con cada dato y la frase de donde sale.
+- **Cuentas con tus tablas:** cruza y suma Excel y CSV; la cuenta la hace Jayth leyendo los archivos, no el modelo.
 - **Lee tus documentos,** también los PDF escaneados, y busca por significado en las carpetas que elijas.
 - **Tus servicios, si quieres:** Gmail, Google Drive, Calendar, Notion, Canva y más, con tu cuenta (inicias sesión en su
   página; Jayth no ve tu contraseña). Enviar, publicar o gastar créditos siempre te lo pregunta.
@@ -114,6 +116,7 @@ No hace falta instalar Python ni nada más.
 |---|---|---|
 | Windows 10/11 (64 bits) | [Jayth-Setup-x64.exe](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-Setup-x64.exe) | Ábrelo y sigue el asistente. Se instala para tu usuario, sin permisos de administrador. |
 | Windows, sin instalar | [Jayth-windows-x64-portable.zip](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-windows-x64-portable.zip) | Descomprime y abre `Jayth.exe`. Guarda los datos junto al programa (ideal para un USB). |
+| Windows, con winget | `winget install JeisonTuiran.Jayth` | Escríbelo en una terminal. Microsoft revisa cada versión, así que la última puede tardar unos días en llegar ahí. |
 | macOS Apple Silicon (M1 o posterior) | [Jayth-macos-arm64.dmg](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-macos-arm64.dmg) | Abre el `.dmg` y arrastra Jayth a Aplicaciones. |
 | macOS Intel | [Jayth-macos-x64.dmg](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-macos-x64.dmg) | Igual que el anterior. |
 | Linux x86_64 | [Jayth-linux-x86_64.AppImage](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-linux-x86_64.AppImage) | `chmod +x Jayth-*.AppImage` y ábrelo. También hay un [`.tar.gz`](https://github.com/Json-Tuiran/jayth.ai/releases/latest/download/Jayth-linux-x86_64.tar.gz). |
@@ -337,6 +340,7 @@ jayth/
   settings_ui.py        ajustes · wizard.py: asistente y gestor de modelos
   agent.py              bucle del agente (API compatible con OpenAI; claude.py: API nativa de Claude)
   capacidad.py          límites de cada modelo: pasos, salida, imágenes, lecturas en paralelo y ayudantes
+  plazas.py             el sitio de cada persona en el motor cuando varias comparten el modelo
   permisos.py           qué acciones piden permiso y por qué
   harness.py            arnés: contexto, memoria, deshacer, procesos, MCP
   tools.py              herramientas (control_posix.py: control del PC en macOS/Linux)

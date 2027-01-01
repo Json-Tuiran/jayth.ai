@@ -100,6 +100,8 @@ def kind(status, body=""):
         return "busy" if _BUSY.search(text) else "rate"
     if s in (503, 529) or (s in (500, 502, 504) and _BUSY.search(text)):
         return "busy"
+    if s == 500 and "Context size has been exceeded" in text:      # llama.cpp compartido: entre todos llenaron su memoria. En cuanto
+        return "busy"                                              # alguien termine queda sitio: se espera y se repite
     if s in (408, 425, 500, 502, 504, 520, 521, 522, 523, 524):
         return "server"
     if s == 404 or _MODEL.search(text):

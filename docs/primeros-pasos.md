@@ -7,6 +7,7 @@ Una guía corta para empezar, sin conocimientos técnicos. *English: [getting-st
 Jayth es un asistente de IA que **trabaja en tu ordenador**: no solo responde, también hace cosas. Por ejemplo:
 
 - «Con estos Excel de ventas, hazme un informe en Word con gráficos y dime qué producto deja más margen.»
+- «Revisa los contratos de esta carpeta y haz un Excel con cuándo termina cada uno y cuáles se renuevan solos.»
 - «Transcribe esta reunión y saca una lista de tareas con sus responsables.»
 - «Prepara un vídeo corto para anunciar mi negocio, con mi voz y música.»
 - «Crea una página web para mi negocio y enséñamela.»

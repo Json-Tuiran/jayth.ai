@@ -192,6 +192,55 @@ def _post(url, body, timeout):
 
 
 _SLOTS = {}                # (dirección, modelo) → peticiones que ese servidor propio atiende a la vez
+_ENGINES = {}              # dirección → (cuándo se preguntó, {"split", "name"} o None)
+
+
+def _note_engine(url, props):
+    tpl = props.get("chat_template") if isinstance(props, dict) else None
+    e = None
+    if tpl and isinstance(tpl, str) and "default_generation_settings" in props:
+        name = props.get("model_alias") or os.path.basename(str(props.get("model_path") or "").replace("\\", "/"))
+        e = {"split": "<|tool_call>call:" in tpl, "name": str(name or "")}
+    _ENGINES[(url or "").rstrip("/")] = (time.time(), e)
+    return e
+
+
+def engine(url, key=""):
+    """Si un servidor propio es llama.cpp (el modelo que comparte otro Jayth, casi siempre): {"split": ¿su plantilla quiere el texto y
+    la acción por separado?, "name": el modelo}; None si es otra cosa. Con él valen las mismas ayudas que con el motor de este
+    equipo; sin ellas, quien usa el modelo de otro trabajaba peor que su dueño. Pregunta al servidor: fuera de la interfaz."""
+    u = (url or "").rstrip("/")
+    if not is_local(u) or provider(u) != "selfhosted":
+        return None
+    t, e = _ENGINES.get(u) or (0, None)
+    if time.time() - t < 600:
+        return e
+    try:
+        return _note_engine(u, _get(re.sub(r"/v1/?$", "", u) + "/props", key, 4))
+    except Exception:
+        return e
+
+
+def health(url):
+    """Qué contesta el motor (llama.cpp) de esa dirección: 200 (listo), 503 (cargando el modelo) o None (no hay nadie)."""
+    try:
+        conn, prefix, via = connection(re.sub(r"/v1/?$", "", (url or "").rstrip("/")) + "/health", 4)
+        try:
+            conn.request("GET", prefix + "/health", headers=dict(via))
+            return conn.getresponse().status
+        finally:
+            conn.close()
+    except Exception:
+        return None
+
+
+def first_model(url, key=""):
+    """El modelo que tiene un servidor propio, para quien dejó el nombre en blanco ('' si no lo dice)."""
+    try:
+        d = _get((url or "").rstrip("/") + "/models", key, 4)
+        return next((str(x["id"]) for x in d.get("data") or [] if isinstance(x, dict) and x.get("id")), "")
+    except Exception:
+        return ""
 
 
 def slots(url, model=""):
@@ -238,6 +287,8 @@ def fetch_own(url, key, model, timeout=4):
             out["vis"] = j["type"] == "vlm"
     elif p == "selfhosted":                        # llama.cpp (también el modelo que comparte otro Jayth)
         j = ask(lambda: _get(root + "/props", key, timeout)) or {}
+        if j:
+            _note_engine(url, j)
         n = (j.get("default_generation_settings") or {}).get("n_ctx") or j.get("n_ctx")
         if n:
             out["ctx"] = int(n)

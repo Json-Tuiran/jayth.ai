@@ -1,6 +1,6 @@
 # Zona del agente: no perder trabajo, conversaciones, modelos y servicios, el bucle del agente y sus permisos. Un servidor
 # falso hace de modelo (con los cortes, errores y silencios de los de verdad). Sin pantalla, sin internet y sin modelos.
-import os, sys, json, time, atexit, shutil, socket, tempfile, threading, unittest
+import os, sys, json, time, atexit, shutil, socket, struct, tempfile, threading, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 if not os.environ.get("JAYTH_HOME"):
@@ -10,7 +10,7 @@ os.environ.setdefault("JAYTH_LANG", "es")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from jayth import (core, paths, osys, harness as H, agent as A, apis as API, claude as CL, capacidad as CAP, consumo, errores,      # noqa: E402
-                   ajuste, gguf, hardware as HW, provision as P, tools as T)
+                   ajuste, gguf, hardware as HW, provision as P, relocate, tools as T)
 
 GB = 1 << 30
 TMP = tempfile.mkdtemp(prefix="jayth_agente_t_")
@@ -24,6 +24,7 @@ def tearDownModule():
 
 
 def carpeta():
+    os.makedirs(TMP, exist_ok=True)             # (otro archivo de pruebas que también la usa pudo borrarla al acabar)
     return tempfile.mkdtemp(dir=TMP)
 
 
@@ -107,6 +108,9 @@ class Guion(BaseHTTPRequestHandler):
                     if paso.get("late"):
                         ch({"reasoning_content": "… "})
                     time.sleep(0.02)
+            for d in paso.get("goteo") or []:           # la respuesta trozo a trozo, como llega de verdad
+                ch(d)
+                srv.goteo += 1
             if paso.get("texto"):
                 ch({"content": paso["texto"]})
             for i, (nombre, args) in enumerate(paso.get("acciones") or []):
@@ -116,8 +120,13 @@ class Guion(BaseHTTPRequestHandler):
                 ev(paso["error"])
             if paso.get("corta"):                       # la conexión se cae sin haber dicho que terminaba
                 return
+            if paso.get("revienta"):                    # el motor se cierra de golpe: ni siquiera se despide
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii" if os.name != "nt" else "hh", 1, 0))
+                self.close_connection = True
+                os.close(self.connection.detach()) if os.name != "nt" else socket.close(self.connection.detach())
+                return
             ch({}, paso.get("fin") or ("tool_calls" if paso.get("acciones") else "stop"))
-            ev({"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 20}})
+            ev(dict({"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 20}}, **({"timings": paso["tiempos"]} if paso.get("tiempos") else {})))
             ev(b"[DONE]")
         except OSError:
             pass
@@ -128,7 +137,7 @@ class Servidor:
         self.s = ThreadingHTTPServer(("127.0.0.1", 0), Guion)
         self.s.daemon_threads = True
         self.s.guion, self.s.pedidos, self.s.gets, self.s.rutas, self.s.cierra = list(guion), [], [], dict(rutas or {}), threading.Event()
-        self.s.claves = []
+        self.s.claves, self.s.goteo = [], 0
         threading.Thread(target=self.s.serve_forever, args=(0.02,), daemon=True).start()
         self.puerto = self.s.server_address[1]
         self.url = "http://127.0.0.1:%d/v1" % self.puerto
@@ -171,6 +180,237 @@ class ConModelo(Ajustes):
 
     def resultados(self, s):
         return [m for m in s.data["messages"] if m["role"] == "tool"]
+
+
+class ElNombreQuePideLaPersona(ConModelo):
+    def test_no_se_queda_en_un_temporal(self):
+        """«Produccion_temp.xlsx» va directo a Produccion.xlsx, también en el aviso y en Deshacer, y lo que luego diga del temporal vale para ese."""
+        q = {"files": ["Ventas.csv"], "path": "Produccion_temp.xlsx", "queries": [{"sheet": "Total", "sql": "SELECT producto, SUM(venta) AS total FROM ventas GROUP BY producto"}]}
+        self.servidor({"acciones": [("query_tables", q)]}, {"acciones": [("read_document", {"path": "Produccion_temp.xlsx"})]}, {"texto": "Listo: Pan 15 y Torta 20."})
+        escribe(os.path.join(self.trabajo, "Ventas.csv"), "Producto,Venta\nPan,10\nTorta,20\nPan,5\n")
+        s, avisos = self.corre("Crea Produccion.xlsx con el total de cada producto de Ventas.csv")
+        self.assertEqual(["Produccion.xlsx", "Ventas.csv"], sorted(os.listdir(self.trabajo)))
+        uno, dos = self.resultados(s)[:2]
+        self.assertIn("el usuario pide Produccion.xlsx, así que está guardado con ese nombre", uno["content"])
+        self.assertNotIn("en la próxima llamada pon path", uno["content"])
+        self.assertIn("Torta", dos["content"])
+        pasos = [e for e in avisos if e.get("t") == "tool_call"]
+        self.assertEqual(["Produccion.xlsx"] * 2, [os.path.basename(e["args"]["path"]) for e in pasos])
+        self.assertTrue(H.undo(s.id, pasos[0]["id"]))
+        self.assertEqual(["Ventas.csv"], os.listdir(self.trabajo))
+
+
+class ElMotorSeCae(ConModelo):
+    """Del ensayo de la oficina: el motor se cerró y las tres personas se quedaron con el trabajo a medias."""
+    ROTO = {"goteo": [{"reasoning_content": "Voy a…"}, {"content": "Esto se queda a med"}], "revienta": True}
+
+    def cae(self, *guion, salud=(None, 503, 200), **mas):
+        srv = self.servidor(*guion, **mas)
+        vuelve = iter(salud)
+        for q in (mock.patch.object(API, "engine", lambda b, k="": {"split": False, "name": "gemma"}), mock.patch.object(API, "health", lambda b: next(vuelve, salud[-1])),
+                  mock.patch.object(A.Run, "ENGINE_GONE", 1), mock.patch.object(A.Run, "ENGINE_ASK", 0.01), mock.patch.object(A.Run, "ENGINE_SETTLE", 0.01)):
+            q.start()
+            self.addCleanup(q.stop)
+        return srv
+
+    def test_quien_usa_el_modelo_de_otro_espera_y_sigue(self):
+        srv = self.cae({"acciones": [("list_dir", {"path": "."})]}, self.ROTO, {"texto": "Terminado."})
+        s, avisos = self.corre("Mira la carpeta")
+        self.assertEqual("Terminado.", s.data["messages"][-1]["content"])
+        self.assertEqual([], [e for e in avisos if e["t"] == "error"])
+        self.assertNotIn("a med", json.dumps(s.data["messages"]))                       # lo que llevaba escrito lo vuelve a escribir entero
+        self.assertEqual([True], [e["drop"] for e in avisos if e.get("drop")])            # …y en el chat no queda el trozo de antes
+        self.assertEqual(srv.pedidos[1]["messages"], srv.pedidos[2]["messages"])        # la misma petición: no se rehace nada de lo hecho
+
+    def test_se_espera_a_que_cargue(self):
+        """Un modelo grande tarda en cargar más que todos los reintentos juntos (99 s): se espera a que esté."""
+        carga = {"http": 503, "cuerpo": {"error": {"message": "Loading model", "type": "unavailable_error", "code": 503}}}
+        srv = self.cae(carga, {"texto": "Terminado."}, salud=(503,) * 40 + (200,))
+        s, avisos = self.corre("Hola")
+        self.assertEqual("Terminado.", s.data["messages"][-1]["content"])
+        self.assertEqual([], [e["text"] for e in avisos if e["t"] == "error" or "Reintento" in str(e.get("text"))])
+
+    def test_si_no_vuelve_se_dice(self):
+        self.cae({"acciones": [("list_dir", {"path": "."})]}, self.ROTO, salud=(None,))
+        s, avisos = self.corre("Mira la carpeta", espera=30)
+        self.assertIn("Se cortó la conexión con el modelo", [e for e in avisos if e["t"] == "error"][-1]["text"])
+
+    def test_la_revision_de_documentos_tambien_espera(self):
+        dato = json.dumps({"total": {"cita": "Total 500", "valor": 500}})
+        self.cae({"acciones": [("review_files", {"files": ["*.txt"], "path": "R.xlsx", "fields": [{"name": "Total", "type": "numero", "ask": "¿Cuál es el total?"}]})]}, dict(self.ROTO, goteo=[]), {"texto": dato}, {"texto": "Listo: 500."})
+        escribe(os.path.join(self.trabajo, "a.txt"), "Factura de Aceros\nTotal 500\n")
+        s, avisos = self.corre("Saca el total de cada documento")
+        self.assertIn("500", self.resultados(s)[0]["content"])
+        self.assertTrue(os.path.isfile(os.path.join(self.trabajo, "R.xlsx")))
+
+    def test_el_motor_se_vuelve_a_encender_solo(self):
+        class Proc:
+            args = ["llama-server", "--spec-type", "ngram-mod"]
+
+            def __init__(self, code):
+                self.code = code
+
+            def poll(self):
+                return self.code
+        cfg = dict(core.SET.snapshot(), llama_exe="motor.exe", backend="cpu", llm_mode="local")
+        self.pon(llm_mode="local")
+        for code, veces in ((3, 1), (0xC0000409, 1), (-6, 1), (0, 0), (1, 0), (-9, 0)):      # (0: se cerró bien; 1 y -9: lo cerró alguien)
+            m = core.LLM()
+            m.log = os.path.join(carpeta(), "llama.log")
+            escribe(m.log, 'GGML_ASSERT(add_ok && "batch must be large enough to hold the sampled and draft tokens") failed')
+            m.proc = Proc(code)
+            with mock.patch.object(m, "start") as enciende:
+                m._guard(m.proc, cfg, m.turn)
+                self.assertEqual(veces, enciende.call_count, code)
+            self.assertEqual(bool(veces), os.path.isfile(m.log + ".caida"))
+            self.assertEqual(bool(veces), bool(m._no_spec))                             # la segunda vez, sin adelantar fichas
+        m._stopping = m.proc = Proc(3)                                                  # lo apagó el usuario
+        with mock.patch.object(m, "start") as enciende:
+            m._guard(m.proc, cfg, m.turn)
+            m._stopping = None
+            for _ in range(6):                                                          # se cae una y otra vez: a la cuarta se deja
+                m.proc = Proc(3)
+                m._guard(m.proc, cfg, m.turn)
+        self.assertEqual(core.LLM.CRASHES, enciende.call_count)
+        self.assertFalse(m.reviving)
+
+    def motor(self):
+        """Un LLM que enciende de verdad un programa: uno de mentira, que se queda esperando."""
+        for q in getattr(self, "_quita", ()):               # (lo de la vuelta anterior)
+            q.stop()
+        self._quita = []
+        m, exe = core.LLM(), os.path.join(carpeta(), "modelo.gguf")
+        escribe(exe, "x")
+        m.log = os.path.join(carpeta(), "llama.log")
+        self.pon(llm_mode="local", llama_exe=sys.executable, backend="cpu", llm_port=1, share_model=False)
+        self.nacidos = []
+        real = core.subprocess.Popen
+
+        def nace(cmd, **kw):
+            p = real([sys.executable, "-c", "import time; time.sleep(60)"], stdout=core.subprocess.DEVNULL, stderr=core.subprocess.DEVNULL, stdin=core.subprocess.DEVNULL)
+            self.nacidos.append(p)
+            self.addCleanup(lambda: (p.kill(), p.wait(5)))
+            return p
+        for q in (mock.patch.object(core.subprocess, "Popen", nace), mock.patch.object(core, "active_model", lambda c=None: {"path": exe, "name": "x"}), mock.patch.object(m, "command", lambda cfg, share=False: ["x"]),
+                  mock.patch.object(relocate, "files_ok", lambda m: True), mock.patch.object(m, "_watch_load", lambda *a: None), mock.patch.object(m, "_free_port", lambda p: p), mock.patch.object(m, "_health", lambda p: None),
+                  mock.patch.object(core.osys, "kill_tree", lambda pid: [p.kill() for p in self.nacidos if p.pid == pid])):
+            q.start()
+            self._quita.append(q)
+        return m
+
+    def tearDown(self):
+        for q in getattr(self, "_quita", ()):
+            q.stop()
+
+    def test_nunca_queda_uno_encendido_sin_dueno(self):
+        """Se cae, y mientras se vuelve a encender solo, la persona cierra Jayth o elige otro modelo."""
+        for luego in ("apaga", "cambia"):
+            for espera in (0.02, 0.15, 0.3):
+                m = self.motor()
+                m.start()
+                viejo, cfg = m.proc, core.SET.snapshot()
+                viejo.kill()
+                viejo.wait(5)
+                with mock.patch.object(m, "_health", lambda p: time.sleep(0.2)), mock.patch.object(viejo, "poll", lambda: 3):
+                    h = threading.Thread(target=m._guard, args=(viejo, cfg, m.turn))
+                    h.start()
+                    time.sleep(espera)
+                    m.stop()
+                    if luego == "cambia":
+                        m.start()
+                    h.join(10)
+                vivos = [p for p in self.nacidos if p.poll() is None]
+                self.assertEqual([m.proc] if luego == "cambia" else [], vivos, (luego, espera))
+                m.stop()
+                self.assertEqual([], [p for p in self.nacidos if p.poll() is None], (luego, espera))
+
+    def test_mientras_vuelve_no_se_ofrece_encenderlo(self):
+        m = core.LLM()
+        self.pon(llm_mode="local", llm_port=1)
+        m._health = lambda port: None
+        self.assertEqual("off", m.status()["state"])
+        m.reviving = True
+        self.assertEqual("loading", m.status()["state"])
+
+    def espera_local(self, salud, sigue, aqui=(1, 8080), eng=(1, 8080)):
+        """Lo que hace Run._engine_back con el motor de este equipo, con un reloj de mentira. Devuelve (volvió, se rindió, segundos)."""
+        r = mock.Mock(spec=[])
+        t = [1000.0]
+        r.cfg, r.stop, r._eng, r._told_back, r.emit, r._gone = {"_engine_on": lambda: sigue(t[0] - 1000), "_engine_here": lambda: aqui}, mock.Mock(), eng, 0, lambda e: None, False
+        r.stop.is_set, r.stop.wait = lambda: False, lambda s: t.__setitem__(0, t[0] + s)
+        for k in ("ENGINE_GONE", "ENGINE_LOAD", "ENGINE_ASK", "ENGINE_SETTLE"):
+            setattr(r, k, getattr(A.Run, k))
+        with mock.patch.object(API, "health", lambda b: salud(t[0] - 1000)), mock.patch.object(A.time, "time", lambda: t[0]):
+            vuelve = A.Run._engine_back(r, False, "http://127.0.0.1:8080/v1")
+        return vuelve, r._gone, t[0] - 1000
+
+    def test_no_se_rinde_justo_cuando_volvia(self):
+        """Pasa de la gráfica al procesador: durante dos segundos no hay motor, pero ya viene."""
+        vuelve, _, seg = self.espera_local(lambda s: 200 if s > 14 else None, lambda s: not 8 < s < 11)
+        self.assertTrue(vuelve)
+        self.assertLess(seg, 20)
+
+    def test_no_espera_lo_que_no_va_a_volver(self):
+        self.assertEqual((False, True), self.espera_local(lambda s: None, lambda s: False)[:2])                       # se cayó y no se enciende: a los pocos segundos
+        self.assertLess(self.espera_local(lambda s: None, lambda s: False)[2], 10)
+        self.assertEqual((False, True, 0), self.espera_local(lambda s: 200, lambda s: True, aqui=(2, 8080)))           # eligió otro modelo a mitad
+        self.assertEqual((False, True, 0), self.espera_local(lambda s: None, lambda s: True, aqui=(1, 8081)))          # el motor está en otro puerto
+
+    def test_un_equipo_apagado_se_dice_enseguida(self):
+        """Mensaje nuevo a un equipo que ya no está: antes eran cinco rondas de cuatro minutos."""
+        self.cae(salud=(None,))
+        with mock.patch.object(A, "ext_stream", side_effect=TimeoutError("timed out")), mock.patch.object(A, "RETRY_WAITS", (0, 0)), \
+                mock.patch.object(A.Run, "_engine_back", side_effect=AssertionError("no hay que esperar")):
+            s, avisos = self.corre("Hola")
+        self.assertIn("No puedo conectar", [e for e in avisos if e["t"] == "error"][-1]["text"])
+
+    def test_se_espera_una_sola_vez(self):
+        self.cae({"acciones": [("list_dir", {"path": "."})]}, self.ROTO, self.ROTO, self.ROTO, salud=(None,))
+        veces = []
+        real = A.Run._engine_back
+        with mock.patch.object(A.Run, "_engine_back", lambda r, *a: (veces.append(1), real(r, *a))[1]):
+            s, avisos = self.corre("Mira la carpeta", espera=30)
+        self.assertEqual(1, len(veces))
+        self.assertIn("Se cortó la conexión", [e for e in avisos if e["t"] == "error"][-1]["text"])
+
+    def test_la_revision_espera_a_que_cargue(self):
+        carga = {"http": 503, "cuerpo": {"error": {"message": "Loading model", "type": "unavailable_error", "code": 503}}}
+        dato = json.dumps({"total": {"cita": "Total 500", "valor": 500}})
+        self.cae({"acciones": [("review_files", {"files": ["*.txt"], "path": "R.xlsx", "fields": [{"name": "Total", "type": "numero", "ask": "¿Cuál es el total?"}]})]}, carga, {"texto": dato}, {"texto": "Listo: 500."}, salud=(503,) * 30 + (200,))
+        escribe(os.path.join(self.trabajo, "a.txt"), "Factura de Aceros\nTotal 500\n")
+        s, avisos = self.corre("Saca el total de cada documento", espera=15)
+        self.assertIn("500", self.resultados(s)[0]["content"])
+
+
+class LoQuePidioYNoEsta(ConModelo):
+    PIDE = "Crea Totales.xlsx con el total de cada producto de Ventas.csv. Crea también Respuestas.docx con un mensaje para cada cliente."
+    Q = ("query_tables", {"files": ["Ventas.csv"], "path": "Totales.xlsx", "queries": [{"sheet": "Total", "sql": "SELECT producto, SUM(venta) AS total FROM ventas GROUP BY producto"}]})
+    DICE = "**Archivos creados:**\n* **`Totales.xlsx`**: los totales.\n* **`Respuestas.docx`**: los mensajes.\n\n¿Quién es el cliente que falta?"
+
+    def prepara(self, *guion):
+        srv = self.servidor({"acciones": [self.Q]}, *guion)
+        escribe(os.path.join(self.trabajo, "Ventas.csv"), "Producto,Venta\nPan,10\nTorta,20\nPan,5\n")
+        return srv
+
+    def test_no_se_da_por_terminado_sin_el_archivo(self):
+        self.prepara({"texto": self.DICE}, {"acciones": [("create_document", {"path": "Respuestas.docx", "content": "# Mensajes\n\nHola, Ana."})]}, {"texto": "Ya están los dos archivos."})
+        s, avisos = self.corre(self.PIDE)
+        self.assertIn("falta por crear: Respuestas.docx", self.resultados(s)[0]["content"])      # se lo recuerda al hacer el primero
+        self.assertNotIn("falta por crear", self.resultados(s)[1]["content"])
+        self.assertTrue(os.path.isfile(os.path.join(self.trabajo, "Respuestas.docx")))
+        self.assertTrue(any("Falta crear «Respuestas.docx»" in str(e.get("text")) for e in avisos))
+        self.assertFalse(any(e.get("warn") for e in avisos))
+
+    def test_si_insiste_se_dice(self):
+        self.prepara({"texto": self.DICE}, {"texto": self.DICE})
+        _, avisos = self.corre(self.PIDE)
+        self.assertTrue(any(e.get("warn") and "pediste «Respuestas.docx» y no se ha creado" in e["text"] for e in avisos))
+
+    def test_si_pregunta_antes_de_empezar_se_le_deja(self):
+        srv = self.servidor({"texto": "¿Qué mensaje quieres para cada cliente?"})
+        s, avisos = self.corre("Crea Respuestas.docx con un mensaje para cada cliente")
+        self.assertEqual(1, len([p for p in srv.pedidos if p.get("tools")]))
+        self.assertFalse(any("Respuestas.docx" in str(e.get("text")) for e in avisos if e.get("t") == "info"))
 
 
 # =====================================================================================================================
@@ -415,7 +655,7 @@ class Flujo(ConModelo):
         s, _ev = self.corre("escribe a.txt")
         self.assertEqual(os.listdir(self.trabajo), [])
         self.assertIn("No se ejecutó", self.resultados(s)[0]["content"])
-        self.assertEqual(len(srv.pedidos), 2)              # y el modelo sigue: la repite o contesta
+        self.assertEqual(len(srv.pedidos), 3)              # y el modelo sigue: la repite o contesta; y si el archivo sigue sin estar, se le recuerda
 
     def test_corte_con_la_accion_entera_tampoco_se_ejecuta(self):
         self.servidor({"acciones": [("write_file", {"path": "a.txt", "content": "parece entero"})], "corta": True}, rutas=PROPS)
@@ -429,6 +669,23 @@ class Flujo(ConModelo):
         s, _ev = self.corre("lee a.txt")
         self.assertTrue(any("contenido" in m["content"] for m in self.resultados(s)))
         self.assertLessEqual(len(srv.pedidos), 5)
+
+    def test_una_accion_que_llega_deshecha_se_dice_claro(self):
+        # tal cual la escribió Gemma 4: antes, «No hay documentos que se puedan leer en {'path': {'path': {'path': {}}}}»
+        mal = {"context": "Comparar precios.", "files": [{"path": {"path": {"path": {}}}}], "path": {"path": {"path": {}}},
+               "fields": [{"ask": "¿Qué ofrece?", "columns": [{"name": "producto", "type": "texto"}, {"name": "precio", "type": "numero\n        },\n        {\n          name:"}], "name": "empaque", "type": "filas"}]}
+        ficha = T.TOOLS["review_files"]["parameters"]
+        self.assertEqual("files", A.misshapen({"files": mal["files"]}, ficha))
+        self.assertEqual("fields.columns.type", A.misshapen({"fields": mal["fields"]}, ficha))
+        bien = {"files": ["Cotizaciones"], "path": "Comparacion.xlsx", "fields": [{"name": "Renglones", "type": "filas", "ask": "¿Qué\nofrece? {todo}", "columns": [{"name": "Producto", "type": "texto"}]}]}
+        self.assertEqual("", A.misshapen(bien, ficha))
+        for json_ in ({"uno": 1}, {}, {"dependencies": {}}):                               # lo que se escribe en un archivo sí puede ser eso
+            self.assertEqual("", A.misshapen({"path": "a.json", "content": json_}, T.TOOLS["write_file"]["parameters"]))
+        self.servidor({"acciones": [("review_files", mal)]}, {"texto": "Listo."}, rutas=PROPS)
+        s, _ev = self.corre("compara")
+        dicho = self.resultados(s)[0]["content"]
+        self.assertIn("mal escrita", dicho)
+        self.assertNotIn("{'path'", dicho)
 
     def test_un_error_dentro_de_un_200_es_un_error(self):
         srv = self.servidor({"error": {"error": {"message": "The server is overloaded", "code": 503}}}, {"texto": "Ya."}, rutas=PROPS)
@@ -457,6 +714,183 @@ class Flujo(ConModelo):
             self.corre()
         self.assertLess(time.time() - t, 25)
         self.assertGreaterEqual(len(srv.pedidos), 2)
+
+    JAYTH = {"/props": {"default_generation_settings": {"n_ctx": 65536}, "total_slots": 5, "model_path": "D:/modelos/gemma-4-26B-A4B-it.gguf",
+                        "chat_template": "{{ '<|tool_call>call:' }}", "modalities": {"vision": False}}, "/v1/models": {"data": [{"id": "gemma-4-26B-A4B-it.gguf"}]}}
+
+    def test_quien_usa_el_modelo_de_otro_equipo_trabaja_igual_que_su_dueno(self):
+        srv = self.servidor({"texto": "Miro.", "acciones": [("list_dir", {"path": "."})]}, {"texto": "Listo."}, rutas=self.JAYTH, external_model="")
+        vistos = []
+        self.corre("hola", al=lambda run: vistos.append(run))
+        q = srv.pedidos[1]
+        self.assertEqual(q["model"], "gemma-4-26B-A4B-it.gguf")                 # no hacía falta escribir su nombre
+        self.assertEqual((q["temperature"], q["min_p"], q["cache_prompt"], q["return_progress"]), (1.0, 0.05, True, True))
+        self.assertEqual([m["role"] for m in q["messages"][-3:]], ["assistant", "assistant", "tool"])      # como pide la plantilla de Gemma 4
+        self.assertEqual((vistos[0].cfg["n_ctx"], vistos[0].prof["helpers"]), (65536, 1))                  # y deja sitio a los demás
+        ask = vistos[0].ctx.extras["ask"]["fn"]
+        ask([{"role": "user", "content": "x"}], {"type": "object", "properties": {"a": {"type": "string"}}})
+        self.assertEqual((srv.pedidos[-1]["response_format"]["type"], srv.pedidos[-1]["temperature"]), ("json_schema", 0))
+        srv = self.servidor({"texto": "Listo."}, rutas=PROPS)                    # otro servidor propio: como siempre
+        self.corre("hola")
+        self.assertFalse({"min_p", "return_progress", "temperature"} & set(srv.pedidos[0]))
+
+    def test_si_entre_todos_llenan_la_memoria_se_espera_sitio(self):
+        lleno = {"error": {"error": {"code": 500, "message": "Context size has been exceeded.", "type": "server_error"}}}
+        srv = self.servidor(lleno, {"texto": "Listo."}, rutas=self.JAYTH)
+        with mock.patch.object(A, "RETRY_WAITS", (0, 0, 0)):
+            _s, ev = self.corre("hola")
+        self.assertEqual((len(srv.pedidos), [e for e in ev if e["t"] == "error"]), (2, []))
+
+    def test_una_respuesta_vacia_del_modelo_local_se_repite_sin_molestar(self):
+        # Gemma 4 suelta a veces una marca de cierre y calla: con la conversación ya leída, repetir cuesta un segundo
+        srv = self.servidor({"goteo": [{"reasoning_content": "<tool_call|>"}]}, {"acciones": [("list_dir", {"path": "."})]}, {"texto": ""}, {"texto": ""}, {"texto": "Listo."},
+                            rutas=dict(PROPS, **{"/health": {"status": "ok"}}))
+        self.pon(llm_mode="local", llm_port=srv.puerto, models=[{"id": "m1", "name": "Gemma 4", "path": "x.gguf"}], active_model="m1", sampling="auto", seed=7)
+        with mock.patch.object(P, "online", return_value=True):
+            s, ev = self.corre("hola")
+        self.assertEqual([m["role"] for m in s.data["messages"]], ["user", "assistant", "tool", "assistant"])
+        self.assertEqual(s.data["messages"][-1]["content"], "Listo.")
+        self.assertFalse([e for e in ev if e["t"] == "nudge" or e["t"] == "reasoning" and "tool_call" in e.get("text", "")])
+        self.assertEqual([q["seed"] for q in srv.pedidos], [7, 8, 7, 8, 9])
+
+    def test_quedarse_callado_no_acaba_la_tarea_en_silencio(self):
+        # dos veces vacío, pero avanzando entre medias: se le vuelve a pedir; y si ya no reacciona, que cuente cómo va
+        paso = lambda n: {"acciones": [("write_file", {"path": "%d.txt" % n, "content": "x"})]}
+        srv = self.servidor({"texto": ""}, paso(1), {"texto": ""}, paso(2), {"texto": ""}, {"texto": ""}, {"texto": "Hice dos archivos."})
+        s, ev = self.corre("haz dos archivos")
+        self.assertEqual(len([e for e in ev if e["t"] == "nudge" and e.get("empty")]), 3)
+        self.assertIn("respuesta final para el usuario", srv.pedidos[-1]["messages"][-1]["content"])
+        self.assertEqual(s.data["messages"][-1]["content"], "Hice dos archivos.")
+
+    def test_un_bucle_se_corta_y_la_accion_se_rehace(self):
+        # lo que pasó de verdad: unas comillas sin cerrar en los datos de una acción y «}» sin fin, casi cuatro horas
+        accion = lambda n, a: {"tool_calls": [{"index": 0, **({"id": "c1", "type": "function"} if n else {}), "function": dict({"name": n} if n else {}, arguments=a)}]}
+        mal = [accion("write_file", '{"path":"a.txt","content":"texto\\n    }\\n  ]')] + [accion("", x) for x in ["\\n}", "\\n`", "\\n}\\n"] * 60000]
+        srv = self.servidor({"goteo": mal}, {"acciones": [("write_file", {"path": "a.txt", "content": "bien"})]}, {"texto": "Hecho."}, rutas=PROPS)
+        s, ev = self.corre("crea a.txt")
+        self.assertLess(srv.s.goteo, 5000)
+        self.assertEqual(lee(os.path.join(self.trabajo, "a.txt")), "bien")
+        self.assertIn("al escribir la acción «write_file»", srv.pedidos[1]["messages"][-1]["content"])
+        self.assertEqual([(e["loop"], e["written"]) for e in ev if e["t"] == "nudge"], [(True, "write_file")])
+        self.assertFalse([e for e in ev if e["t"] == "error"])
+
+    def test_un_bucle_de_texto_deja_lo_que_valia_y_no_sigue_para_siempre(self):
+        frase = "Voy a mirar los pedidos y luego preparo la producción de mañana con sus totales. "
+        srv = self.servidor(*[{"goteo": [{"content": "Primero, lo importante:\n"}] + [{"content": frase}] * 30000}] * 4, rutas=PROPS)
+        s, ev = self.corre("hola")
+        self.assertEqual(len(srv.pedidos), 3)
+        self.assertEqual([m["content"] for m in s.data["messages"] if m["role"] == "assistant"][0], ("Primero, lo importante:\n" + frase).strip())
+        self.assertTrue([e for e in ev if e["t"] == "error" and "sin fin" in e["text"]])
+
+    def test_tras_un_bucle_el_modelo_local_escribe_con_prudencia(self):
+        srv = self.servidor({"goteo": [{"content": "}"}] * 3000}, {"acciones": [("list_dir", {"path": "."})]}, {"texto": "Listo."},
+                            rutas=dict(PROPS, **{"/health": {"status": "ok"}}))
+        self.pon(llm_mode="local", llm_port=srv.puerto, models=[{"id": "m1", "name": "Gemma 4", "path": "x.gguf"}], active_model="m1", sampling="auto")
+        with mock.patch.object(P, "online", return_value=True):
+            self.corre("hola")
+        self.assertEqual([q["temperature"] for q in srv.pedidos], [1.0, 0.3, 1.0])       # solo la que rehace
+        self.assertEqual(srv.pedidos[0]["min_p"], 0.05)
+
+    def _herramienta_nueva(self, ms, *mas, sesion=None, de_otro=False):
+        srv = self.servidor(dict({"acciones": [("list_dir", {"path": "."})]}, tiempos={"prompt_n": 8000, "prompt_ms": ms}), {"acciones": [("use_tools", {"groups": ["documentos"]})]}, *mas,
+                            rutas={"/props": {"default_generation_settings": {"n_ctx": 32768}, "total_slots": 3, "chat_template": "{{ messages }}", "model_path": "x.gguf"}, "/health": {"status": "ok"}})
+        self.pon(llm_mode="external" if de_otro else "local", llm_port=srv.puerto, models=[{"id": "m1", "name": "Gemma 4", "path": "x.gguf"}], active_model="m1", tools_mode="demanda")
+        with mock.patch.object(P, "online", return_value=True):
+            s, ev = self.corre("hola", sesion=sesion)
+        nombres = [[t["function"]["name"] for t in q["tools"]] for q in srv.pedidos]
+        return srv, s, ev, nombres
+
+    def test_una_herramienta_nueva_no_hace_releer_la_conversacion(self):
+        hoja = lambda n: {"path": n, "content": "# Sí"}
+        srv, s, ev, nombres = self._herramienta_nueva(700_000, {"acciones": [("run_tool", {"name": "create_document", "params": hoja("uno.docx")})]}, {"acciones": [("run_tool", dict(hoja("dos.docx"), name="create_document"))]}, {"texto": "Listo."})
+        self.assertEqual(len(srv.pedidos), 5)
+        self.assertTrue(all(q["tools"] == srv.pedidos[0]["tools"] for q in srv.pedidos))                 # la lista no cambia: lo leído vale
+        self.assertNotIn("create_document", nombres[0])
+        dice = srv.pedidos[2]["messages"][-1]["content"]
+        self.assertRegex(dice, r"se usan con run_tool: en name, cuál; en params, sus parámetros.*\n- read_document: ")
+        self.assertRegex(dice, r"(?m)^- create_document: .* params: \{path: texto")
+        self.assertEqual(sorted(x for x in os.listdir(self.trabajo) if x.endswith(".docx")), ["dos.docx", "uno.docx"])      # también con los parámetros sueltos
+        self.assertEqual([e["name"] for e in ev if e["t"] == "tool_call"], ["list_dir", "use_tools", "create_document", "create_document"])      # el chat enseña la de verdad
+        self.assertEqual([c["function"]["name"] for m in srv.pedidos[4]["messages"] for c in m.get("tool_calls") or []], ["list_dir", "use_tools", "run_tool", "run_tool"])
+        self.assertEqual([e["name"] for e in ev if e["t"] == "tool_prep"][-1], "create_document")          # «Va a crear un documento», no «run_tool»
+        # el mensaje siguiente sigue sin tocar la lista
+        srv2, s, ev, nombres = self._herramienta_nueva(700_000, {"texto": "Listo."}, sesion=s)
+        self.assertEqual(srv2.pedidos[0]["tools"], srv.pedidos[0]["tools"])
+
+    def test_si_se_pierde_la_explicacion_vuelven_a_la_lista(self):
+        hoja = {"path": "uno.docx", "content": "# Sí"}
+        srv, s, ev, nombres = self._herramienta_nueva(700_000, {"acciones": [("run_tool", {"name": "create_document", "params": hoja})]}, {"texto": "Listo."})
+        self.assertEqual(s.data["tool_far"], ["documentos"])
+        tiene = lambda **c: "create_document" in [t["function"]["name"] for t in A.Run(s.data, dict(s._run_cfg(), **c), lambda e: None, self.trabajo).tools]
+        self.assertFalse(tiene())
+        self.assertTrue(tiene(llm_mode="external", external_url="https://api.example.com/v1", external_model="x", tools_mode="auto"))       # en la nube no hay run_tool
+        s.data["tool_far"] = ["documentos"]
+        s.data["messages"] = [m for m in s.data["messages"] if "run_tool: en name" not in str(m.get("content"))]        # reintentar, editar, resumir
+        self.assertTrue(tiene())
+
+    def test_los_datos_raros_de_un_conector(self):
+        self.assertEqual(A._far_type({"type": ["string", "null"], "description": "Quién."}), "texto (Quién)")
+        self.assertEqual(A._far_type({"type": "string", "enum": ["open", "closed"]}), 'uno de "open", "closed"')
+        self.assertEqual(A._far_type({"anyOf": [{"type": "null"}, {"type": "integer"}]}), "número entero")
+        self.assertEqual(A._far_type({"type": "array", "items": {"type": "object", "properties": {"n": {"type": "array", "items": {"type": "number"}}}}}), "lista de {n: lista de número}")
+        for raro in (None, {"type": {}}, {"type": "object", "properties": []}, {"anyOf": []}, {"type": "array", "items": None}):
+            self.assertIsInstance(A._far_type(raro), str)
+        call = lambda a: A.real_call({"id": "x", "function": {"name": "run_tool", "arguments": json.dumps(a)}})["function"]
+        self.assertEqual(json.loads(call({"name": "create_document", "params": {}, "path": "a.docx", "content": "b"})["arguments"]), {"path": "a.docx", "content": "b"})
+
+    def test_una_orden_escrita_dentro_de_run_tool_no_se_hace_sola(self):
+        self.assertFalse(A.harmless("run_tool", {"name": "run_command", "params": {"command": "echo hola"}}))
+        self.assertFalse(A.harmless("run_tool"))
+        self.assertTrue(A.harmless("run_tool", {"name": "create_document", "params": {}}))
+
+    def test_con_el_modelo_de_otro_equipo_tampoco_se_relee(self):
+        srv, s, ev, nombres = self._herramienta_nueva(700_000, {"acciones": [("run_tool", {"name": "create_document", "params": {"path": "uno.docx", "content": "# Sí"}})]}, {"texto": "Listo."}, de_otro=True)
+        self.assertIn("run_tool", nombres[0])
+        self.assertTrue(all(q["tools"] == srv.pedidos[0]["tools"] for q in srv.pedidos))
+        self.assertTrue(os.path.isfile(os.path.join(self.trabajo, "uno.docx")))
+
+    def test_con_un_motor_rapido_la_herramienta_nueva_va_en_la_lista(self):
+        srv, s, ev, nombres = self._herramienta_nueva(4_000, {"acciones": [("create_document", {"path": "tres.docx", "content": "# Sí"})]}, {"texto": "Listo."})
+        self.assertNotIn("create_document", nombres[1])
+        self.assertIn("create_document", nombres[2])
+        self.assertNotIn("run_tool", srv.pedidos[2]["messages"][-1]["content"])
+        self.assertTrue(os.path.isfile(os.path.join(self.trabajo, "tres.docx")))
+
+    def test_un_plan_con_la_misma_tarea_treinta_veces(self):
+        tarea = lambda t, s="pending": '{"content": "%s", "status": "%s"}, ' % (t, s)
+        falta = "Calcular lo que falta cruzando los pedidos con Recetas.xlsx e Inventario.xlsx."
+        goteo = ['{"items": [' + tarea("Leer los pedidos", "completed"), tarea("Hacer las cuentas", "in_progress")] + [tarea(falta if i % 7 else falta.replace("Inventario", "Inventaio")) for i in range(400)]
+        srv = self.servidor({"goteo": [{"tool_calls": [dict({"index": 0, "function": dict({"arguments": x}, **({"name": "update_plan"} if not i else {}))}, **({"id": "c1"} if not i else {}))]} for i, x in enumerate(goteo)]},
+                            {"texto": "Listo."})
+        s, ev = self.corre("hola")
+        plan = [[(i["content"], i["status"]) for i in e["items"]] for e in ev if e["t"] == "plan"]
+        self.assertEqual(plan, [[("Leer los pedidos", "completed"), ("Hacer las cuentas", "in_progress"), (falta, "pending")]])
+        self.assertEqual(len(srv.pedidos), 2)                       # ni aviso ni vuelta a empezar: la acción vale
+        self.assertLess(len(json.dumps(srv.pedidos[1]["messages"][-2])), 900)
+        distintas = [{"content": "Leer el capítulo %d" % i, "status": "pending"} for i in range(1, 30)] + [{"content": "Crear la hoja %s" % x, "status": "pending"} for x in "ABCDEFGH"]
+        self.assertEqual(H.tidy_plan(distintas), distintas)
+        self.assertIsNone(H.tidy_plan_args(json.dumps({"items": distintas})))
+        self.assertFalse(H.plan_loop(json.dumps({"items": distintas})))
+        self.assertFalse(H.plan_loop(json.dumps([{"type": "td", "content": "Sí"}] * 40)))
+        self.assertEqual([i["status"] for i in H.tidy_plan([{"content": "Hacer A", "status": "pending"}, {"content": "hacer a.", "status": "in_progress"}, {"content": "Hacer A", "status": "pending"}])], ["in_progress"])
+        for otras in ([{"content": "Escribir el ejemplo en %s" % x, "status": "pending"} for x in ("C", "C++", "C#")],
+                      [{"content": "Ejecutar las pruebas", "status": "completed"}, {"content": "Hacer B", "status": "completed"}, {"content": "Ejecutar las pruebas", "status": "in_progress"}]):
+            self.assertEqual(H.tidy_plan(otras), otras)
+        self.assertIsNone(H.tidy_plan_args(json.dumps({"items": [{"step": "Leer", "status": "pending"}] * 5})))       # le falta el texto: lo dice la herramienta
+        datos, g = json.dumps([{"content": "Lorem ipsum dolor sit amet", "status": "published"}] * 40), H.LoopGuard()
+        self.assertFalse(any(g.feed(0, datos[i:i + 50], True) for i in range(0, len(datos), 50)))                      # un archivo con datos iguales no es un plan
+
+    def test_lo_que_no_es_un_bucle(self):
+        filas = "".join("<tr><td>%d</td><td></td><td></td></tr>\n" % i for i in range(400))
+        mapa = "[\n" + "  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],\n" * 32 + "]"
+        cierres = "x" + "\n".join("  " * n + "}" for n in range(30, 0, -1))
+        ceros = "mapa = [\n" + ("  [" + ",".join("0" * 32) + "],\n") * 80 + "]"
+        self.assertIsNotNone(H.loop_start(ceros[:-1] + ceros[9:-1] * 4))
+        for t in (filas, mapa, ceros, cierres, "| a | b |\n|---|---|\n" + "|   |   |\n" * 60, "-" * 400, "print(%s)" % ("(" * 80 + "1" + ")" * 40)):
+            g = H.LoopGuard()
+            self.assertFalse(any(g.feed("c", t[i:i + 7]) for i in range(0, len(t), 7)), t[:40])
+        for t in ("ok" + "}" * 200, "ok" + "\n" * 2000, "«?……»" * 1000, "0, " * 3000, "La misma frase de siempre, otra vez. " * 300):
+            self.assertIsNotNone(H.loop_start(t), t[:40])
 
     def test_responde_ya(self):
         srv = self.servidor({"piensa": "Creo que es 42. ", "espera": 30, "late": True}, {"texto": "42"}, rutas=PROPS)
@@ -543,7 +977,7 @@ class Arnes(ConModelo):
             time.sleep(0.3)
             with cerrojo:
                 ahora[0] -= 1
-            return {"texto": "informe: " + q["messages"][-1]["content"][:60]}
+            return {"texto": "informe: " + q["messages"][-1]["content"].split("[Mensaje del usuario]\n")[-1][:60]}
         self.servidor(*[modelo] * 8, rutas=PROPS)
         s, _ev = self.corre("reparte el trabajo")
         self.assertGreater(mas[0], 1)
@@ -599,7 +1033,8 @@ class Arnes(ConModelo):
         no_cabe = {"http": 400, "cuerpo": {"error": {"message": "This model's maximum context length is 8192 tokens. However, you requested "
                                                                 "20000 tokens", "code": "context_length_exceeded"}}}
         srv = self.servidor(no_cabe, {"texto": "Ya cabe."}, rutas=PROPS)
-        _s, ev = self.corre()
+        with mock.patch.object(API, "is_local", lambda u: False):           # (de un servicio de fuera: al de la red propia ya se le dan pocas herramientas)
+            _s, ev = self.corre()
         self.assertFalse([e for e in ev if e["t"] == "error"])
         self.assertLess(len(json.dumps(srv.pedidos[1])), len(json.dumps(srv.pedidos[0])) / 2)
 
@@ -625,6 +1060,23 @@ class Arnes(ConModelo):
             self.assertEqual(A.detect_groups(frase, cfg), [], frase)
         self.assertTrue(A.detect_groups("haz clic en el botón Aceptar de la ventana", cfg))
         self.assertTrue(A.detect_groups("busca en internet el precio del dólar", cfg))
+        # palabras de paso en un trabajo con sus archivos: activaban WhatsApp, el navegador y las imágenes, minutos de lectura sin gráfica
+        for frase, grupos in (("En la carpeta Pedidos hay correos, mensajes de WhatsApp y fotos de notas. Crea Total.xlsx según Precios.xlsx y dime qué falta comprar", ["documentos"]),
+                              ("Mira las fotos de la carpeta Vacaciones y dime cuáles salen movidas", ["documentos"]), ("Crea un Word en la carpeta Viajes con una foto de una playa", ["documentos", "imagenes"]),
+                              ("Busca en internet el precio del dólar y ponlo en Precios.xlsx", ["web", "documentos"]), ("Haz clic en la ventana de Outlook y copia los pedidos de la carpeta Entrada", ["control"]),
+                              ("Rellena el formulario de la web con los datos de Clientes.xlsx", ["web", "navegador", "documentos", "procesos"]), ("Abre WhatsApp y escribe a Ana", ["control"]), ("Compra un billete a Cali", ["navegador"])):
+            self.assertEqual(A.detect_groups(frase, cfg), grupos, frase)
+
+
+    def test_los_grupos_que_si_pide(self):
+        """Nombrar un archivo no quita que quiera el precio de hoy, mandarlo por WhatsApp o una imagen nueva."""
+        for texto, g in (("Consulta la cotización del dólar de hoy y actualiza Ventas.xlsx", "web"), ("Actualiza Precios.xlsx con los precios actuales de Amazon", "web"), ("Update prices.xlsx with today's gold price", "web"),
+                         ("Envía la Factura.pdf por WhatsApp a Juan", "control"), ("Abre Outlook y envía Informe.pdf a mi jefe", "control"), ("Manda por WhatsApp el archivo de la carpeta Pedidos", "control"),
+                         ("Compra en Amazon los productos de Lista.xlsx", "navegador"), ("Reserva los vuelos que están en Viaje.docx", "navegador"), ("Necesito una imagen de un gato para la carpeta Cuentos", "imagenes"),
+                         ("Prepara una imagen para Informe.docx", "imagenes"), ("I need a picture of a sunset in the folder Backgrounds", "imagenes"), ("Ich brauche ein Bild von einem Hund im Ordner Schule", "imagenes")):
+            self.assertIn(g, A.detect_groups(texto), texto)
+        self.assertNotIn("web", A.detect_groups("Pon el precio por bolsa de cada producto en Lista.xlsx"))      # (la bolsa de tornillos)
+        self.assertIn("web", A.detect_groups("Actualiza Acciones.xlsx con el precio de hoy en bolsa"))
 
     def test_mapa_del_proyecto_y_agents_md(self):
         d = carpeta()
@@ -674,15 +1126,122 @@ class Arnes(ConModelo):
         self.assertEqual(a["messages"], b["messages"][:len(a["messages"])])          # el motor reutiliza todo lo que ya leyó
         self.assertEqual(json.dumps(a["tools"]), json.dumps(b["tools"]))
 
+    def test_instrucciones_iguales_en_todas_las_conversaciones(self):
+        """Otra carpeta, otra persona y otro día: lo largo (instrucciones y herramientas) no cambia ni una letra, y el motor no lo relee."""
+        una, otra = carpeta(), carpeta()
+        escribe(os.path.join(otra, "AGENTS.md"), "usa siempre pnpm")
+        srv = self.servidor(rutas=PROPS, workspace=una, user_name="Ana")
+        self.corre("hola")
+        self.pon(workspace=otra, user_name="Luis", about_me="Lleva la contabilidad.")
+        partes = A.volatile_parts
+        with mock.patch.object(A, "volatile_parts", lambda *x: dict(partes(*x), date="2031-05-06")):
+            s, _ev = self.corre("hola")
+        a, b = (p["messages"] for p in srv.pedidos[-2:])
+        self.assertEqual((a[0], json.dumps(srv.pedidos[-2]["tools"])), (b[0], json.dumps(srv.pedidos[-1]["tools"])))
+        for texto, tiene, no in ((a[1]["content"], (una, "Ana"), (otra, "Luis")), (b[1]["content"], (otra, "Luis", "Lleva la contabilidad.", "usa siempre pnpm", "2031-05-06"), (una, "Ana"))):
+            for t in tiene:
+                self.assertIn(t, texto)
+            for t in no:
+                self.assertNotIn(t, texto)
+            self.assertTrue(texto.endswith("[Mensaje del usuario]\nhola"))
+        self.assertEqual("hola", s.data["messages"][0]["content"])              # en la conversación queda solo lo que escribió
+        self.pon(about_me="")
+        self.corre("sigue", sesion=s)                                           # lo que cambia después se cuenta en el mensaje nuevo
+        c = srv.pedidos[-1]["messages"]
+        self.assertEqual(b, c[:2])
+        self.assertIn("Lo que se sabe del usuario ahora:", c[-1]["content"])
+
+    def test_quien_usa_el_modelo_de_otro_equipo_lee_lo_mismo_que_su_dueno(self):
+        """Antes recibía las 53 herramientas de golpe, como de un servicio en la nube: ni eran las que ya había leído el motor ni cabían en poco tiempo."""
+        m = {"id": "m1", "name": "M", "path": os.path.join(TMP, "m1.gguf")}
+        self.pon(llm_mode="local", models=[m], active_model="m1", effort="low", web_access=False)
+        with mock.patch.object(core, "model_caps", lambda m, compute=True: {"v": core.CAPS_V, "ctx": 131072, "kv": 1000}):
+            suya = core.LLM()._base_of()[0]
+        srv = self.servidor(rutas={"/props": {"default_generation_settings": {"n_ctx": 131072}, "total_slots": 4, "modalities": {"vision": False}}}, effort="low", user_name="Luis")
+        self.corre("hola", sesion=core.new_session())
+        q = srv.pedidos[0]
+        self.assertEqual(suya["messages"][0], q["messages"][0])
+        n = len(suya["tools"])
+        self.assertEqual(suya["tools"], q["tools"][:n])
+        self.assertIn([t["function"]["name"] for t in q["tools"][n:]], ([], ["delegate"]))      # lo que solo tiene él, detrás
+
+    def espera(self, s):
+        fin = time.time() + 15
+        while s.run is not None and time.time() < fin:
+            time.sleep(0.01)
+
+    def test_el_cambio_de_carpeta_no_se_pierde(self):
+        """Al reintentar, o al resumir la conversación, el aviso de «la carpeta ahora es…» se iba con el mensaje y el agente trabajaba en la de antes."""
+        A_, B_, C_ = (carpeta() for _ in range(3))
+        srv = self.servidor(rutas={"/props": {"default_generation_settings": {"n_ctx": 32768}}}, workspace=A_)
+        todo = lambda: [m["content"] for m in srv.pedidos[-1]["messages"][1:]]
+        s, _ = self.corre("hola")
+        self.assertNotIn("Estructura de la carpeta", todo()[0])
+        core.SET.update({"workspace": B_})
+        self.corre("lista los archivos", sesion=s)
+        self.assertIn("La carpeta de trabajo ahora es: " + B_, todo()[-1])
+        with mock.patch.object(s, "_auto_title", lambda cfg: None):
+            s.regenerate()
+            self.espera(s)
+        self.assertIn("La carpeta de trabajo ahora es: " + B_, todo()[-1])        # al reintentar, también
+        rama, _ = s.fork(max(e["i"] for e in s.events if e["t"] == "user"))
+        self.corre("otra cosa", sesion=rama)
+        self.assertIn("Carpeta de trabajo: " + A_, todo()[0])
+        self.assertIn("La carpeta de trabajo ahora es: " + B_, todo()[-1])        # y en una rama, sin avisos de después del punto en que se separó
+        core.SET.update({"projects": [{"id": "p1", "name": "Pisos", "path": C_, "instructions": "Los precios, en UF."}]})
+        s.data["project"] = "p1"
+        self.corre("redacta el anuncio", sesion=s)
+        self.assertNotIn("Estructura de la carpeta", todo()[0])                   # al empezar no había proyecto: no se le dice que estaba vacío
+        self.assertIn("Los precios, en UF.", todo()[-1])
+        orig = A.Run._maybe_compact
+        with mock.patch.object(A.Run, "_summarize", lambda self, *a: "Pidió un anuncio."), mock.patch.object(A.Run, "_maybe_compact", lambda self, b, k, force=False: orig(self, b, k, True)):
+            self.corre("y ahora el folleto", sesion=s)
+        self.assertIn("Carpeta de trabajo: " + C_, todo()[0])                     # resumida: los datos del principio, los de ahora
+        self.assertIn("Pidió un anuncio.", todo()[0])
+        self.assertNotIn("ahora es", "".join(todo()))
+        self.corre("gracias", sesion=s)
+        self.assertNotIn("[Datos actualizados", "".join(todo()))
+
+    def test_si_no_cabe_y_se_olvida_lo_antiguo_la_carpeta_es_la_de_ahora(self):
+        s = core.new_session()
+        partes = {"date": "2026-12-31", "ws": "D:/A", "me": "", "mem": "", "ctx": "", "size": [6000, 160], "has": False}
+        aviso = A.changes_note(dict(partes, ws="D:/B"), partes)
+        msgs = [{"role": "user", "content": "hola"}, {"role": "assistant", "content": "x"}, {"role": "user", "content": "lista" + aviso, "_note": aviso, "_was": partes}, {"role": "assistant", "content": "y"}]
+        run = A.Run.__new__(A.Run)
+        run._lost_note, run._budget, run._estimate = False, lambda: 1, lambda ms: len(ms)
+        self.assertEqual([{"role": "user", "content": "sigue"}], run._fit(msgs + [{"role": "user", "content": "sigue"}]))
+        self.assertTrue(run._lost_note)
+        viejo = [{"role": "user", "content": "a" + aviso + "\n\n[Responde en inglés, el idioma de este mensaje.]"}, {"role": "user", "content": [{"type": "text", "text": "b" + aviso}, {"type": "image_ref", "name": "x"}]}]
+        A.without_notes(msgs)
+        A.without_notes(viejo)                                                    # los de antes de guardar el aviso aparte
+        self.assertEqual(["hola", "x", "lista", "y"], [m["content"] for m in msgs])
+        self.assertEqual("a\n\n[Responde en inglés, el idioma de este mensaje.]", viejo[0]["content"])
+        self.assertEqual("b", viejo[1]["content"][0]["text"])
+        self.assertFalse(any(k.startswith("_") for m in msgs for k in m))
+
+    def test_los_datos_de_la_conversacion_en_el_primer_mensaje(self):
+        partes = {"date": "2026-12-31", "ws": "D:/x", "me": "", "mem": "", "ctx": ""}
+        d = A.opening({}, partes)
+        foto = [{"type": "image_url", "image_url": {"url": "data:"}}]
+        self.assertEqual("", A.opening({}, {"date": "2026-12-30"}))             # una conversación de antes: lo lleva en las instrucciones, como estaba
+        self.assertIn("Carpeta de trabajo: ", A.system_prompt(core.SET.snapshot(), {"date": "2026-12-30"}))
+        self.assertNotIn("Carpeta de trabajo: ", A.system_prompt(core.SET.snapshot(), partes))
+        self.assertEqual([{"role": "user", "content": "x"}], A.opened([{"role": "user", "content": "x"}], ""))
+        self.assertEqual([{"role": "user", "content": d}, {"role": "assistant", "content": "x"}], A.opened([{"role": "assistant", "content": "x"}], d))
+        for c, fin in (("hola", d + "\n\n[Mensaje del usuario]\nhola"), ("[Resumen de la conversación anterior]\nx", d + "\n\n[Resumen de la conversación anterior]\nx"),
+                       ([{"type": "text", "text": "mira"}] + foto, [{"type": "text", "text": d + "\n\n[Mensaje del usuario]\nmira"}] + foto),
+                       (foto, [{"type": "text", "text": d + "\n\n[Mensaje del usuario]\n"}] + foto)):
+            self.assertEqual([{"role": "user", "content": fin}], A.opened([{"role": "user", "content": c}], d))
+
     def test_las_normas_del_proyecto_crecen_con_el_modelo(self):
         d = carpeta()
         escribe(os.path.join(d, "AGENTS.md"), "regla del proyecto\n" * 700 + "NUNCA uses npm.")
         srv = self.servidor(rutas=PROPS, workspace=d)
         s, _ev = self.corre("hola")
-        self.assertTrue("NUNCA uses npm." in srv.pedidos[0]["messages"][0]["content"])       # 13 KB: con 131072 de contexto caben
+        self.assertTrue("NUNCA uses npm." in srv.pedidos[0]["messages"][1]["content"])       # 13 KB: con 131072 de contexto caben
         pequeno = self.servidor(rutas={"/v1/models": {"data": [{"id": "m", "max_model_len": 16384}]}}, workspace=d)
         s, _ev = self.corre("sigue", sesion=s)
-        texto = pequeno.pedidos[0]["messages"][0]["content"]
+        texto = pequeno.pedidos[0]["messages"][1]["content"]
         self.assertFalse("NUNCA uses npm." in texto)                                         # otro modelo, más pequeño: se ajustan…
         self.assertTrue("léelo desde ahí" in texto)                                         # …y se dice dónde está el resto
         self.assertFalse("actualizadas" in json.dumps(pequeno.pedidos[0]["messages"], ensure_ascii=False))
@@ -910,6 +1469,175 @@ class Modelos(Ajustes):
             self.assertTrue(i["why"])
             self.assertNotIn(i["key"], lee(core.SET.path))
 
+    def test_al_compartir_se_atiende_a_varios_a_la_vez(self):
+        caps = lambda kvu: lambda exe: {"fit": True, "slots": True, "cram": True, "spec": [], "moe": "", "kvu": kvu}
+        for ctx, kvu, n in ((65536, True, 8), (8192, True, 1), (1 << 20, True, 16), (65536, False, 1)):      # las que caben, y otra para lo que se lee por cada una
+            cfg = self.local({"ctx": ctx, "kv": 1000}, n_ctx=ctx, llama_exe="motor.exe")
+            with mock.patch.object(ajuste, "engine_caps", caps(kvu)):
+                solo, varios = core.LLM().command(cfg), core.LLM().command(cfg, share=True)
+                self.assertEqual((core.lanes_of(solo), core.lanes_of(varios), "--kv-unified" in varios), (1, n, n > 1))
+                self.assertNotIn("--kv-unified", solo)
+                self.assertEqual(max(1, n // 2), core.share_people(cfg))
+                self.assertEqual(varios[varios.index("-c") + 1], str(ctx))       # el contexto es común: nadie se queda con un trozo fijo
+        self.assertEqual([core.lanes_of(x) for x in (["-np", "1", "-np", "6"], ["-np", "-1"], ["-m", "x"])], [6, 4, 1])
+
+    def test_los_bloques_de_terminal_que_sobran(self):
+        """Compras y ventas del 31-12: la respuesta a quien solo pidió unas cuentas acababa con un bloque de PowerShell para abrir la carpeta."""
+        ws = os.path.join(tempfile.mkdtemp(), "Mis cuentas")
+        escribe(os.path.join(ws, "Comparacion.xlsx"), "x")
+        bloque = lambda *x: "```powershell\n%s\n```" % "\n".join(x)
+        limpia = lambda t, pide="Compara los precios": A.tidy_answer(t, ws, pide)
+        for sobra in (bloque("# No es necesario ejecutar esto, yo lo haré internamente"), bloque("# Para abrir la carpeta", 'ii "%s"' % os.path.join(ws, "Comparacion.xlsx")), bloque("start Comparacion.xlsx"),
+                      bloque("explorer ."), bloque("Invoke-Item '%s'" % ws)):
+            self.assertEqual("Ya está listo.\n\nAhorras 121.700.", limpia("Ya está listo.\n\n%s\n\nAhorras 121.700." % sobra), sobra)
+            self.assertEqual("Ya está listo.", limpia("Ya está listo.\n\n" + sobra))
+            self.assertIn(sobra, limpia("Así:\n" + sobra, "¿Con qué comando abro la carpeta?"))
+        for vale in (bloque("npm install"), bloque("# Arranca", "python app.py"), bloque('ii "%s"' % os.path.abspath(os.sep + "otra")), bloque("start https://ejemplo.com"), bloque('ii "informe.xlsx"; rm x'),
+                     "```python\n# solo un comentario\n```", "```\n# Título\n```", bloque("start-process notepad -verb runas")):
+            t = "Mira:\n\n%s\n\nListo." % vale
+            self.assertEqual(t, limpia(t))
+        # lo que se abre no es suyo, es justo lo que se anuncia o lo que preguntó antes: se queda
+        for pide, t in (("Windows Update no funciona", "1. Abre la configuración.\n\n```cmd\nstart ms-settings:windowsupdate\n```"), ("¿Cómo hago para que arranque solo?", "Entra aquí.\n\n" + bloque("explorer shell:startup")),
+                        ("¿Cómo abro la calculadora?", "Escribe esto.\n\n" + bloque("start calc")), ("¿Dónde quedó?", "Ábrelo así:\n\n" + bloque("ii .")), ("¿y en Mac?", "```bash\nopen .\n```"),
+                        ("PowerShellでフォルダを開くには？", "はい。\n\n" + bloque("ii .")), ("Wie geht das mit einem Skript?", "So.\n\n" + bloque("ii .")), ("Hazlo\n¿Con qué comando la abro?", "Con este.\n\n" + bloque("ii ."))):
+            self.assertEqual(t, limpia(t, pide), pide)
+        programa = "```python\ndef a():\n    pass\n\n\ndef b():\n    pass\n```"
+        self.assertEqual("Aquí está.\n\n" + programa, limpia("Aquí está.\n\n%s\n\n%s" % (programa, bloque("ii ."))))
+
+    def test_quien_espera_no_pierde_lo_leido_y_su_memoria_se_cuenta(self):
+        """Con todo en una sola caché, el motor vaciaba las plazas en pausa al llegar otra petición: el tercero de una oficina releía las instrucciones enteras."""
+        caps = lambda idle: lambda exe: {"fit": True, "slots": True, "cram": True, "spec": [], "moe": "", "kvu": True, "idle": idle}
+        cfg = self.local({"ctx": 65536, "kv": 1000}, n_ctx=65536, llama_exe="motor.exe")
+        for idle in (True, False):
+            with mock.patch.object(ajuste, "engine_caps", caps(idle)):
+                self.assertEqual([idle, False], ["--no-cache-idle-slots" in core.LLM().command(cfg, share=x) for x in (True, False)])
+        # la ventana de cada conversación (Gemma, gpt-oss…) es memoria aparte: en un equipo justo caben menos a la vez, y con menos contexto común
+        eq, hay = {"ram": 20 * GB, "vram": 0}, []
+        for win in (0, 105 * 1024 * 1024):
+            cfg = self.local({"ctx": 262144, "kv": 10240, "win": win}, 13 * GB, eq, backend="cpu", llama_exe="motor.exe", cache_type="q8_0", n_ctx=0)
+            with mock.patch.object(ajuste, "engine_caps", caps(True)):
+                cmd = core.LLM().command(cfg, share=True)
+            with mock.patch.object(ajuste, "engine_caps", caps(True)):
+                hay.append((core.share_people(cfg), int(cmd[cmd.index("-c") + 1])))
+            self.assertTrue(hay[-1][0] <= core.lanes_of(cmd) <= 2 * hay[-1][0])       # una para cada persona y, las que quepan, para lo que se lee por ella
+            self.assertGreaterEqual(hay[-1][1], hay[-1][0] * core.LANE_CTX)
+            self.assertEqual(core.effective_ctx(cfg, lanes=1), core.effective_ctx(cfg))
+        self.assertLess(hay[1][1], hay[0][1])
+        self.assertTrue(1 < hay[1][0] <= hay[0][0], hay)
+
+    def test_mientras_uno_lee_los_demas_escriben(self):
+        """De 512 en 512, en un equipo que lee 11 fichas por segundo, los demás se quedaban parados casi un minuto por ficha."""
+        lote = lambda share, **mas: (lambda cmd: int(cmd[cmd.index("-b") + 1]))(core.LLM().command(dict(self.local({"ctx": 65536, "kv": 1000}, n_ctx=65536, llama_exe="motor.exe", backend="cpu"), **mas), share=share))
+        with mock.patch.object(ajuste, "engine_caps", lambda exe: {"fit": True, "slots": True, "cram": True, "spec": [], "moe": "", "kvu": True, "idle": True}):
+            self.assertEqual((512, 32), (lote(False), lote(True)))                          # solo, como siempre; compartido y sin medir, con cuidado
+            for tps, n in ((4.4, 16), (1, 16), (20, 64), (400, 512)):                       # según lo que rinda el equipo
+                ms = [dict(m, tps=tps) for m in core.SET.snapshot()["models"]]
+                self.assertEqual(n, lote(True, models=ms), tps)
+            self.assertEqual(128, lote(True, batch_size=128))                               # lo elegido a mano manda
+            with mock.patch.object(ajuste, "spec_for", lambda cfg, m: "ngram-mod"):         # lo que se adelanta no cabe en un lote pequeño y el motor se cerraba
+                orden = lambda share, **mas: core.LLM().command(dict(self.local({"ctx": 65536, "kv": 1000}, n_ctx=65536, llama_exe="motor.exe", backend="cpu"), **mas), share=share)
+                self.assertEqual([True, False, False, True], ["--spec-type" in x for x in (orden(False), orden(True), orden(False, batch_size=32), orden(True, batch_size=1024))])
+            m = dict(core.SET.snapshot()["models"][0], tps=0)
+            medido = lambda gpu: core._turn_lot({"tuning": {"pp": 2500, "gpu": gpu, "model_sig": ajuste._sig(m["path"])}, "backend": "cpu"}, m)
+            self.assertEqual((32, 2048), (medido(True), medido(False)))                     # lo que leía con la gráfica no vale sin ella
+            for causal, n in ((True, 32), (False, 512)):                                    # partida, Gemma 26B no ve la foto entera
+                with mock.patch.object(core, "_splits_image", lambda p, s: causal):
+                    self.assertEqual(n, core.batch({"vision": True, "backend": "cpu"}, dict(m, mmproj=__file__), 4)[0])
+
+    def test_la_ficha_del_modelo_se_lee_una_vez(self):
+        p = gguf_de({"general.architecture": "x", "x.context_length": 8192, "x.block_count": 2, "x.attention.head_count": 8, "x.embedding_length": 512,
+                     "x.attention.sliding_window": 1024, "x.attention.sliding_window_pattern": [1, 0]})
+        m = {"id": "nuevo", "name": "nuevo", "path": p, "size": 1000}
+        self.pon(models=[dict(m)], active_model="nuevo")
+        with mock.patch.object(core, "read_caps", side_effect=core.read_caps) as lee_ficha:
+            a, b = core.model_caps(m), core.model_caps(m)
+        self.assertEqual((1, a["win"]), (lee_ficha.call_count, b["win"]))
+        self.assertGreater(a["win"], 0)
+
+    def test_compartido_no_guarda_la_conversacion_de_otro_ni_cuenta_lo_que_escribe(self):
+        ranura = lambda n, va=True: {"is_processing": va, "next_token": [{"n_decoded": n}]}
+        srv = Servidor(rutas={"/slots": [ranura(0), ranura(900)], "/slots/0?action=save": {"n_saved": 5000}, "/slots/0?action=restore": {"n_restored": 5000}})
+        self.addCleanup(srv.cerrar)
+        self.assertIsNone(A.slot_decoded(srv.puerto))                # antes: 900, los de un compañero, y se cortaba una respuesta que iba bien
+        srv.s.rutas["/slots"] = [ranura(12)]
+        self.assertEqual(A.slot_decoded(srv.puerto), 12)
+        self.pon(llm_mode="local", llm_port=srv.puerto)
+        m, usadas = core.LLM(), []
+        m._slots_on, m.mine, m._slot_call = True, lambda: True, lambda accion, sid, t: usadas.append((accion, sid))
+        for lanes in (3, 1):
+            m.lanes, m.slot_sid, m.slot_fresh, m.slot_tokens, m.slot_saved = lanes, "yo", True, 50000, 0
+            m.slot_save("yo", force=True)
+            m.before_request("otra")
+            self.assertEqual(set(usadas), set() if lanes > 1 else {("save", "yo")})
+
+    def test_lo_ya_leido_sirve_para_las_conversaciones_nuevas_y_para_todos(self):
+        """Las instrucciones y las herramientas son lo largo y son iguales para todos: se leen una vez."""
+        self.pon(llm_mode="local")
+        d, usadas = carpeta(), []
+
+        def llama(accion, sid, t, lane=0):
+            usadas.append((accion, sid[:5], lane))
+            escribe(os.path.join(d, sid + ".bin"), "x")
+            return {"n_saved": 5000, "n_restored": 5000}
+        m = core.LLM()
+        m._slots_on, m.mine, m._slot_call, m._slot_sig = True, lambda: True, llama, lambda cfg=None: "el mismo"
+        with mock.patch.object(core, "SLOT_DIR", d), mock.patch.object(m, "slot_prune", lambda: None):
+            m.lanes = 1
+            m.before_request("nueva")                                       # aún no hay nada guardado
+            self.assertEqual([], usadas)
+            base = m._base_of()[1]
+            self.pon(workspace=carpeta(), user_name="Otra persona")         # otra carpeta y otra persona: la misma base
+            self.assertEqual(base, m._base_of()[1])
+            m._base_save(base)
+            m.slot_fresh, m.slot_tokens = True, 50000
+            del usadas[:]
+            m.before_request("otra")
+            self.assertEqual([("save", "nueva", 0), ("restore", "base_", 0)], usadas)
+            self.assertEqual(("otra", False, 0), (m.slot_sid, m.slot_fresh, m.slot_tokens))
+            del usadas[:]
+            m.before_request("otra")                                        # la que ya está leída no se toca…
+            m.before_request("nueva")                                       # …y una que se guardó se recupera entera
+            self.assertEqual([("restore", "nueva", 0)], usadas)
+            m.lanes, m.slot_sid = 3, ""                                     # compartido con otras dos personas: en las tres
+            del usadas[:]
+            self.assertTrue(m._base_restore(base))
+            m._base_spread(base)                                            # (este motor no dice cómo están: no se toca la de nadie)
+            self.assertEqual([("restore", "base_", 0)], usadas)
+            srv = Servidor(rutas={"/slots": [{"id": 0, "is_processing": False, "id_task": 3}, {"id": 1, "is_processing": False}, {"id": 2, "is_processing": True, "id_task": 8},
+                                             {"id": 3, "is_processing": False, "id_task": 5}, {"id": 4, "is_processing": False, "id_task": -1}]})
+            self.addCleanup(srv.cerrar)
+            self.pon(llm_mode="local", llm_port=srv.puerto)
+            m.lanes = 5
+            for gente, sitios in ((5, [1, 4]), (2, [1])):                   # en la 2 y la 3 está la conversación de alguien; las que sobran, para leer documentos
+                del usadas[:]
+                with mock.patch.object(core, "share_people", lambda cfg, m=None: gente):
+                    m._base_spread(base)
+                self.assertEqual([("restore", "base_", i) for i in sitios], usadas)
+
+    def test_encender_otra_vez_el_modelo_vuelve_a_precalentar(self):
+        """Si un mensaje cortaba el precalentamiento una vez, ya no volvía a precalentar en toda la sesión; y tras apagarlo creía tener leídas las instrucciones."""
+        srv = Servidor({"texto": "x"})
+        self.addCleanup(srv.cerrar)
+        self.pon(llm_mode="local", llm_port=srv.puerto)
+        d, usadas = carpeta(), []
+
+        def llama(accion, sid, t, lane=0):
+            usadas.append(accion)
+            escribe(os.path.join(d, sid + ".bin"), "x")
+            return {"n_saved": 5000, "n_restored": 5000}
+        m = core.LLM()
+        m.mine, m._slot_call, m._slot_sig, m._slots_on, m.lanes = lambda: True, llama, lambda cfg=None: "el mismo", True, 1
+        with mock.patch.object(core, "SLOT_DIR", d), mock.patch.object(m, "slot_prune", lambda: None):
+            m._warm_yielded = True                                          # cedió el paso a un mensaje
+            m.warmup()
+            self.assertEqual((["save"], True, "warm"), (usadas, m._base_in, m.warm))
+            m.proc = None
+            m.stop()
+            self.assertFalse(m._base_in)
+            m._slots_on = True
+            m.before_request(core.new_session().id)
+            self.assertEqual(["save", "restore"], usadas)
+
     def test_otro_programa_en_el_puerto_del_motor(self):
         srv = Servidor(rutas={"/health": ["hola"]})
         self.addCleanup(srv.cerrar)
@@ -1026,6 +1754,26 @@ class Consumo(unittest.TestCase):
                     h.write(json.dumps({"t": t, "s": s, "usd": usd, "i": 10, "o": 1}) + "\n")
             self.assertEqual(consumo.today(), 1.75)                   # lo que mira el aviso de gasto en cada paso
             self.assertEqual((consumo.session_total("a")["usd"], consumo.session_total("a")["n"], consumo.session_total("")["n"]), (6.5, 2, 0))
+
+
+class EtiquetaDeRazonamientoRota(unittest.TestCase):
+    """Gemma 4 escribió «<thought», un salto y «>» antes de una acción, y quedó a la vista en el chat."""
+    def pasa(self, own, *trozos):
+        t, out = A.ThinkTags(own=own), []
+        for x in trozos:
+            out += t.feed(x)
+        out += t.flush()
+        return [(k, "".join(v for q, v in out if q == k)) for k in ("reasoning", "content")]
+
+    def test_se_quita_y_lo_demas_queda(self):
+        for own in (True, False):
+            self.assertEqual(self.pasa(own, "<thought\n>", "\n"), [("reasoning", ""), ("content", "")])
+            self.assertEqual(self.pasa(own, "<thou", "ght", "\n", ">\nVoy a leer", " las cotizaciones."), [("reasoning", ""), ("content", "Voy a leer las cotizaciones.")])
+            self.assertEqual(self.pasa(own, "<t", "able> y a < b"), [("reasoning", ""), ("content", "<table> y a < b")])
+            self.assertEqual(self.pasa(own, "<thought leader> es un término"), [("reasoning", ""), ("content", "<thought leader> es un término")])
+            self.assertEqual(self.pasa(own, "Hola", "\n"), [("reasoning", ""), ("content", "Hola\n")])
+        self.assertEqual(self.pasa(False, "<thou", "ght>pienso</thou", "ght>\nHola"), [("reasoning", "pienso"), ("content", "Hola")])
+        self.assertEqual(self.pasa(True, "<think", "> dijo"), [("reasoning", ""), ("content", "<think> dijo")])
 
 
 if __name__ == "__main__":

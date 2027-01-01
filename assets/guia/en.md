@@ -34,7 +34,7 @@ Created by Ing. Jeison Tuiran. Free software licensed under GPL-3.0. Web: https:
 
 - **Enter** sends; **Shift+Enter** inserts a line break. Ctrl+V pastes an image.
 - **+** button: Attach files or documents…, Attach image…, Attach screenshot and **Use an assistant**.
-  It reads Word, Excel, PowerPoint, PDF (scanned ones too), LibreOffice, EPUB, RTF, text and code; if a document doesn't
+  It reads Word, Excel, PowerPoint, PDF (scanned ones too), LibreOffice, EPUB, RTF, saved emails (.eml), text and code; if a document doesn't
   fit whole, the agent keeps reading it in parts.
 - **Microphone:** dictate by voice (transcribed on the computer; the dictation model is downloaded the first time).
 - **Permissions chip** (e.g. “Ask” or “Automatic”): changes the permission mode for this conversation.
@@ -66,7 +66,8 @@ sending files to other computers or entering their shared folders, scripts that 
 ask for permission even in Automatic until you say “always”; serious ones (formatting, `sudo`, the registry, system
 folders, Jayth's private data, card numbers) are confirmed every time. If nobody answers a permission request within the
 time set in **If you don't answer a permission request** (10 minutes by default), that action isn't done, and the agent
-goes on with the rest and tells you at the end. In **Plan** the agent researches and proposes a plan; **Run the plan**
+goes on with the rest and tells you at the end; with a question it waits the same time, goes on with whatever doesn't
+depend on your answer and asks again at the end. In **Plan** the agent researches and proposes a plan; **Run the plan**
 carries it out (or **Keep refining**). To instantly stop mouse control: move the pointer to the top-left corner of the
 screen.
 
@@ -272,6 +273,38 @@ The agent turns any recording or video you have into text (meetings, classes, in
 and, if you ask, the subtitles (`.srt`). It all happens on the computer, with the same speech recognition as dictation;
 with an NVIDIA card it's several times faster.
 
+## Reviewing many documents
+To pull the same details out of many files (contracts, invoices, CVs, reports…; Word, Excel, PDF, scanned ones too, images
+and text): "review the contracts in this folder and make an Excel with the other party, the end date…".
+- It reads the documents **one by one**, each on its own: it works the same with 5 or 500, and with small models.
+- It creates an Excel (or CSV) with one row per document, a **Quotes** sheet with the exact sentence each detail comes from
+  and, if asked, extra sheets (those expiring between two dates, amounts above a figure…).
+- If each document has **several lines** (the products in an order, the lines of an invoice), they go in their own sheet, one per
+  row, with the names from your price or product list if you point to it. Anything not on that list is flagged.
+- For orders, the **Valid** column says which ones don't count because another message corrects, repeats or cancels them.
+- Jayth checks that every quote, date and figure really is in the document, and does the date arithmetic itself. Whatever
+  doesn't add up is flagged in the **To check** column: look at the original. It doesn't replace a professional.
+- It also compares them with one another: it flags a document missing something almost all the others have, or a figure
+  unlike the rest (in a scan, usually a misread zero).
+- The lists you ask for (“tell me which ones expire between January and March”) are taken from the table by Jayth, not by
+  the model. And if the answer names something that isn't in the documents, or leaves one out, it has it corrected.
+- If it is cut short (the computer shuts down, you press Stop), asking for the same thing **picks up where it left off**.
+- It takes time: without a graphics card, one to three minutes per document of a few pages. You can leave it overnight:
+  while Jayth works the computer doesn't go to sleep on its own (it does if you close the lid); better plugged in.
+
+## Calculations with tables
+“With these orders, the price list and the inventory, tell me how much to charge each customer and what I need to buy.” The agent
+adds up, groups and matches several Excel, CSV or LibreOffice files, and puts each result in a sheet of a new Excel.
+- **Jayth** does the maths by reading the files: the model only says what to calculate. It doesn't copy the numbers, so it doesn't
+  skip rows or change figures. You don't need Excel or Python.
+- If something is in one table but not in the other (a product with no price, an ingredient missing from the inventory), it says so.
+- Your files are left untouched: the result goes to a new one. “Tomato” and “tomato”, or “Pérez” and “Perez”, count as the same.
+- If an order says “croissants” and your list says “Croissant”, it still matches them and tells you which names it treated as the same.
+- It also handles paperwork: with your **invoices and payments**, what is still unpaid, how much you owe each supplier and what
+  falls due; with **quotes from several suppliers**, the price per unit and the best option; and in your own quotes, the discount
+  and the total. It warns you about a duplicate invoice and one that does not add up.
+- If you ask for another sheet later, it adds it to the same workbook. It never overwrites one of yours: it uses another name.
+
 ## Knowledge
 
 In **Settings › Knowledge** you choose folders (notes, documents, projects) and the agent searches them by meaning,
@@ -379,7 +412,8 @@ restarts (**Restart model**). The engine log is in **Settings › Model log**.
 - **Share the model with your other computers** (Settings › Performance): the model on a powerful computer can be used
   from another Jayth, or from any OpenAI-compatible program, on your network. **Copy the address** and **Copy the key**
   give you what to enter on the other computer, in Settings › Models › Provider. It always asks for the key, and sharing
-  ends when you close Jayth or stop the model.
+  ends when you close Jayth or stop the model. It serves several people at once, as many as fit in the model's context
+  (up to 8; the number is shown in that same option); the computer's speed is split among whoever is asking at that moment.
 - **Memory:** when the model starts, Jayth warns if it doesn't fit on the computer (it will be very slow and a smaller
   variant is better) or if other programs are using the memory at that moment. The memory llama.cpp keeps from earlier
   conversations adjusts itself to what's left over, so it doesn't take it from the model.

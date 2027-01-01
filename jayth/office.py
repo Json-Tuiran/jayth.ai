@@ -15,6 +15,7 @@ El contenido llega en Markdown sencillo (lo que mejor escriben los modelos peque
 """
 import os, re, io, html, zlib, struct, zipfile, datetime
 from xml.sax.saxutils import escape as _x
+from .etiquetas import BR, to_md
 
 ACCENT = "2E8F62"          # verde Jayth
 DARK = "16201B"
@@ -33,7 +34,7 @@ def inline(text):
     """'**a** y *b* `c` [d](u)' -> [(texto, {'b':…, 'i':…, 'code':…, 'link':…})]"""
     out = []
     pat = re.compile(r"(\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|__(.+?)__|(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])|(?<!\w)_(?!\s)(.+?)(?<!\s)_(?!\w)"
-                     r"|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\))")
+                     r"|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|~~(?!\s)(.+?)(?<!\s)~~)")
     pos = 0
     for m in pat.finditer(text):
         if m.start() > pos:
@@ -48,6 +49,8 @@ def inline(text):
             out.append((m.group(7), {"code": True}))
         elif m.group(8):
             out.append((m.group(8), {"link": m.group(9)}))
+        elif m.group(10):
+            out.append((m.group(10), {"s": True}))
         pos = m.end()
     if pos < len(text):
         out.append((text[pos:], {}))
@@ -55,7 +58,7 @@ def inline(text):
 
 
 def plain(text):
-    return "".join(t for t, _ in inline(text))
+    return "".join(t for t, _ in inline(text)).replace(BR, " ")
 
 
 def _cells(line):
@@ -67,14 +70,28 @@ def _cells(line):
     return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", s)]
 
 
+_GREETING = re.compile(r"(?i)(?:hola|buen[oa]s|estimad\w*|querid\w*|apreciad\w*|dear|hi|hello|prezad\w*|car[oa]s?|ol[áa]|bonjour|ch[eè]re?s?|lieber?|hallo|sehr geehrter?|gentil\w*|ciao|buongiorno|atentamente|saludos|gracias|best regards|regards|cordialmente)\b")
+_LINK = r"(?:de|del|desde|hasta|y|e|o|u|ni|que|con|sin|para|por|en|a|al|la|el|los|las|un|una|su|sus|como|cuando|pero|si|se|the|of|and|or|to|in|on|at|for|from|with|that|which|by|um|uma|do|da|dos|das|no|na|com|sem|et|ou|le|les|des|du|dans|pour|avec|und|oder|der|die|das|den|dem|von|mit|f[üu]r|zu|di|del|della|e|per|il|lo|gli|che)"
+_LINKS = re.compile(r"(?i)(?:^%s(?=\s)|(?<=\s)%s\s*$)" % (_LINK, _LINK))
+
+
 def parse(md):
     """Markdown -> lista de bloques (tipo, ...)."""
-    lines = _BAD.sub("", md or "").replace("\r\n", "\n").replace("\t", "    ").split("\n")
+    lines = to_md(_BAD.sub("", md or "").replace("\r\n", "\n")).replace("\t", "    ").split("\n")
     blocks, i, para = [], 0, []
 
     def flush():
         if para:
-            blocks.append(("p", " ".join(s.strip() for s in para)))
+            # dos espacios o una barra al final de la línea: el salto se queda (una dirección, una firma). Y también si la línea no está cortada a lo ancho: «**Hotel
+            # Sol**» y debajo «Hola, te confirmamos…» salían pegados. Cortada es la que no dejaba sitio para la palabra siguiente
+            wide = max(map(len, para))
+            kept = lambda k: wide < 60 or len(para[k].rstrip()) + 1 + len((para[k + 1].split() or [""])[0]) <= wide
+            # «…en el plazo de seis meses,» y debajo «contados desde la firma»: la frase sigue (y «Hola, Marta:» o «pan: 40» no son media frase)
+            # (en alemán el nombre que sigue va en mayúscula: «…verpflichtet sich, die» y debajo «Wohnung»)
+            mid = lambda k: not re.search(r"[.:;!?…»\"*_|]\s*$", para[k]) and (para[k + 1].lstrip()[:1].islower() or para[k + 1].lstrip()[:1].isupper() and bool(re.search(r"\s%s\s*$" % _LINK, para[k]))) and not _GREETING.match(para[k].strip()) and bool(
+                para[k].rstrip().endswith(",") or _LINKS.search(para[k]) or _LINKS.match(para[k + 1].strip()))
+            ends = [re.sub(r"(?<!\\)\\$| {2,}$", BR, s).strip(" ") for s in para[:-1]]
+            blocks.append(("p", re.sub(" ?%s ?" % BR, BR, " ".join([s + (BR if kept(k) and not mid(k) and not s.endswith(BR) else "") for k, s in enumerate(ends)] + [para[-1].strip()]))))
             para.clear()
     while i < len(lines):
         ln = lines[i]
@@ -318,15 +335,18 @@ def write_docx(path, md, title=""):
                 rpr += "<w:b/>"
             if f.get("i"):
                 rpr += "<w:i/>"
+            if f.get("s"):
+                rpr += "<w:strike/>"
             if f.get("code"):
                 rpr += '<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:shd w:val="clear" w:color="auto" w:fill="EEF1EF"/>'
-            r = '<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>' % ("<w:rPr>%s</w:rPr>" % rpr if rpr else "", x(t))
+            t = x(t).replace(BR, '</w:t><w:br/><w:t xml:space="preserve">')
+            r = '<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>' % ("<w:rPr>%s</w:rPr>" % rpr if rpr else "", t)
             if f.get("link"):
                 rid[0] += 1
                 rels.append('<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
                             'Target="%s" TargetMode="External"/>' % (rid[0], x(f["link"])))
                 r = '<w:hyperlink r:id="rId%d"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/>%s</w:rPr><w:t xml:space="preserve">%s</w:t></w:r></w:hyperlink>' % (
-                    rid[0], extra, x(t))
+                    rid[0], extra, t)
             out.append(r)
         return "".join(out)
 
@@ -536,7 +556,7 @@ X_STYLES = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet 
             '<border><left style="thin"><color rgb="FFD0D7D3"/></left><right style="thin"><color rgb="FFD0D7D3"/></right>'
             '<top style="thin"><color rgb="FFD0D7D3"/></top><bottom style="thin"><color rgb="FFD0D7D3"/></bottom><diagonal/></border></borders>'
             '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-            '<cellXfs count="7">'
+            '<cellXfs count="9">'
             '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>'                                   # 0 texto
             '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">'
             '<alignment vertical="center"/></xf>'                                                                                  # 1 cabecera
@@ -545,6 +565,8 @@ X_STYLES = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet 
             '<xf numFmtId="10" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>'            # 4 porcentaje
             '<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>'           # 5 euros
             '<xf numFmtId="4" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>'             # 6 formula (#,##0.00)
+            '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>'     # 7 texto tal cual
+            '<xf numFmtId="14" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="top"/></xf>'  # 8 fecha
             '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>') % ACCENT
 
 
@@ -552,21 +574,83 @@ def write_xlsx(path, md, title=""):
     sheets, left = _sheets_from(md)
     if not sheets:
         raise ValueError("No hay ninguna tabla en el contenido. Para Excel escribe tablas Markdown (| a | b |) o líneas CSV.")
-    files, wb_sheets, wb_rels, ct = [], [], [], []
+    return dict(write_sheets(path, sheets, title), fuera=left)
+
+
+def raw_sheets(path):
+    """{hoja: su XML} de un Excel escrito aquí y que nadie ha vuelto a guardar (con Excel cambian los estilos). {} si es de otro."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            if z.read("xl/styles.xml").decode("utf-8") != X_STYLES or z.read("docProps/app.xml").decode("utf-8") != _app():
+                return {}
+            wb = z.read("xl/workbook.xml").decode("utf-8")
+            return {html.unescape(n): z.read("xl/worksheets/sheet%s.xml" % i).decode("utf-8") for n, i in re.findall(r'<sheet name="([^"]*)" sheetId="(\d+)"', wb)}
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+        return {}
+
+
+def only_data(path):
+    """¿Es un Excel con nada más que filas de datos? Con fórmulas, gráficos, imágenes o tablas dinámicas, volver a escribirlo sería perderlos."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            return not any(re.match(r"xl/(?:charts|drawings|media|pivot|tables|vba)", n) for n in names) and not any(
+                re.search(rb"<f[ >/]|<conditionalFormatting|<dataValidation", z.read(n)) for n in names if n.startswith("xl/worksheets/") and n.endswith(".xml"))
+    except (OSError, ValueError, zipfile.BadZipFile):
+        return False
+
+
+def write_sheets(path, sheets, title="", keep=None):
+    """Un Excel con esas hojas [(nombre, filas)]; la primera fila de cada una es la cabecera. Una celda es un texto (se
+    interpreta: número, importe, fórmula…), un número, ("t", texto) que se escribe tal cual —para lo que viene de documentos
+    ajenos: nunca es una fórmula— o ("d", "AAAA-MM-DD"), una fecha de verdad, que Excel muestra en el formato de su país.
+    keep: {nombre: su XML} de las hojas que se quedan como están, con sus formatos (ver raw_sheets)."""
+    files, wb_sheets, wb_rels, ct, sizes = [], [], [], [], []
     style_of = {"": 0, "int": 2, "dec": 3, "pct": 4, "eur": 5, "formula": 6}
     for si, (name, rows) in enumerate(sheets, 1):
+        wb_sheets.append('<sheet name="%s" sheetId="%d" r:id="rId%d"/>' % (x(name), si, si))
+        wb_rels.append('<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet%d.xml"/>' % (si, si))
+        ct.append('<Override PartName="/xl/worksheets/sheet%d.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' % si)
+        was = (keep or {}).get(name)
+        size = re.search(r'<dimension ref="A1:([A-Z]+)(\d+)"/>', was) if was else None
+        if size:
+            sizes.append((name, size.group(1), int(size.group(2))))
+            files.append(("xl/worksheets/sheet%d.xml" % si, was.replace(' tabSelected="1"', "").replace('workbookViewId="0"', 'workbookViewId="0" tabSelected="1"', 1) if si == 1 else was.replace(' tabSelected="1"', "")))
+            continue
+        sizes.append((name, _col(max(len(r) for r in rows) - 1), len(rows)))
         ncol = max(len(r) for r in rows)
         widths = [8] * ncol
         xml_rows = []
         for ri, r in enumerate(rows):
             cells = []
             for ci in range(ncol):
-                raw = r[ci] if ci < len(r) else ""
+                raw = r[ci] if ci < len(r) and r[ci] is not None else ""
                 ref = "%s%d" % (_col(ci), ri + 1)
+                if isinstance(raw, tuple) and ri:
+                    kind, val = raw
+                    if kind == "d":
+                        import datetime
+                        serial = (datetime.date.fromisoformat(val) - datetime.date(1899, 12, 30)).days
+                        cells.append('<c r="%s" s="8"><v>%d</v></c>' % (ref, serial))
+                        widths[ci] = max(widths[ci], 12)
+                    else:
+                        val = str(val)[:32000]                       # (Excel admite 32 767 caracteres por celda)
+                        cells.append('<c r="%s" s="7" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>' % (ref, x(val)) if val else '<c r="%s" s="7"/>' % ref)
+                        widths[ci] = max(widths[ci], min(len(val), 60) + 2)
+                    continue
+                if isinstance(raw, (int, float)) and ri:             # ya es un número: no se interpreta (123.456 no es 123 456)
+                    cells.append('<c r="%s" s="%d"><v>%s</v></c>' % (ref, 2 if float(raw).is_integer() else 3, repr(raw)))
+                    widths[ci] = max(widths[ci], len(str(raw)) + 5)
+                    continue
                 if ri == 0:
                     t = plain(raw)
                     cells.append('<c r="%s" s="1" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>' % (ref, x(t)))
                     widths[ci] = max(widths[ci], len(t) + 4)
+                    continue
+                if isinstance(raw, str) and BR in raw.strip(" " + BR):           # varias líneas en la celda
+                    parts = [p.strip() for p in "".join(t for t, _ in inline(raw.strip(" " + BR))).split(BR)]
+                    cells.append('<c r="%s" s="7" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>' % (ref, x("\n".join(parts))))
+                    widths[ci] = max(widths[ci], min(max(map(len, parts)), 60) + 2)
                     continue
                 v, fmt = _num(raw)
                 if v is None:
@@ -591,12 +675,9 @@ def write_xlsx(path, md, title=""):
             "".join('<col min="%d" max="%d" width="%d" customWidth="1"/>' % (i + 1, i + 1, min(w, 70)) for i, w in enumerate(widths)),
             "".join(xml_rows), '<autoFilter ref="A1:%s"/>' % last if len(rows) > 1 else "")
         files.append(("xl/worksheets/sheet%d.xml" % si, sheet))
-        wb_sheets.append('<sheet name="%s" sheetId="%d" r:id="rId%d"/>' % (x(name), si, si))
-        wb_rels.append('<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet%d.xml"/>' % (si, si))
-        ct.append('<Override PartName="/xl/worksheets/sheet%d.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' % si)
     n = len(sheets)
     defined = "".join('<definedName name="_xlnm._FilterDatabase" localSheetId="%d" hidden="1">\'%s\'!$A$1:$%s$%d</definedName>' % (
-        i, x(name.replace("'", "''")), _col(max(len(r) for r in rows) - 1), len(rows)) for i, (name, rows) in enumerate(sheets) if len(rows) > 1)
+        i, x(name.replace("'", "''")), col, many) for i, (name, col, many) in enumerate(sizes) if many > 1)
     wb = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
           'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="0"/></bookViews>'
           '<sheets>%s</sheets>%s<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>' % ("".join(wb_sheets), "<definedNames>%s</definedNames>" % defined if defined else ""))
@@ -606,7 +687,7 @@ def write_xlsx(path, md, title=""):
     _zip(path, [("[Content_Types].xml", ct_all), ("_rels/.rels", ROOT_RELS % "xl/workbook.xml"), ("docProps/core.xml", _core(title or sheets[0][0])),
                 ("docProps/app.xml", _app()), ("xl/workbook.xml", wb), ("xl/styles.xml", X_STYLES),
                 ("xl/_rels/workbook.xml.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">%s</Relationships>' % "".join(wb_rels))] + files)
-    return {"hojas": [(n, len(r) - 1) for n, r in sheets], "fuera": left}
+    return {"hojas": [(n, many - 1) for n, _, many in sizes]}
 
 
 # ---------------------------------------------------------------- PowerPoint
@@ -705,10 +786,10 @@ def _fit(texts, width, height):
 def _p_runs(text, size, bold=False, color=None):
     out = []
     for t, f in inline(text):
-        attrs = ' lang="es-ES" sz="%d"%s%s dirty="0"' % (size, ' b="1"' if bold or f.get("b") else "", ' i="1"' if f.get("i") else "")
+        attrs = ' lang="es-ES" sz="%d"%s%s %s dirty="0"' % (size, ' b="1"' if bold or f.get("b") else "", ' i="1"' if f.get("i") else "", ' strike="sngStrike"' if f.get("s") else "")
         fill = '<a:solidFill><a:srgbClr val="%s"/></a:solidFill>' % (color or "333F39")
         font = '<a:latin typeface="Consolas"/>' if f.get("code") else ""
-        out.append('<a:r><a:rPr%s>%s%s</a:rPr><a:t>%s</a:t></a:r>' % (attrs, fill, font, x(t)))
+        out.append("<a:br/>".join('<a:r><a:rPr%s>%s%s</a:rPr><a:t>%s</a:t></a:r>' % (attrs, fill, font, x(s)) for s in t.split(BR)))
     return "".join(out) or '<a:endParaRPr lang="es-ES" sz="%d"/>' % size
 
 
@@ -1013,6 +1094,10 @@ class _PDF:
                     words.append((part, font))
         lines, cur, cw = [], [], 0.0
         for wd, font in words:
+            if BR in wd:
+                lines += [cur] + [[]] * (wd.count(BR) - 1)
+                cur, cw = [], 0.0
+                continue
             if wd.isspace():
                 if cur:
                     cur.append((" ", font))
@@ -1315,13 +1400,15 @@ def _pdf_write(path, pdf, title):
 def _html_inline(text):
     out = []
     for t, f in inline(text):
-        t = x(t)
+        t = x(t).replace(BR, "<br>")
         if f.get("code"):
             t = "<code>%s</code>" % t
         if f.get("b"):
             t = "<strong>%s</strong>" % t
         if f.get("i"):
             t = "<em>%s</em>" % t
+        if f.get("s"):
+            t = "<s>%s</s>" % t
         if f.get("link"):
             t = '<a href="%s">%s</a>' % (x(f["link"]), t)
         out.append(t)

@@ -38,7 +38,7 @@ Créé par Ing. Jeison Tuiran. Logiciel libre sous licence GPL-3.0. Web : https
 - **Entrée** envoie ; **Maj+Entrée** insère un saut de ligne. Ctrl+V colle une image.
 - Bouton **+** : Joindre des fichiers ou des documents…, Joindre une image…, Joindre une capture d'écran et **Utiliser
   un assistant**.
-  Word, Excel, PowerPoint, PDF (même numérisés), LibreOffice, EPUB, RTF, texte et code sont lus ; si un document ne
+  Word, Excel, PowerPoint, PDF (même numérisés), LibreOffice, EPUB, RTF, e-mails enregistrés (.eml), texte et code sont lus ; si un document ne
   tient pas en entier, l'agent continue de le lire par parties.
 - **Micro :** dicter à la voix (la transcription se fait sur l'ordinateur ; le modèle de dictée se télécharge la
   première fois).
@@ -75,7 +75,8 @@ entrer dans leurs dossiers partagés, scripts qui utilisent le réseau, agir sur
 en Automatique jusqu'à ce que vous disiez « toujours » ; les actions graves (formater, `sudo`, le registre, les dossiers
 système, les données privées de Jayth, les numéros de carte) sont confirmées à chaque fois. Si personne ne répond à une
 autorisation dans le délai de **Si vous ne répondez pas à une autorisation** (10 minutes par défaut), l'action n'est pas
-faite, l'agent poursuit le reste et le signale à la fin. En **Planifier**, l'agent étudie et propose un plan ;
+faite, l'agent poursuit le reste et le signale à la fin ; pour une question, il attend le même temps, poursuit ce qui ne
+dépend pas de votre réponse et la repose à la fin. En **Planifier**, l'agent étudie et propose un plan ;
 **Exécuter le plan** le met en œuvre (ou **Continuer à affiner**). Pour arrêter instantanément le contrôle de la souris
 : amener le pointeur dans le coin supérieur gauche de l'écran.
 
@@ -302,6 +303,38 @@ plusieurs heures : « transcris cette réunion et liste les tâches ». Il enreg
 paragraphe dans « transcripciones » et, si vous le demandez, les sous-titres (`.srt`). Tout se passe sur l'ordinateur,
 avec la même reconnaissance vocale que la dictée ; avec une carte NVIDIA, c'est plusieurs fois plus rapide.
 
+## Examiner beaucoup de documents
+Pour extraire les mêmes données de nombreux fichiers (contrats, factures, CV, rapports… ; Word, Excel, PDF, même numérisés,
+images et texte) : « examine les contrats de ce dossier et fais un Excel avec l'autre partie, la date de fin… ».
+- Il lit les documents **un par un**, chacun séparément : cela marche aussi bien avec 5 qu'avec 500, et avec de petits modèles.
+- Il crée un Excel (ou CSV) avec une ligne par document, une feuille **Citations** avec la phrase exacte d'où vient chaque
+  donnée et, sur demande, des feuilles à part (ceux qui expirent entre deux dates, montants supérieurs à un chiffre…).
+- Si chaque document contient **plusieurs lignes** (les produits d'une commande, les lignes d'une facture), elles vont dans leur propre
+  feuille, une par ligne, avec les noms de ta liste de prix ou de produits si tu l'indiques. Ce qui n'y figure pas est signalé.
+- Pour les commandes, la colonne **Valable** indique celles qui ne comptent pas parce qu’un autre message les corrige, les répète ou les annule.
+- Jayth vérifie que chaque citation, date et chiffre figure bien dans le document, et fait lui-même les calculs de dates. Ce
+  qui ne concorde pas est signalé dans la colonne **À vérifier** : regardez l'original. Cela ne remplace pas un professionnel.
+- Il les compare aussi entre eux : il signale le document auquel manque une donnée que presque tous ont, ou le chiffre qui
+  ne ressemble pas aux autres (sur une page numérisée, souvent un zéro mal lu).
+- Les listes demandées (« dis-moi lesquels expirent entre janvier et mars ») sont tirées du tableau par Jayth, pas par le
+  modèle. Et si la réponse cite quelque chose qui n'est pas dans les documents, ou en oublie un, il la fait corriger.
+- En cas d'interruption (l'ordinateur s'éteint, vous appuyez sur Arrêter), redemander la même chose **reprend où il en était**.
+- C'est long : sans carte graphique, d'une à trois minutes par document de quelques pages. On peut le laisser la nuit : tant
+  que Jayth travaille, l'ordinateur ne se met pas en veille tout seul (sauf si on ferme l'écran) ; mieux vaut le brancher.
+
+## Calculs avec des tableaux
+« Avec ces commandes, la liste de prix et le stock, dis-moi combien facturer à chaque client et ce qu'il faut acheter. » L'agent
+additionne, regroupe et croise plusieurs fichiers Excel, CSV ou LibreOffice, et met chaque résultat dans une feuille d'un nouvel Excel.
+- C'est **Jayth** qui fait le calcul en lisant les fichiers : le modèle dit seulement quel calcul il veut. Il ne recopie pas les
+  nombres : il ne saute donc pas de lignes et ne change pas les chiffres. Pas besoin d'Excel ni de Python.
+- Si un élément est dans un tableau et pas dans l'autre (un produit sans prix, un ingrédient absent du stock), il le dit.
+- Tes fichiers ne sont pas modifiés : le résultat va dans un nouveau. « Tomate » et « tomate », ou « Pérez » et « Perez », c'est pareil.
+- Si une commande dit « pains au lait » et ta liste « Pain au lait », il les croise quand même et te dit quels noms il a rapprochés.
+- Utile aussi pour la paperasse : avec vos **factures et paiements**, ce qui reste à payer, combien vous devez à chaque fournisseur
+  et ce qui arrive à échéance ; avec les **devis de plusieurs fournisseurs**, le prix à l'unité et le plus avantageux ; et dans les
+  vôtres, la remise et le total. Il signale la facture en double et celle dont le total ne correspond pas.
+- Si vous demandez ensuite une autre feuille, il l'ajoute au même classeur. Il n'écrase jamais un des vôtres : il change le nom.
+
 ## Connaissances
 
 Dans **Paramètres › Connaissances**, on choisit des dossiers (notes, documents, projets) et l'agent y cherche par le
@@ -426,6 +459,8 @@ journal du moteur se trouve dans **Paramètres › Journal du modèle**.
   s'utilise depuis un autre Jayth, ou depuis tout programme compatible avec OpenAI, sur votre réseau. **Copier
   l'adresse** et **Copier la clé** donnent ce qu'il faut saisir sur l'autre ordinateur, dans Paramètres › Modèles ›
   Fournisseur. La clé est toujours demandée, et le partage s'arrête quand vous fermez Jayth ou arrêtez le modèle.
+  Il répond à plusieurs personnes à la fois, autant que le contexte du modèle peut en contenir (jusqu'à 8 ; le nombre
+  s'affiche dans cette même option) ; la vitesse de l'ordinateur se partage entre ceux qui posent une question à ce moment-là.
 - **Mémoire :** au démarrage du modèle, Jayth prévient s'il ne tient pas sur l'ordinateur (il sera très lent et mieux
   vaut une variante plus petite) ou si, à ce moment-là, d'autres programmes occupent la mémoire. La mémoire que
   llama.cpp garde des conversations précédentes s'ajuste d'elle-même à ce qui reste, pour ne pas en priver le modèle.

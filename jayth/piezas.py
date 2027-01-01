@@ -6,7 +6,7 @@ import os, re, html, json, time, shutil, datetime
 from PySide6.QtCore import Qt, QTimer, Signal, QSize, QPoint, QRect, QRectF, QEvent, QPropertyAnimation, QEasingCurve
 from PySide6.QtGui import (QPixmap, QImage, QKeySequence, QShortcut, QGuiApplication, QTransform, QTextCursor, QColor, QFontMetrics,
                            QAccessible, QAccessibleAnnouncementEvent)
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QListWidgetItem, QFrame,
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QProgressBar, QPushButton, QListWidgetItem, QFrame,
                                QPlainTextEdit, QFileDialog, QMenu, QSizePolicy, QToolButton, QLineEdit,
                                QGraphicsOpacityEffect)
 from . import APP_NAME, core, paths, osys, i18n, agent as A, tools as T
@@ -466,6 +466,8 @@ STEP = {  # herramienta: (infinitivo, pasado, objeto)
     "read_file": (tr("leer"), tr("Leyó"), _files),
     "write_file": (tr("escribir"), tr("Escribió"), lambda a: _b(a.get("path"))),
     "create_document": (tr("crear el documento"), tr("Creó el documento"), lambda a: _b(a.get("path"))),
+    "review_files": (tr("revisar los documentos"), tr("Revisó los documentos"), lambda a: _files({"paths": a.get("files")})),
+    "query_tables": (tr("hacer cuentas con las tablas"), tr("Hizo cuentas con las tablas"), lambda a: _files({"paths": a.get("files")})),
     "run_python": (tr("analizar con Python"), tr("Analizó con Python"), lambda a: ""),
     "show_canvas": (tr("mostrar en el lienzo"), tr("Mostró en el lienzo"), lambda a: tr("«%s»") % _q(a.get("title"), 50)),
     "edit_canvas": (tr("cambiar el lienzo"), tr("Cambió el lienzo"), lambda a: tr("«%s»") % _q(a.get("title") or tr("lo último"), 50)),
@@ -549,7 +551,7 @@ WINDOW_ACT = {"maximize": (tr("maximizar la ventana"), tr("Maximizó la ventana"
 
 # mientras se ejecuta: «Escribiendo calculadora.py…», «Ejecutando python app.py…»
 GERUND = {
-    "read_file": tr("Leyendo"), "write_file": tr("Escribiendo"), "create_document": tr("Creando el documento"), "run_python": tr("Analizando con Python"),
+    "read_file": tr("Leyendo"), "write_file": tr("Escribiendo"), "create_document": tr("Creando el documento"), "review_files": tr("Revisando los documentos"), "query_tables": tr("Haciendo cuentas con las tablas"), "run_python": tr("Analizando con Python"),
     "show_canvas": tr("Preparando el lienzo"), "edit_canvas": tr("Cambiando el lienzo"), "read_canvas": tr("Leyendo el lienzo"), "edit_file": tr("Editando"), "list_dir": tr("Explorando"), "search_files": tr("Buscando"),
     "run_command": tr("Ejecutando"), "open_target": tr("Abriendo"), "wait": tr("Esperando"), "web_fetch": tr("Leyendo"), "web_search": tr("Buscando en la web"),
     "download_file": tr("Descargando"), "screenshot": tr("Capturando la pantalla"), "click": tr("Haciendo clic"), "move_mouse": tr("Moviendo el ratón"),
@@ -640,7 +642,7 @@ def about_to(name):
         inf = tr("usar %s") % (parts[1].replace("_", " ") if len(parts) > 1 else name)
     else:
         inf = {"browser_nav": tr("navegar"), "window_action": tr("manejar la ventana"), "clipboard": tr("usar el portapapeles"),
-               "use_tools": tr("cargar más herramientas")}.get(name) or STEP.get(name, (name,))[0]
+               "use_tools": tr("cargar más herramientas"), "run_tool": tr("cargar más herramientas")}.get(name) or STEP.get(name, (name,))[0]
     return tr("Va a %s") % inf
 
 
@@ -895,8 +897,9 @@ class StepRow(QWidget):
             lv = QVBoxLayout(w)
             lv.setContentsMargins(30, 2, 6, 8)
             lv.setSpacing(6)
-            self.live_canvas = GenCanvas()
-            lv.addWidget(self.live_canvas, 0, Qt.AlignLeft)
+            # leer cien documentos, transcribir, descargar…: «37 / 100 · contrato.pdf · quedan unos 2 h» y una barra; el lienzo, solo al dibujar
+            self.live_canvas = GenCanvas() if "phase" in info or not info.get("text") else LiveLine()
+            lv.addWidget(self.live_canvas, 0, Qt.AlignLeft if isinstance(self.live_canvas, GenCanvas) else Qt.Alignment())
             self.layout().insertWidget(1, w)
             self.live_w = w
             fade_in(w, 300)
@@ -929,8 +932,8 @@ class StepRow(QWidget):
                 self.open_details()
         if not ok and not denied:
             self.open_details()
-        if ok and self.ev["name"] == "create_document" and self.box is not None:
-            m = re.search(r"documento \w+ (.+?\.(?:docx|xlsx|pptx|pdf)) \(", text or "", re.I)
+        if ok and self.ev["name"] in ("create_document", "review_files", "query_tables") and self.box is not None:
+            m = re.search(r"documento \w+ (.+?\.(?:docx|xlsx|pptx|pdf|csv)) \(", text or "", re.I)
             if m:
                 self.doc_card = self.box.add_doc(m.group(1))
         if ok and self.ev["name"] == "write_file" and self.box is not None and self._in_chat():
@@ -981,7 +984,7 @@ GROUP = {
     "command_output": (tr("revisó un proceso"), tr("revisó %d procesos")), "stop_command": (tr("detuvo un proceso"), tr("detuvo %d procesos")),
     "web_search": (tr("buscó en internet"), tr("hizo %d búsquedas en internet")), "web_fetch": (tr("leyó una página web"), tr("leyó %d páginas web")),
     "download_file": (tr("descargó un archivo"), tr("descargó %d archivos")), "read_document": (tr("leyó un documento"), tr("leyó %d documentos")),
-    "create_document": (tr("creó un documento"), tr("creó %d documentos")), "view_image": (tr("vio una imagen"), tr("vio %d imágenes")),
+    "create_document": (tr("creó un documento"), tr("creó %d documentos")), "review_files": (tr("revisó unos documentos"), tr("hizo %d revisiones de documentos")), "query_tables": (tr("hizo cuentas con las tablas"), tr("hizo cuentas con las tablas %d veces")), "view_image": (tr("vio una imagen"), tr("vio %d imágenes")),
     "screenshot": (tr("hizo una captura de pantalla"), tr("hizo %d capturas de pantalla")), "move_path": (tr("movió un archivo"), tr("movió %d archivos")),
     "delete_path": (tr("envió un archivo a la papelera"), tr("envió %d archivos a la papelera")), "remember": (tr("guardó una preferencia"), tr("guardó %d preferencias")),
     "control": (tr("usó el ratón y el teclado"), tr("usó el ratón y el teclado")), "open_target": (tr("abrió un programa o archivo"), tr("abrió %d programas o archivos")),
@@ -1348,6 +1351,57 @@ def show_image(widget, path):
     if old is not None:
         old.close()
     return Lightbox(win, group, group.index(path))
+
+
+_NUMBER = r"((?:\d+:)*\d+(?:[.,]\d+)?)\s*([KMGT]?B)?"
+
+
+def part_done(text):
+    """Cuánto va, de 0 a 1, según el texto de un avance: «37 / 100», «0:31 / ~2:10», «12,5 MB / 1.2 GB» o «40 %». None si no lo dice."""
+    m = re.search(r"(\d+) ?%", text)
+    if m:
+        return min(1.0, int(m[1]) / 100)
+    m = re.search(_NUMBER + r" / ~?" + _NUMBER, text)
+    if not m:
+        return None
+
+    def value(n, unit):
+        total = 0.0
+        for x in n.replace(",", ".").split(":"):
+            total = total * 60 + float(x)
+        return total * 1024 ** " KMGT".index((unit or " ")[0] if (unit or "B") != "B" else " ")
+    whole = value(m[3], m[4])
+    return min(1.0, value(m[1], m[2]) / whole) if whole else None
+
+
+class LiveLine(QWidget):
+    """El avance de una acción larga que no dibuja nada: qué va haciendo y, si se sabe, una barra fina con cuánto lleva."""
+
+    def __init__(self):
+        super().__init__()
+        self.info = None
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(5)
+        self.text = ElidedLabel("")
+        self.text.setStyleSheet("color:%s; font-size:9pt" % C["mut"])
+        v.addWidget(self.text)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 1000)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(4)
+        self.bar.setStyleSheet("QProgressBar{border:0;border-radius:2px;background:%s} QProgressBar::chunk{border-radius:2px;background:%s}" % (C["line"], C["acc"]))
+        self.bar.hide()
+        v.addWidget(self.bar)
+
+    def set_info(self, info):
+        self.info = info
+        text = str(info.get("text") or "")
+        self.text.setText(text)
+        part = part_done(text)
+        self.bar.setVisible(part is not None)
+        if part is not None:
+            self.bar.setValue(int(part * 1000))
 
 
 class GenCanvas(QWidget):
@@ -1770,7 +1824,7 @@ class StepsBox(QFrame):
 
 
 # acciones que cambian archivos (salen en la tarjeta de cambios de la respuesta)
-CHANGE_TOOLS = ("write_file", "edit_file", "multi_edit", "replace_in_files", "create_document", "delete_path", "move_path")
+CHANGE_TOOLS = ("write_file", "edit_file", "multi_edit", "replace_in_files", "create_document", "review_files", "query_tables", "delete_path", "move_path")
 
 
 def divider(text, icon_name=None, color=None):
@@ -2552,11 +2606,22 @@ class PlanPanel(QFrame):
         self.bl.setContentsMargins(22, 2, 0, 2)
         self.bl.setSpacing(3)
         v.addWidget(self.body)
+        self.done = 0                                        # tareas tachadas
         self.hide()
 
     def toggle(self):
-        self.body.setVisible(not self.body.isVisible())
-        self.chev.setPixmap(pix("ui_chevron_abajo" if self.body.isVisible() else "ui_chevron_derecha", C["faint"], 10))
+        self.body.setVisible(self.body.isHidden())
+        self.chev.setPixmap(pix("ui_chevron_derecha" if self.body.isHidden() else "ui_chevron_abajo", C["faint"], 10))
+
+    def rest(self, fold):
+        """El turno terminó: aquí ya no gira nada (el modelo puede acabar sin tachar la última tarea) y, si dio su respuesta, el
+        plan queda recogido; si se detuvo a medias, a la vista."""
+        for sp in self.body.findChildren(Spinner):
+            sp.stop()
+        if fold and not self.done:                  # respondió sin tachar ninguna: «0 de 3» parecería que no hizo nada
+            self.title.setText(tr("Plan"))
+        if fold and not self.body.isHidden():
+            self.toggle()
 
     def set_items(self, items, live=True):
         while self.bl.count():
@@ -2565,7 +2630,7 @@ class PlanPanel(QFrame):
                 it.widget().deleteLater()
         if not items:
             return self.hide()
-        done = sum(1 for i in items if i.get("status") == "completed")
+        done = self.done = sum(1 for i in items if i.get("status") == "completed")
         self.title.setText(tr("Plan · %d de %d") % (done, len(items)))
         self.ico.setPixmap(pix("ui_check" if done == len(items) else "uij_alinear_izq", C["acc"], 14))
         for i in items:
@@ -2593,7 +2658,7 @@ class PlanPanel(QFrame):
 class QuestionCard(QFrame):
     """El agente pregunta (ask_user): opciones como botones y respuesta libre."""
 
-    def __init__(self, ev, on_answer, live=True):
+    def __init__(self, ev, on_answer, live=True, on_typing=None):
         super().__init__()
         self.setObjectName("stepsBox")
         self.setProperty("pending", live)
@@ -2616,9 +2681,14 @@ class QuestionCard(QFrame):
         self.free = QLineEdit()
         self.free.setPlaceholderText(tr("Otra respuesta…"))
         self.free.returnPressed.connect(lambda: self.free.text().strip() and self._send(self.free.text().strip(), on_answer))
+        if on_typing:
+            self.free.textEdited.connect(lambda _: on_typing(self.id))
         r2.addWidget(self.free, 1)
         r2.addWidget(btn(tr("Responder"), "primary", lambda: self.free.text().strip() and self._send(self.free.text().strip(), on_answer)))
         il.addLayout(r2)
+        if ev.get("timeout"):
+            il.addWidget(TextView(tr("Si no respondes en %d minutos, %s sigue con lo que no depende de tu respuesta y te lo pregunta al final.")
+                                  % (ev["timeout"], APP_NAME), "plain", color=C["mut"], size="9pt"))
         v.addWidget(self.inputs)
         self.answer_lbl = TextView("", "plain", color=C["mut"])
         self.answer_lbl.hide()
@@ -2630,11 +2700,11 @@ class QuestionCard(QFrame):
         self.inputs.setEnabled(False)
         cb(self.id, text)
 
-    def answered(self, text):
+    def answered(self, text, late=False):
         self.inputs.hide()
         self.setProperty("pending", False)
         restyle(self)
-        self.answer_lbl.setText((tr("Tu respuesta: %s") % text) if text else tr("Sin respuesta"))
+        self.answer_lbl.setText((tr("Tu respuesta: %s") % text) if text else tr("Sin respuesta a tiempo: el agente siguió con lo demás.") if late else tr("Sin respuesta"))
         self.answer_lbl.show()
 
 

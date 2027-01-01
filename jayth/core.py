@@ -1,9 +1,10 @@
 # Jayth · Copyright (C) 2026 Ing. Jeison Tuiran · Licencia GPL-3.0 (ver LICENSE y MARCA.md)
 # SPDX-License-Identifier: GPL-3.0-only
 """Nucleo compartido por la app de escritorio y la interfaz web: ajustes, conversaciones y el proceso del modelo."""
-import os, re, sys, json, time, uuid, shutil, threading, subprocess, http.client
+import os, re, sys, json, math, time, uuid, shutil, functools, threading, subprocess, http.client
 from . import paths, osys
 from . import agent as A
+from . import plazas as SEAT
 from . import i18n
 from .i18n import tr
 
@@ -835,7 +836,7 @@ def read_caps(m):
         caps.update(tools=bool(P._TOOLS_TPL.search(tpl)) if tpl else bool(P._TOOLS_NAME.search(m.get("repo") or path)),
                     think=think, think_style=think_style(tpl, think), efforts=A.API.template_levels(tpl) if think else [], arch=str(meta.get("general.architecture") or ""),
                     ctx=next((int(v) for k, v in meta.items() if k.endswith(".context_length") and isinstance(v, int)), 0),
-                    kv=_kv_elems(meta), source="gguf")
+                    kv=_kv_elems(meta), win=_win_elems(meta), source="gguf")
     except (OSError, ValueError):
         name = m.get("repo") or path                      # archivo ilegible o ausente: se deduce del nombre
         caps.update(tools=bool(P._TOOLS_NAME.search(name)), think=False, think_style="none", arch="", ctx=0, kv=0, source="nombre")
@@ -933,7 +934,26 @@ def _kv_elems(meta):
     return int(sum(per_layer) * (int(k) + int(v)))
 
 
-CAPS_V = 6                      # sube al cambiar lo que se lee del modelo: las capacidades guardadas se vuelven a leer
+def _win_elems(meta):
+    """Valores que guarda cada conversación en las capas de atención por ventana (Gemma, gpt-oss…), que no crecen con el contexto pero se repiten por cada
+    una que se atiende a la vez. Medido con Gemma 4 26B: 106 MB por conversación, y otro tanto en cada punto de vuelta que guarda el motor."""
+    def g(suffix):
+        return next((v for k, v in meta.items() if k.endswith(suffix)), None)
+    layers, heads, embd, win = g(".block_count"), g(".attention.head_count"), g(".embedding_length"), g(".attention.sliding_window")
+    swa = _swa_layers(meta, layers) if isinstance(layers, int) and layers else None
+    if not swa or not any(swa):
+        return 0
+    shared, kvh = g(".attention.shared_kv_layers"), g(".attention.head_count_kv")
+    own = layers - shared if isinstance(shared, int) and 0 < shared < layers else layers
+    heads = max(heads) if isinstance(heads, list) and heads else heads
+    dim = (embd // heads) if isinstance(embd, int) and isinstance(heads, int) and heads else 128
+    k = g(".attention.key_length_swa") or g(".attention.key_length") or dim
+    v = g(".attention.value_length_swa") or g(".attention.value_length") or dim
+    per = [int(x) for x in kvh] if isinstance(kvh, list) else [int(kvh or heads or 8)] * layers
+    return int(sum(h for h, s in zip(per[:own], swa) if s) * (int(k) + int(v)) * win)
+
+
+CAPS_V = 7                      # sube al cambiar lo que se lee del modelo: las capacidades guardadas se vuelven a leer
 
 
 CTX_FLOOR = 16384               # lo que se usaba antes por defecto: el automático nunca baja de aquí (si el modelo llega)
@@ -966,13 +986,21 @@ def kv_type(cfg, m=None):
     native = int((c or {}).get("ctx") or 0) or 32768
     if not (c or {}).get("kv"):
         return "f16"
-    full = effective_ctx(dict(cfg, cache_type="f16"), m)
+    full = effective_ctx(dict(cfg, cache_type="f16"), m, 1)      # (sin contar a cuántos atiende: encendido o apagado, la respuesta es la misma)
     return "f16" if full >= native else "q8_0"
 
 
-def effective_ctx(cfg, m=None):
+def lane_extra(cfg, m, lanes):
+    """Memoria que piden de más las conversaciones que se atienden a la vez: la ventana de cada una y su último punto de vuelta."""
+    if lanes < 2:
+        return 0
+    return int(int((model_caps(m) or {}).get("win") or 0) * _KV_BYTES.get(kv_type(cfg, m), 2.0) * 2 * (lanes - 1))
+
+
+def effective_ctx(cfg, m=None, lanes=None):
     """Contexto con el que se enciende el modelo. Con n_ctx > 0 es ese número; con 0 (automático) es el máximo que admite
-    el modelo de fábrica, reducido si su caché no cabe en la memoria del equipo (nunca por debajo de CTX_FLOOR)."""
+    el modelo de fábrica, reducido si su caché no cabe en la memoria del equipo (nunca por debajo de CTX_FLOOR).
+    lanes: a cuántos atiende a la vez (por defecto, los que atiende ahora)."""
     if cfg.get("llm_mode") == "external":                # un modelo por API tiene su propio contexto (no el de los locales)
         return A.API.context(cfg)
     n = int(cfg.get("n_ctx") or 0)
@@ -984,12 +1012,13 @@ def effective_ctx(cfg, m=None):
     kv = int((c or {}).get("kv") or 0) * _KV_BYTES.get(kv_type(cfg, m), 2.0)
     if not kv:
         return min(native, CTX_FLOOR * 2)
+    lanes = (LLM_MGR.lanes if LLM_MGR.mine() else 1) if lanes is None else lanes
     # medido con llama.cpp (Qwen3.5 27B en CPU): la caché crece exactamente kv bytes por token, el búfer de cálculo unos
     # 2 KB más por token y hay ~0,5 GB fijos (cálculo y estado de las capas recurrentes)
     per_token = kv + 2048
     hw = _hardware()
     GB = 1 << 30
-    used = GB // 2 + _model_weight(cfg, m)
+    used = GB // 2 + _model_weight(cfg, m) + lane_extra(cfg, m, lanes)
     ram = hw.get("ram", 0)
     reserve = max(4 * GB, ram * 0.2)                 # para el sistema y los demás programas abiertos
     gpu = gpu_engine(cfg)
@@ -1009,13 +1038,58 @@ def effective_ctx(cfg, m=None):
     return max(2048, ctx // 1024 * 1024)
 
 
-def batch(cfg, m=None):
+TURN_SECS = 1.5         # al atender a varios, lo que puede ocupar al motor de una vez la lectura de uno
+
+
+def _turn_lot(cfg, m):
+    """Cuánto se lee de una vez cuando se atiende a varios. Mientras el motor calcula un lote de lectura, los demás no escriben: de 512 en 512, en un equipo sin
+    gráfica, cada uno avanzaba una ficha por minuto en cuanto otro tenía algo que leer. Medido con Gemma 4 26B a 11 fichas/s: de 16 en 16 quien lee pierde un
+    cuarto y los demás van diez veces más deprisa (0,06 → 0,65 fichas/s). Va según lo que lea el equipo: uno rápido usa lotes grandes."""
+    t, speed = cfg.get("tuning") or {}, 0.0
+    try:
+        from . import ajuste
+        if t.get("pp") and t.get("gpu") == gpu_engine(cfg) and t.get("model_sig") == ajuste._sig((m or {}).get("path") or ""):      # (lo que lee con la gráfica no vale si ahora va sin ella)
+            speed = float(t["pp"])
+    except Exception:
+        pass
+    if not speed and not gpu_engine(cfg) and not LLM_MGR.cpu_only:
+        speed = 2.6 * float((m or {}).get("tps") or 0)          # sin medir: en el procesador, leer va unas 2,6 veces más deprisa que escribir
+    if not speed:
+        return 512 if gpu_engine(cfg) else 32
+    return max(16, min(2048, 2 ** int(math.log2(max(16, speed * TURN_SECS)))))
+
+
+# proyectores que leen la imagen de seguido, como un texto: se puede partir en lotes. Gemma 3 y los Gemma 4 grandes la miran entera de una vez
+_CAUSAL_VISION = re.compile(r"qwen|pixtral|internvl|idefics|smolvlm|llama4|kimi|glm|lfm2|minicpm|cogvlm|janus|voxtral|paddleocr|hunyuan|^(?:mlp|mlp_norm|ldp|ldpv2|resampler|adapter)$")
+
+
+@functools.lru_cache(maxsize=16)
+def _splits_image(path, sig):
+    from . import gguf
+    try:
+        meta = gguf.read_meta(path)
+        kind = str(meta.get("clip.vision.projector_type") or meta.get("clip.projector_type") or "").lower()
+        return bool(_CAUSAL_VISION.search(kind)) or kind == "gemma4v" and meta.get("clip.vision.projection_dim") in (1536, 2560)      # (así lo decide llama.cpp: E2B y E4B)
+    except Exception:
+        return False                                            # ante la duda, entera
+
+
+def _whole_image(cfg, m):
+    """¿Hay que darle cada imagen en un solo lote? Partida, el modelo no ve el resto al leer cada trozo y lee peor las fotos."""
+    p = (m or {}).get("mmproj") or ""
+    return bool(cfg.get("vision", True) and p and os.path.isfile(p) and not _splits_image(p, _file_sig(p)))
+
+
+def batch(cfg, m=None, lanes=1):
     """(lote que se envía, lote que se calcula de una vez) al leer. Con una gráfica a la que le sobra memoria después del modelo y
     su contexto, calcular más de golpe lee antes los textos largos; si va justa, esa memoria hace más falta para el modelo. Lo
     elegido a mano vale para los dos (el motor sigue calculando de 512 en 512 si solo se le sube el primero)."""
     n = int(cfg.get("batch_size") or 0)
     if n > 0:
         return n, n
+    if lanes > 1:
+        lot = max(_turn_lot(cfg, m), 512 if _whole_image(cfg, m) else 0)
+        return tuple(min(x, lot) for x in batch(cfg, m))
     if not gpu_engine(cfg):
         return 512, 512
     GB = 1 << 30
@@ -1095,7 +1169,7 @@ def accel_text(cfg=None):
     return tr("Aceleración: %s (se confirma al encender el modelo).") % ENGINE_NAMES.get(cfg["backend"], cfg["backend"])
 
 
-def memory_plan(cfg, m=None):
+def memory_plan(cfg, m=None, lanes=None):
     """Memoria del modelo activo en este equipo: {'need', 'room', 'level', 'cache_mib'}.
     need: pesos (+ proyector de visión) + caché del contexto + ~0,5 GB. level: 'ok'; 'tight' (cabe cerrando otros
     programas) o 'no' (no cabe: lee del disco y escribe muy despacio). cache_mib: RAM que puede usar llama-server para
@@ -1106,7 +1180,8 @@ def memory_plan(cfg, m=None):
     GB = 1 << 30
     c = model_caps(m, compute=False) or {}
     kv = int(c.get("kv") or 0) * _KV_BYTES.get(kv_type(cfg, m), 2.0)
-    need = (GB // 2 + (kv + 2048) * effective_ctx(cfg, m) if kv else GB) + _model_weight(cfg, m)
+    lanes = (LLM_MGR.lanes if LLM_MGR.mine() else 1) if lanes is None else lanes
+    need = (GB // 2 + (kv + 2048) * effective_ctx(cfg, m, lanes) + lane_extra(cfg, m, lanes) if kv else GB) + _model_weight(cfg, m)
     hw = _hardware()
     ram = hw.get("ram", 0)
     gpu = max(0, hw.get("vram", 0) - GB) if gpu_engine(cfg) and cfg.get("backend") != "metal" else 0
@@ -1143,6 +1218,7 @@ def model_caps(m, compute=True):
         return None
     c = read_caps(m)
     SET.update_model(m.get("id"), caps=c)
+    m["caps"] = dict(c)          # también en la ficha que se está usando: si no, cada cuenta volvía a leer el archivo entero (1-2 s, y al encender se hacen muchas)
     return c
 
 
@@ -1542,7 +1618,8 @@ class Session:
 
         def go():
             try:
-                run.run(text or "(adjuntos)", list(images), attach, marker)
+                with osys.awake("Jayth está trabajando"):
+                    run.run(text or "(adjuntos)", list(images), attach, marker)
             finally:
                 # lo que escribiste mientras trabajaba y no llegó a ver (lo detuviste, hubo un error): vuelve al cuadro de texto
                 self.leftover = [i["text"] for i in run.queued()]
@@ -1586,7 +1663,7 @@ class Session:
             extra = "Trabajas en el proyecto «%s» (carpeta %s). Las rutas relativas son relativas a esa carpeta." % (proj["name"], proj["path"])
             if proj.get("instructions"):
                 extra += "\nInstrucciones del proyecto:\n" + proj["instructions"]
-            cfg["custom_instructions"] = (cfg["custom_instructions"] + "\n\n" + extra).strip()
+            cfg["_project_note"] = extra             # (va con los datos de la conversación: ver agent.opening)
             try:
                 os.makedirs(proj["path"], exist_ok=True)
             except OSError:              # (trabajar en otra carpeta sería peor: el agente cambiaría lo que no es)
@@ -1603,13 +1680,16 @@ class Session:
         sid, keep = self.id, not self.temp
         cfg["_before_llm"] = lambda: LLM_MGR.before_request(sid, keep)     # cede el precalentamiento; recupera lo ya leído
         cfg["_after_llm"] = lambda n: LLM_MGR.after_step(sid, n)
-        cfg["_slot_other"] = LLM_MGR.slot_other
+        cfg["_engine_on"] = LLM_MGR.coming_back          # si se cae, ¿va a volver? (ver Run._engine_back)
+        cfg["_engine_here"] = lambda: (LLM_MGR.turn, int(SET.snapshot()["llm_port"]))      # ¿es el mismo, o lo apagaron y hay otro?
+        cfg["_slot_other"], cfg["_slot_lend"] = LLM_MGR.slot_other, LLM_MGR.slot_lend
         cfg["_model_title"] = model_title(active_model(cfg)) if cfg["llm_mode"] == "local" else (cfg.get("external_model") or "")
         if cfg["llm_mode"] == "local":                   # qué control de razonamiento trae el modelo (el esfuerzo lo usa)
             am = active_model(cfg)
             think_cfg(cfg)
             # (si se comparte con la red, el motor pide clave también a Jayth: el suyo o el que quedó de otra sesión)
             cfg["_local_key"] = LLM_MGR.key or (cfg.get("share_key") if cfg.get("share_model") else "") or ""
+            cfg["_lanes"] = LLM_MGR.lanes
             if am:
                 cfg["_note_speed"] = lambda tps, mid=am.get("id"): note_speed(mid, tps)
         return cfg
@@ -1644,6 +1724,12 @@ class Session:
     def answer(self, cid, text):
         """Respuesta del usuario a una pregunta del agente (ask_user)."""
         return bool(self.run and self.run.resolve(cid, "answer:" + text))
+
+    def typing(self, cid):
+        """El usuario está escribiendo la respuesta: que no se acabe el tiempo de espera a media frase."""
+        ev = self.run.pending.get(cid) if self.run else None
+        if ev:
+            ev["typing"] = time.time()
 
     def _note(self, text):
         """Deja constancia para el modelo (sin mostrarlo como mensaje del usuario)."""
@@ -1708,6 +1794,15 @@ class Session:
         for k in ("_cut_short", "_turn_open", "_cut_err"):
             self.data.pop(k, None)
 
+    def _drop_from(self, idx):
+        """Quita los mensajes desde idx. Si alguno llevaba el aviso de que cambió la carpeta, el proyecto o el día, el modelo deja de saberlo: hay que
+        volver a contárselo con el mensaje que se envíe ahora (al reintentar trabajaba en la carpeta de antes)."""
+        msgs = self.data["messages"]
+        was = next((m["_was"] for m in msgs[idx:] if "_was" in m), None)
+        del msgs[idx:]
+        if was is not None:
+            self.data["_sys_seen"] = was
+
     def last_user(self):
         """Ultimo mensaje escrito por el usuario (evento 'user'), o None."""
         for ev in reversed(self.events):
@@ -1727,7 +1822,7 @@ class Session:
         attach = ""
         if idx is not None:
             attach = self._attach_of(msgs[idx], ev.get("text") or "")
-            del msgs[idx:]
+            self._drop_from(idx)
         self._forget_turn_state()
         with self.cond:
             del self.events[ev["i"]:]
@@ -1783,7 +1878,7 @@ class Session:
                 files += harness.undo(self.id, cid)
         text = ev.get("text") or ""
         attach = self._attach_of(self.data["messages"][idx], text)
-        del self.data["messages"][idx:]
+        self._drop_from(idx)
         self._forget_turn_state()
         with self.cond:
             del self.events[ev_i:]
@@ -1812,6 +1907,9 @@ class Session:
             if k in self.data:
                 ns.data[k] = copy.deepcopy(self.data[k])
         ns.data["messages"] = copy.deepcopy(self.data["messages"][:idx])
+        if ns.data["messages"] and self.data.get("_sys"):      # con sus datos del principio: los avisos de después se entienden a partir de ellos
+            was = next((m["_was"] for m in self.data["messages"][idx:] if "_was" in m), None)
+            ns.data.update(_sys=copy.deepcopy(self.data["_sys"]), _sys_seen=copy.deepcopy(self.data.get("_sys_seen") if was is None else was))
         ns.title = (tr("%s (rama)") % self.title)[:80]
         ns.data["title_auto"] = None
         with ns.cond:
@@ -2074,6 +2172,9 @@ class LLM:
         self.key = ""                 # clave que pide el motor en marcha (solo cuando se comparte con la red)
         self.share_note = ""          # por qué no se pudo compartir
         self._no_moe = ""             # motor y modelo con los que la caché de expertos no arrancó
+        self._no_spec = ""            # …y con los que se cayó mientras adelantaba fichas (decodificación especulativa)
+        self._crashes, self._stopping, self.reviving = [], None, False      # cuándo se ha caído solo; el proceso que se está cerrando a propósito; ¿se está volviendo a encender?
+        self._lock, self.turn = threading.RLock(), 0       # encender y apagar, de uno en uno; cuántas veces se ha apagado a propósito
         self._ext = {}                # último estado del servicio por API: {"k", "t", "st"}
 
     OTHER = -1                        # en ese puerto contesta otro programa, no llama-server
@@ -2100,6 +2201,10 @@ class LLM:
         return r.status if ok and r.status in (200, 503) else self.OTHER
 
     def status(self):
+        st = self._status()
+        return {"state": "loading"} if st["state"] == "off" and self.reviving else st      # (se está volviendo a encender solo: no hay que ofrecer «Encender»)
+
+    def _status(self):
         cfg = SET.snapshot()
         if cfg["llm_mode"] == "external":
             return self._external_status(cfg)
@@ -2169,11 +2274,14 @@ class LLM:
         """La orden para encender el modelo. share: abierto a la red (start() le pone clave; sin ella no se abre nunca)."""
         cfg = cfg or SET.snapshot()
         m = active_model(cfg) or {}
-        bt, ub = batch(cfg, m)
+        lanes = share_lanes(cfg, m) if share else 1
+        bt, ub = batch(cfg, m, lanes)
         cmd = [cfg["llama_exe"], "-m", m.get("path", ""), "--host", "0.0.0.0" if share else "127.0.0.1", "--port", str(cfg["llm_port"]),
-               "-t", str(cfg["threads"]), "-c", str(effective_ctx(cfg, m)), "--jinja", "--no-warmup",
-               "-np", "1",                       # una sola ranura: todo el contexto disponible y la cache de prompt siempre se reutiliza
+               "-t", str(cfg["threads"]), "-c", str(effective_ctx(cfg, m, lanes)), "--jinja", "--no-warmup",
                "-b", str(bt), "-ub", str(ub)]
+        # Una sola ranura: todo el contexto disponible y lo ya leído siempre se reutiliza. Al compartir el modelo, varias, para
+        # que nadie espere a que acabe el de al lado; el contexto es común y cada uno toma de él lo que necesita.
+        cmd += ["-np", str(lanes)] + (["--kv-unified"] if lanes > 1 else [])
         tb = threads_batch(cfg)
         if tb != int(cfg["threads"]):
             cmd += ["-tb", str(tb)]             # leer (cálculo) aprovecha todos los hilos; escribir (memoria), los núcleos físicos
@@ -2211,13 +2319,19 @@ class LLM:
         try:                                    # decodificación especulativa (MTP, n-gramas) si el ajuste medido la eligió
             from . import ajuste
             sp = ajuste.spec_for(cfg, m)
-            if sp:
+            # lo que se adelanta tiene que caber en un lote junto con lo de los demás; si no, el motor se cierra (GGML_ASSERT)
+            ahead = 1 + (64 if "ngram" in sp else 0) + (8 if "draft" in sp else 0)
+            if sp and lanes * ahead <= bt and self._no_spec != "%s|%s" % (cfg["llama_exe"], m.get("path")):
                 cmd += ["--spec-type", sp]
             # la caché de conversaciones anteriores (8 GB por defecto) no debe quitarle memoria al propio modelo
             if ajuste.engine_caps(cfg["llama_exe"]).get("cram"):
-                cram = memory_plan(cfg, m).get("cache_mib")
+                cram = memory_plan(cfg, m, lanes).get("cache_mib")
                 if cram is not None:
                     cmd += ["--cache-ram", str(cram)]
+            # con varias, el motor vaciaba las que esperaban en cuanto llegaba otra petición (con todo en una sola caché) y las pasaba a esa memoria, donde casi
+            # nunca cabían: quien estaba en pausa volvía a leer su conversación entera, y las instrucciones ya repartidas se perdían
+            if lanes > 1 and ajuste.engine_caps(cfg["llama_exe"]).get("idle"):
+                cmd += ["--no-cache-idle-slots"]
             if ajuste.engine_caps(cfg["llama_exe"]).get("slots") and int(cfg.get("slot_cache_mb") or 0) > 0:
                 os.makedirs(SLOT_DIR, exist_ok=True)
                 cmd += ["--slot-save-path", SLOT_DIR]
@@ -2236,6 +2350,8 @@ class LLM:
     slot_tokens = 0          # tokens que lleva leídos
     slot_saved = 0           # los que tenía la última vez que se guardó
     _slots_on = False        # el motor en marcha se lanzó con --slot-save-path
+    lanes = 1                # conversaciones que atiende a la vez. Con más de una (modelo compartido) no se sabe en qué ranura está
+    #                          cada cual, y guardar «la 0» podría guardar la de otra persona: de eso se ocupa la memoria del motor
     _slot_lock = threading.RLock()
 
     def _slot_sig(self, cfg=None):
@@ -2256,11 +2372,11 @@ class LLM:
         """Cabeceras de las peticiones de Jayth a su propio motor."""
         return dict({"Content-Type": "application/json"}, **({"Authorization": "Bearer " + self.key} if self.key else {}))
 
-    def _slot_call(self, action, sid, timeout):
+    def _slot_call(self, action, sid, timeout, lane=0):
         cfg = SET.snapshot()
         c = http.client.HTTPConnection("127.0.0.1", int(cfg["llm_port"]), timeout=timeout)
         try:
-            c.request("POST", "/slots/0?action=" + action, json.dumps({"filename": os.path.basename(self._slot_files(sid)[0])}).encode("utf-8"),
+            c.request("POST", "/slots/%d?action=%s" % (lane, action), json.dumps({"filename": os.path.basename(self._slot_files(sid)[0])}).encode("utf-8"),
                       self.headers())
             r = c.getresponse()
             body = r.read()
@@ -2290,6 +2406,34 @@ class LLM:
             except Exception:
                 return False
 
+    def _base_spread(self, name):
+        """Al compartir el modelo, las instrucciones y herramientas ya leídas se ponen en todas las ranuras: son las mismas para todos,
+        y cada persona que llegaba las volvía a leer enteras (minutos sin gráfica, y a la vez que las de los demás). Solo en las que nadie ha usado: en
+        las demás está la conversación de alguien. Sin el cerrojo cogido: esperar a una ranura ocupada paraba a todos."""
+        most = max(share_people(SET.snapshot()), (self.lanes + 1) // 2) if self.lanes > 1 else 0         # las demás son para leer documentos (ver plazas.choose)
+        for lane in range(1, most):
+            if lane not in self._idle_lanes():                  # (se mira cada vez: mientras se llena una, alguien puede sentarse en la siguiente)
+                continue
+            try:
+                if not self._slot_call("restore", name, 300, lane):
+                    break
+            except Exception:
+                break
+
+    def _idle_lanes(self):
+        """Las ranuras, menos la primera, que no han atendido a nadie todavía. Si el motor no lo dice, ninguna."""
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", int(SET.snapshot()["llm_port"]), timeout=20)
+            try:
+                c.request("GET", "/slots", headers=self.headers())
+                r = c.getresponse()
+                got = json.loads(r.read()) if r.status == 200 else []
+            finally:
+                c.close()
+            return [int(s["id"]) for s in got if s.get("id") and not s.get("is_processing") and s.get("id_task") in (None, -1)]
+        except Exception:
+            return []
+
     def _base_restore(self, name):
         with self._slot_lock:
             if not (self._slots_on and self.mine()):
@@ -2305,12 +2449,12 @@ class LLM:
                 return False
             try:
                 r = self._slot_call("restore", name, 300)
-            except Exception:
-                r = None
+            except Exception:                    # (no contestó a tiempo: lo guardado sigue sirviendo)
+                return False
             if not r:
                 self.slot_forget(name)
                 return False
-            self.slot_sid, self.slot_fresh, self.slot_tokens, self.slot_saved = "", False, 0, 0
+            self.slot_sid, self.slot_fresh, self.slot_tokens, self.slot_saved, self._base_in = "", False, 0, 0, True
             try:
                 os.utime(binf, None)
             except OSError:
@@ -2358,7 +2502,7 @@ class LLM:
     def slot_save(self, sid, force=False):
         """Guarda en disco lo leído de la conversación `sid` si es la que el motor tiene y ha crecido lo bastante."""
         with self._slot_lock:
-            if not (self._slots_on and self.mine() and sid and sid == self.slot_sid and self.slot_keep and self.slot_fresh):
+            if not (self._slots_on and self.lanes == 1 and self.mine() and sid and sid == self.slot_sid and self.slot_keep and self.slot_fresh):
                 return False
             grew = self.slot_tokens - self.slot_saved
             if self.slot_tokens < SLOT_MIN_TOKENS or grew < (1 if force else SLOT_SAVE_EVERY):
@@ -2386,7 +2530,7 @@ class LLM:
     def slot_restore(self, sid):
         """Recupera del disco lo que el motor ya había leído de `sid` (si se guardó con este mismo modelo y contexto)."""
         with self._slot_lock:
-            if not (self._slots_on and self.mine() and sid):
+            if not (self._slots_on and self.lanes == 1 and self.mine() and sid):
                 return False
             binf, meta = self._slot_files(sid)
             try:
@@ -2416,15 +2560,43 @@ class LLM:
         """Antes de cada petición del agente: cede el precalentamiento y, si el motor tenía leída otra conversación,
         guarda aquella y recupera esta."""
         self.yield_warm()
-        if not self._slots_on or sid == self.slot_sid:
+        if not self._slots_on or self.lanes > 1 or sid == self.slot_sid:
             self.slot_fresh = bool(sid) and sid == self.slot_sid and self.slot_fresh
             return
         with self._slot_lock:
             if self.slot_sid:
                 self.slot_save(self.slot_sid, force=True)      # volver a ella después costará segundos, no minutos
-            self.slot_sid, self.slot_keep, self.slot_fresh, self.slot_tokens, self.slot_saved = sid, keep, False, 0, 0
-            if keep:
-                self.slot_restore(sid)
+            had = self._base_in                                    # recién encendido: ya tiene leídas las instrucciones
+            if not (keep and self.slot_restore(sid)) and not had:
+                self._base_back(sid)
+            if self.slot_sid != sid or not self.slot_fresh:
+                self.slot_sid, self.slot_keep, self.slot_fresh, self.slot_tokens, self.slot_saved = sid, keep, False, 0, 0
+            self._base_in = False
+
+    _base_in = False   # ¿lo que tiene leído el motor es solo la base (instrucciones y herramientas)?
+
+    def _base_back(self, sid):
+        """Conversación nueva: se empieza por las instrucciones y herramientas ya leídas, si están guardadas. Con lo de otra conversación en la
+        ranura, muchos modelos (los de ventana deslizante, como Gemma, y los recurrentes) no pueden volver atrás y las releían enteras."""
+        try:
+            s = SESSIONS.get(sid)
+            self._base_restore(self._base_of(s)[1])
+        except Exception:
+            pass
+
+    def _base_of(self, session=None, groups=()):
+        """(petición que lee las instrucciones y herramientas, nombre con el que se guarda lo leído)."""
+        cfg = session._run_cfg() if session is not None else SET.snapshot()
+        if session is None:
+            cfg = think_cfg(dict(cfg, n_ctx=effective_ctx(cfg)))
+        payload = {"model": "local", "stream": False, "max_tokens": 1, "cache_prompt": True, "temperature": 0,
+                   "messages": [{"role": "system", "content": A.system_prompt(cfg, session.data.get("_sys") if session is not None else None)},
+                                {"role": "user", "content": "hola"}],
+                   "tools": A.tool_schemas(cfg, list(groups)),      # (los mismos argumentos de la plantilla que usará el agente)
+                   "chat_template_kwargs": A.local_think(effort_of(cfg), cfg["_think_style"], None, cfg["_think_levels"])[0]}
+        import hashlib
+        return payload, "base_" + hashlib.sha1(json.dumps([payload["messages"], payload["tools"], payload["chat_template_kwargs"]],
+                                                          sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
     def after_step(self, sid, tokens):
         """El motor acaba de contestar un paso de `sid`: tiene leída esa conversación hasta `tokens`."""
@@ -2433,7 +2605,15 @@ class LLM:
 
     def slot_other(self):
         """Va a pedirse otra cosa al motor (título, resumen): lo que tenga leído deja de ser la conversación."""
-        self.slot_fresh = False
+        self.slot_fresh = self._base_in = False
+
+    def slot_lend(self):
+        """El motor va a leer mucho de otra cosa (cien documentos, un ayudante): lo leído de la conversación se guarda antes en el disco
+        y se recupera en su siguiente petición. Sin esto, tras revisar los documentos había que releerla entera: diez minutos en un portátil."""
+        with self._slot_lock:
+            if self.slot_sid and self.slot_fresh and self.slot_save(self.slot_sid, force=True) or self.slot_saved and self.slot_saved == self.slot_tokens:
+                self.slot_sid = ""                        # (así la siguiente petición de la conversación la recupera)
+            self.slot_fresh = self._base_in = False
 
     def turn_ended(self, sid):
         """Al acabar un turno: se guarda si ha crecido lo bastante (por si Jayth se cierra de golpe o se va la luz)."""
@@ -2447,35 +2627,30 @@ class LLM:
 
     _warm_sock = None
 
-    def warmup(self, session=None):
-        """Lee por adelantado las instrucciones y herramientas. Con `session` (la conversación abierta) usa las suyas:
-        en un proyecto las instrucciones empiezan por su carpeta, y precalentar las generales no servía de nada (el
-        motor volvía a leerlo todo, minutos en un equipo sin gráfica)."""
+    def warmup(self, session=None, saved=False):
+        """Lee por adelantado las instrucciones y herramientas, que son las mismas en todas las conversaciones. Con `session` (la
+        conversación abierta), las suyas: puede tener más herramientas activas. Con `saved`, solo si ya están guardadas en el disco."""
         if self.warm:
             return
-        self.warm = "warming"
+        self._warm_yielded, self.warm = False, "warming"       # (cedido una vez, ya no volvía a precalentar en toda la sesión)
         try:
             if session is not None and not session.temp and self.slot_restore(session.id):
                 self.warm = "warm"                 # ya tiene leídas instrucciones, herramientas y toda la conversación
                 return
             self.slot_other()
-            cfg = session._run_cfg() if session is not None else SET.snapshot()
-            if session is None:
-                cfg = think_cfg(dict(cfg, n_ctx=effective_ctx(cfg)))
-            groups = list((session.data.get("tool_groups") or []) if session is not None else [])
-            payload = {"model": "local", "stream": False, "max_tokens": 1, "cache_prompt": True, "temperature": 0,
-                       "messages": [{"role": "system", "content": A.system_prompt(cfg, session.data.get("_sys") if session is not None else None)},
-                                    {"role": "user", "content": "hola"}],
-                       "tools": A.tool_schemas(cfg, groups),      # (los mismos argumentos de la plantilla que usará el agente)
-                       "chat_template_kwargs": A.local_think(effort_of(cfg), cfg["_think_style"], None, cfg["_think_levels"])[0]}
+            groups = [g for g in session.data.get("tool_groups") or [] if g not in (session.data.get("tool_far") or [])] if session is not None else []
+            payload, base = self._base_of(session, groups)
+            if self.lanes > 1:
+                payload.update(SEAT.tag("base", SEAT.BASE), id_slot=0)          # (la que se guarda y se recupera)
             # las mismas instrucciones y herramientas ya se leyeron otra vez con este modelo: se recuperan del disco
-            import hashlib
-            base = "base_" + hashlib.sha1(json.dumps([payload["messages"], payload["tools"], payload["chat_template_kwargs"]],
-                                                     sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
             if self._base_restore(base):
                 self.warm = "warm"
+                self._base_spread(base)
                 return
-            c = http.client.HTTPConnection("127.0.0.1", int(cfg["llm_port"]), timeout=10)
+            if saved:
+                self.warm = ""
+                return
+            c = http.client.HTTPConnection("127.0.0.1", int(SET.snapshot()["llm_port"]), timeout=10)
             c.connect()
             c.sock.settimeout(None)
             self._warm_sock = c.sock
@@ -2492,7 +2667,11 @@ class LLM:
                     continue
             c.close()                            # si se cedió el paso, al cerrar el motor abandona la lectura
             if not self._warm_yielded:
-                self._base_save(base)            # la próxima vez que se encienda el modelo no hará falta releerlo
+                saved = self._base_save(base)    # la próxima vez que se encienda el modelo no hará falta releerlo
+                self._base_in = not self.slot_sid
+                if saved:
+                    self.warm = "warm"
+                    self._base_spread(base)
             self.warm = "warm"
         except Exception:
             # falló o se le cedió el paso a un mensaje real (yield_warm): ese mensaje ya deja leído lo suyo
@@ -2515,11 +2694,16 @@ class LLM:
             return True
         return False
 
-    def start(self):
+    def start(self, turn=None):
+        """Enciende el modelo elegido. Con `turn` (cuando se vuelve a encender solo), únicamente si nadie lo ha apagado desde entonces."""
+        with self._lock:
+            return self._start(self.turn if turn is None else turn)
+
+    def _start(self, turn):
         cfg = SET.snapshot()
         if cfg["llm_mode"] == "external":
             return tr("Estás usando un servidor externo; enciéndelo desde ese programa.")
-        if self.status()["state"] != "off":
+        if turn != self.turn or self._status()["state"] != "off":
             return None
         m = active_model(cfg)
         if not m:
@@ -2556,10 +2740,13 @@ class LLM:
         if self.key:                                 # por el entorno y no en la orden: así no la ven los demás programas
             env["LLAMA_API_KEY"] = self.key
         cmd = self.command(cfg, share=bool(self.key))
+        if turn != self.turn:                        # lo apagaron, o se cerró Jayth, mientras se preparaba
+            return None
         self.proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                      cwd=bindir, env=env, **osys.popen_kwargs())
         self._slots_on, self.slot_sid, self.slot_fresh, self.slot_tokens, self.slot_saved = "--slot-save-path" in cmd, "", False, 0, 0
-        threading.Thread(target=self._watch_load, args=(self.proc, cfg), daemon=True).start()
+        self.lanes, self._base_in = lanes_of(cmd), False
+        threading.Thread(target=self._watch_load, args=(self.proc, cfg, turn), daemon=True).start()
         return None
 
     @staticmethod
@@ -2585,7 +2772,26 @@ class LLM:
         except Exception:
             return False
 
-    def _watch_load(self, proc, cfg):
+    def _relight(self, proc, turn, *events):
+        """Vuelve a encenderlo, salvo que entretanto lo hayan apagado, hayan elegido otro modelo o ya haya otro encendido."""
+        self.reviving = True
+        try:
+            with self._lock:
+                if turn != self.turn or self.proc is not proc:
+                    return False
+                self.proc, self.warm = None, ""
+                self._slots_on, self.slot_sid, self.slot_fresh, self.slot_tokens, self.slot_saved, self._base_in = False, "", False, 0, 0, False
+                self.gpu_events.extend(events)
+                self.start(turn)
+                return True
+        finally:
+            self.reviving = False
+
+    def coming_back(self):
+        """¿Sigue ahí el motor de Jayth? "reviving" si se está volviendo a encender."""
+        return "reviving" if self.reviving else self.mine()
+
+    def _watch_load(self, proc, cfg, turn):
         """Mientras se carga el modelo: si la gráfica falla (sin memoria, controlador…), se vuelve a encender en el
         procesador con el mismo motor y se avisa; cuando está listo, se lee qué gráfica y cuántas capas usa."""
         port = int(cfg["llm_port"])
@@ -2593,6 +2799,8 @@ class LLM:
         while time.time() < end and self.proc is proc:
             code = proc.poll()
             if code is not None:
+                if turn != self.turn:              # no falló: lo apagaron mientras cargaba
+                    return
                 if code != 0:                      # con un motor recién actualizado: se vuelve al anterior y se reintenta
                     try:
                         from . import componentes
@@ -2600,23 +2808,19 @@ class LLM:
                     except Exception:
                         back = None
                     if back:
-                        self.gpu_events.append(("motor", back))
-                        self.proc = None
-                        self.start()
+                        self._relight(proc, turn, ("motor", back))
                         return
                 k = "%s|%s" % (cfg["llama_exe"], (active_model(cfg) or {}).get("path"))
                 if code != 0 and any(str(a).startswith("--moe-cache") for a in proc.args or []) and self._no_moe != k:
-                    self._no_moe, self.proc = k, None      # sin la caché de expertos, antes de dar por perdida la gráfica
-                    self.start()
+                    self._no_moe = k               # sin la caché de expertos, antes de dar por perdida la gráfica
+                    self._relight(proc, turn)
                     return
                 if code != 0 and cfg["backend"] in ("cuda", "vulkan", "metal") and not self.cpu_only:
                     text = self.tail(200) if hasattr(self, "tail") else ""
                     if GPU_FAIL.search(text or ""):
                         line = next((l.strip() for l in reversed((text or "").splitlines()) if GPU_FAIL.search(l)), "")
                         self.cpu_only, self.gpu_note = True, line[:160]
-                        self.gpu_events.append(("cpu", self.gpu_note))
-                        self.proc = None
-                        self.start()
+                        self._relight(proc, turn, ("cpu", self.gpu_note))
                 return
             if self._health(port) == 200:
                 if self.key and not self._asks_key(port):          # abierto a la red y sin clave: se cierra ahora mismo
@@ -2632,10 +2836,49 @@ class LLM:
                         SET.update({"rpc_mem": dict(SET.snapshot().get("rpc_mem") or {}, **self.gpu_info["rpc"])})
                 except OSError:
                     pass
-                return
+                if self._crashes and self.lanes > 1 and cfg.get("warmup"):      # se cayó con gente trabajando: las instrucciones comunes, del disco y antes de que vuelvan
+                    self.reviving = True
+                    try:
+                        self.warmup(saved=True)
+                    finally:
+                        self.reviving = False
+                return self._guard(proc, cfg, turn)
             time.sleep(1.0)
 
+    CRASHES, CRASH_SPAN = 3, 1800.0         # cuántas veces se vuelve a encender solo, y en cuánto tiempo
+
+    def _guard(self, proc, cfg, turn):
+        """El modelo ya está encendido: si se cierra solo, se vuelve a encender. Quien lo estuviera usando (también desde otro equipo) espera y sigue donde iba."""
+        while self.proc is proc and self._stopping is not proc and proc.poll() is None:
+            time.sleep(1.0)
+        code = proc.poll()
+        if turn != self.turn or self.proc is not proc or self._stopping is proc or code in (None, 0, 1, -2, -9, -15):      # lo apagó Jayth, o alguien desde el administrador de tareas
+            return
+        now = time.time()
+        self._crashes = [t for t in self._crashes if now - t < self.CRASH_SPAN] + [now]
+        try:                                    # por qué se cayó: el registro se vacía al encenderlo otra vez
+            with open(self.log + ".caida", "w", encoding="utf-8") as f:
+                f.write("%s · código %s\n%s\n\n%s" % (time.strftime("%Y-%m-%d %H:%M:%S"), code, " ".join(map(str, proc.args or [])), self.tail(60)))
+        except OSError:
+            pass
+        if len(self._crashes) > self.CRASHES or SET.snapshot()["llm_mode"] == "external":
+            return                              # algo no va bien en este equipo: lo dice la ventana, con «Encender modelo»
+        end = self.tail(12) or ""
+        if "--spec-type" in (proc.args or []) and (len(self._crashes) > 1 or re.search(r"draft|specul", end, re.I)):      # por adelantar fichas, o ya van dos: sin eso
+            self._no_spec = "%s|%s" % (cfg["llama_exe"], (active_model(cfg) or {}).get("path"))
+        line, events = next((l.strip() for l in reversed(end.splitlines()) if GPU_FAIL.search(l)), ""), [("caida", "")]
+        if len(self._crashes) > 1 and gpu_engine(cfg) and line:          # otra vez, y por la gráfica: sigue en el procesador
+            self.cpu_only, self.gpu_note = True, line[:160]
+            events.insert(0, ("cpu", self.gpu_note))
+        self._relight(proc, turn, *events)
+
     def stop(self):
+        self.turn += 1                             # (antes de esperar turno: si se está volviendo a encender solo, que no llegue a hacerlo)
+        with self._lock:
+            self._stop()
+
+    def _stop(self):
+        self._stopping = self.proc
         if self.proc is not None and self.proc.poll() is None:
             try:                                   # lo leído de la conversación en curso queda en disco para la próxima vez
                 if self.slot_sid and not any(s.run for s in SESSIONS.values()):
@@ -2651,6 +2894,7 @@ class LLM:
         self.key = ""
         self.warm = ""
         self._slots_on, self.slot_sid, self.slot_fresh, self.slot_tokens, self.slot_saved = False, "", False, 0, 0
+        self._base_in = False                      # (al encenderlo otra vez, el motor no tiene leído nada)
 
     def mine(self):
         return self.proc is not None and self.proc.poll() is None
@@ -2801,6 +3045,42 @@ RPC_HOST = RpcHost()
 
 
 # ---------------------------------------------------------------- compartir el modelo con otros Jayth de la red
+LANE_CTX, LANES_MAX = 16384, 8       # lo que necesita cada persona para trabajar con herramientas, y a cuántas como mucho
+
+
+def share_lanes(cfg, m=None):
+    """Las plazas con las que se enciende el modelo al compartirlo: una por persona y, si caben, otra más para los documentos que Jayth lee por ella."""
+    n, own = share_people(cfg, m), extra_args(cfg)
+    if n < 2 or "-np" in own or "--parallel" in own:
+        return n
+    m = m or active_model(cfg)
+    return next((s for s in range(2 * n, n, -1) if effective_ctx(cfg, m, s) // LANE_CTX >= n), n)
+
+
+def share_people(cfg, m=None):
+    """A cuántas personas a la vez atiende el modelo al compartirlo: las que caben en su contexto en este equipo."""
+    try:
+        from . import ajuste
+        if not ajuste.engine_caps(cfg["llama_exe"]).get("kvu"):
+            return 1                                      # un motor antiguo partiría el contexto en trozos fijos
+        m = m or active_model(cfg)
+        own = extra_args(cfg)
+        if "-np" in own or "--parallel" in own:
+            return max(1, min(lanes_of(own), LANES_MAX))        # lo que puso el usuario a mano: así la memoria se cuenta para esos
+        return next((n for n in range(LANES_MAX, 1, -1) if effective_ctx(cfg, m, n) // LANE_CTX >= n), 1)
+    except Exception:
+        return 1
+
+
+def lanes_of(cmd):
+    """Las ranuras con las que se lanzó el motor (vale la última: los argumentos extra del usuario mandan)."""
+    n = 1
+    for a, b in zip(cmd, cmd[1:]):
+        if a in ("-np", "--parallel") and re.fullmatch(r"-?\d+", str(b)):
+            n = int(b) if int(b) > 0 else 4               # «-1»: lo decide el motor (4)
+    return n
+
+
 def share_key():
     """La clave para usar el modelo de este equipo desde otro (en la bóveda; se crea la primera vez)."""
     k = SET.snapshot().get("share_key") or ""
@@ -2813,7 +3093,7 @@ def share_key():
 
 def share_info(cfg=None):
     """Para la fila de Ajustes: {'on': ¿se está compartiendo ahora?, 'urls': direcciones que poner en el otro equipo, 'key':
-    su clave, 'why': por qué no, si se pidió y no se está compartiendo}."""
+    su clave, 'lanes': a cuántos atiende a la vez, 'why': por qué no, si se pidió y no se está compartiendo}."""
     cfg = cfg or SET.snapshot()
     want, on = bool(cfg.get("share_model")), bool(LLM_MGR.mine() and LLM_MGR.key)
     why = ""
@@ -2825,7 +3105,8 @@ def share_info(cfg=None):
     urls = ["http://%s:%d/v1" % (ip, int(cfg["llm_port"])) for ip in RpcHost.addresses()] if want else []
     if want and not urls:
         why = why or tr("Este equipo no está conectado a ninguna red.")
-    return {"on": on and bool(urls), "urls": urls, "key": share_key() if want else "", "why": why}
+    return {"on": on and bool(urls), "urls": urls, "key": share_key() if want else "", "why": why,
+            "lanes": min(LLM_MGR.lanes, share_people(cfg)) if on else share_people(cfg) if want else 1}
 
 
 def shutdown():

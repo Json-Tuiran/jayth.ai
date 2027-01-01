@@ -1291,8 +1291,11 @@ class SettingsDialog(QDialog):
         on = bool(core.SET.snapshot().get("share_model"))
         info = core.share_info(core.SET.snapshot()) if on else {}
         urls = info.get("urls") or []
+        n = int(info.get("lanes") or 1)
+        many = tr("Atiende hasta a %d personas a la vez.") % n if n > 1 else tr("Atiende de uno en uno: los demás esperan su turno.")
         self.share_lbl.setText("\n".join(x for x in (
-            tr("Escribe en el otro equipo, en Ajustes › Modelos › Proveedor: %s") % "  ·  ".join(urls) if urls else "", info.get("why") or "") if x))
+            tr("Escribe en el otro equipo, en Ajustes › Modelos › Proveedor: %s") % "  ·  ".join(urls) if urls else "",
+            many if urls else "", info.get("why") or "") if x))
         self.share_url.setVisible(bool(urls))
         self.share_key.setVisible(bool(info.get("key")))
         self.share_box.setVisible(on)
@@ -1394,7 +1397,8 @@ class SettingsDialog(QDialog):
                             (tr("Denegarlo a los 10 minutos y seguir"), 10), (tr("Denegarlo a los 30 minutos y seguir"), 30),
                             (tr("Denegarlo a la hora y seguir"), 60)],
                    help=tr("Para dejar a %s trabajando solo: si nadie responde, esa acción no se hace, el agente sigue con el "
-                           "resto de la tarea y al final te dice qué quedó pendiente de tu permiso.") % APP_NAME)
+                           "resto de la tarea y al final te dice qué quedó pendiente de tu permiso. Con sus preguntas espera lo "
+                           "mismo: luego sigue con lo que no depende de tu respuesta y te la repite al final.") % APP_NAME)
         self.perm_lbl = lbl("", "faint")
         self.perm_btn = btn(tr("Olvidarlos"), None, self._perm_forget, "acc_eliminar")
         self._action(v, tr("Permisos que diste para siempre"), self.perm_btn, self.perm_lbl,

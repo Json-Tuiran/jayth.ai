@@ -1,6 +1,7 @@
 # Jayth · Copyright (C) 2026 Ing. Jeison Tuiran · Licencia GPL-3.0 (ver LICENSE y MARCA.md)
 # SPDX-License-Identifier: GPL-3.0-only
-"""Leer documentos enteros, sin dependencias pesadas: Word, Excel, PowerPoint, PDF (también escaneados), OpenDocument, EPUB y RTF.
+"""Leer documentos enteros, sin dependencias pesadas: Word, Excel, PowerPoint, PDF (también escaneados), OpenDocument, EPUB, RTF y
+correos guardados (.eml, con sus adjuntos).
 
 Un documento se abre una vez y se lee por partes (páginas, hojas, diapositivas) según se piden, así que da igual que tenga mil
 páginas: quien lee pide un trozo (`start`, `limit`) o unas partes concretas (`pages`) y siempre se sabe cuánto queda.
@@ -16,7 +17,7 @@ WORD = (".docx", ".docm", ".dotx")
 SHEETS = (".xlsx", ".xlsm", ".xltx")
 SLIDES = (".pptx", ".pptm", ".ppsx")
 OPEN = (".odt", ".ods", ".odp")
-EXTS = WORD + SHEETS + SLIDES + OPEN + (".pdf", ".epub", ".rtf")
+EXTS = WORD + SHEETS + SLIDES + OPEN + (".pdf", ".epub", ".rtf", ".eml")
 OLD = {".doc": "docx", ".xls": "xlsx", ".ppt": "pptx"}
 PART_MAX = 400_000_000            # un trozo de un .docx/.xlsx que ocupe más que esto descomprimido es un archivo malicioso
 
@@ -772,7 +773,7 @@ class Pdf(Document):
                 self.scans.update({str(p): x for p, x in got.items()})
                 _save_scans(self.path, self.scans)
         if str(i) in self.scans:
-            best = self.scans[str(i)]
+            best = tidy_ocr(self.scans[str(i)])                     # (también lo guardado antes de saber corregirlo)
             return (best if len(best) > len(t) else t) or "(página sin texto)"
         if i not in self.scanned:
             self.scanned.append(i)
@@ -916,8 +917,44 @@ def _layout(lines):
     return "\n".join("\t".join(c[0] for c in sorted(r, key=lambda c: c[1])) for r in rows)
 
 
+# Lo que el reconocimiento de texto confunde siempre igual: el 0 con «()», el 1 con «l» o «I»… En un precio o en una fecha, eso cambia el dato.
+_GROUPED = re.compile(r"\d{1,3}(?:([.,' ])\d{3})(?:\1\d{3})*(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?")
+# (un espacio solo sigue la cifra si al lado hay un punto o una coma: «$ 500 | 3» son dos columnas, y «$ 5 l», cinco pesos el litro)
+_MONEY = re.compile(r"([$€£])[ \t]?([\dlI|O()](?:(?:[\dlI|O().,]|(?<=[.,]) (?=[\dlI|O(])| (?=[.,][\dlI|O( ])|(?<=[$€£ ][\dlI|]) (?=[\dlI|O]{1,2} ?[.,]))*[\dlI|O()])?)")
+_ZEROS = re.compile(r"(?<![\w(])\d[\d.,]*(?:\(\)[\d.,]*)+")
+_ONE_OF = re.compile(r"\b[Il|](?= (?:de|of|di) (?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|janeiro|fevereiro|maio|junho|julho|setembro|outubro|"
+                     r"novembro|dezembro|gennaio|febbraio|aprile|maggio|giugno|luglio|settembre|ottobre|dicembre)\b)", re.I)
+
+
+def tidy_ocr(text):
+    """Corrige las confusiones de letra y número que no dejan duda: solo si lo que sale es una cifra bien escrita. Lo demás se queda como está."""
+    def digits(s):
+        s = re.sub(r"[lI|]", "1", s.replace("()", "0").replace("O", "0"))
+        s = re.sub(r" +(?=[.,])|(?<=[.,]) +|(?<=\d) (?=\d{1,2}(?:[ .,]|$))", "", s)
+        return s if _GROUPED.fullmatch(s) else None
+
+    def money(m):
+        if not re.search(r"[lI|O(]", m.group(2)):
+            return m.group(0)
+        n = digits(m.group(2))
+        return m.group(1) + n if n else m.group(0)
+
+    def zeros(m):
+        s = m.group(0).rstrip(".,")
+        n = digits(s)
+        return n + m.group(0)[len(s):] if n and len(n) > 4 else m.group(0)
+    t = _ZEROS.sub(zeros, _MONEY.sub(money, text or ""))
+    t = re.sub(r"\b(primero|uno|una|un) \([lI|]\)", r"\1 (1)", _ONE_OF.sub("1", t))
+    return re.sub(r"\bN\.0 (?=\d)", "N.º ", re.sub(r"\bEI(?= [a-záéíóúñ])", "El", t))
+
+
 def ocr_images(files, stop=None):
     """El texto de cada imagen (None donde no se pudo). None si este equipo no sabe leer texto en imágenes."""
+    got = _ocr_images(files, stop)
+    return got and [t and tidy_ocr(t) for t in got]
+
+
+def _ocr_images(files, stop=None):
     kind = ocr_engine()
     if not kind or not files:
         return None
@@ -1013,11 +1050,83 @@ _CACHE, _LOCK = OrderedDict(), threading.Lock()
 KEEP_CHARS = 30_000_000
 
 
+class Mail(Document):
+    """Un correo guardado: quién, a quién, cuándo, el asunto y el texto; y, aparte, el texto de cada adjunto que se sepa leer."""
+    unit, units = "parte", "partes"
+
+    def __init__(self, path):
+        super().__init__(path)
+        import email, email.policy
+        with open(path, "rb") as f:
+            self.msg = email.message_from_binary_file(f, policy=email.policy.default)
+        if not self.msg.keys():
+            raise RuntimeError("No es un correo válido: no tiene remitente, fecha ni asunto.")
+        self.files = [(p.get_filename() or "adjunto %d" % (k + 1), p) for k, p in enumerate(self.msg.iter_attachments())] if self.msg.is_multipart() else []
+        self.n = 1 + len(self.files)
+
+    def name(self, i):
+        return self.files[i - 1][0] if i else ""
+
+    def head(self, i):
+        return "--- Adjunto: %s ---\n" % self.files[i - 1][0] if i else ""
+
+    @staticmethod
+    def _content(p):
+        try:
+            c = p.get_content()
+        except (LookupError, KeyError, ValueError):                # un juego de caracteres que no existe: lo que se pueda
+            c = (p.get_payload(decode=True) or b"").decode("utf-8", "replace")
+        return c if isinstance(c, (str, bytes)) else ""
+
+    def read_part(self, i, ocr, stop):
+        if i:
+            return self._attached(*self.files[i - 1], ocr, stop)
+        m, out = self.msg, []
+        for k, label in (("From", "De"), ("To", "Para"), ("Cc", "Copia"), ("Date", "Fecha"), ("Subject", "Asunto")):
+            if m[k]:
+                out.append("%s: %s" % (label, " ".join(str(m[k]).split())))
+        if self.files:
+            out.append("Adjuntos: " + ", ".join(n for n, _ in self.files))
+        body = m.get_body(preferencelist=("plain", "html"))
+        text = self._content(body) if body is not None else ""
+        if isinstance(text, str) and body is not None and body.get_content_type() == "text/html":
+            from .tools import html_to_text
+            text = html_to_text(text)
+        return "\n".join(out) + "\n\n" + (text if isinstance(text, str) else "").replace("\r\n", "\n").strip()
+
+    def _attached(self, name, p, ocr, stop):
+        from . import conocimiento
+        ext = os.path.splitext(name)[1].lower()
+        if ext in conocimiento.TEXT_EXT:
+            c = self._content(p)
+            return (c if isinstance(c, str) else c.decode("utf-8", "replace")).strip()
+        image = ext in (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff")
+        if (ext not in EXTS and not image) or ext == ".eml":
+            return "(%s: no se puede leer su texto)" % (ext or "adjunto sin extensión")
+        if image and not ocr:
+            return "(imagen: su texto se lee al abrir el correo)"
+        fd, tmp = tempfile.mkstemp(ext, "jayth_adjunto_")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(p.get_payload(decode=True) or b"")
+            if image:
+                got = ocr_images([tmp], stop)
+                return "\n".join(str(x) for x in (got.values() if isinstance(got, dict) else got or []) if x).strip()
+            return full_text(tmp, ocr, stop).strip()
+        except Exception as e:                                     # un adjunto roto o con contraseña no impide leer el correo
+            return "(no se pudo leer: %s)" % (str(e) or type(e).__name__)[:200]
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
 def open_document(path):
     """El documento, abierto (o el que ya se abrió, si el archivo no ha cambiado). RuntimeError con un motivo claro si no se puede."""
     ext = os.path.splitext(path)[1].lower()
     cls = (Word if ext in WORD else Excel if ext in SHEETS else Slides if ext in SLIDES else Open if ext in OPEN else
-           {".pdf": Pdf, ".epub": Epub, ".rtf": Rtf}.get(ext))
+           {".pdf": Pdf, ".epub": Epub, ".rtf": Rtf, ".eml": Mail}.get(ext))
     if cls is None:
         raise RuntimeError(_unsupported(path, ext))
     st = os.stat(path)

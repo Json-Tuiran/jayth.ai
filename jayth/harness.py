@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Infraestructura del arnés del agente: contexto del proyecto, memoria, reparación de JSON, ajustes de muestreo por
 familia de modelo, puntos de restauración (deshacer), procesos en segundo plano, lectura de documentos y cliente MCP."""
-import os, re, json, time, uuid, shlex, shutil, zipfile, threading, subprocess, html
+import os, re, json, time, uuid, shlex, shutil, zipfile, threading, subprocess, html, difflib
 from . import paths, osys
 from .i18n import tr
 
@@ -230,7 +230,9 @@ def repair_json(raw):
 PRESETS = [   # (patron, sin pensar, pensando) — valores publicados por cada laboratorio
     (r"qwen", dict(temperature=0.7, top_p=0.8, top_k=20, min_p=0.0), dict(temperature=0.6, top_p=0.95, top_k=20, min_p=0.0)),
     (r"deepseek", dict(temperature=0.6, top_p=0.95, top_k=40, min_p=0.0), dict(temperature=0.6, top_p=0.95, top_k=40, min_p=0.0)),
-    (r"gemma", dict(temperature=1.0, top_p=0.95, top_k=64, min_p=0.0), dict(temperature=1.0, top_p=0.95, top_k=64, min_p=0.0)),
+    # gemma: lo de Google (1.0, 0.95, 64) más min-p 0.05, por lo mismo que gpt-oss: al rellenar los datos de una acción, un
+    # token improbable en vez del cierre de comillas basta para que se pierda y repita cierres sin fin (horas, en CPU)
+    (r"gemma", dict(temperature=1.0, top_p=0.95, top_k=64, min_p=0.05), dict(temperature=1.0, top_p=0.95, top_k=64, min_p=0.05)),
     (r"llama", dict(temperature=0.6, top_p=0.9, top_k=40, min_p=0.0), dict(temperature=0.6, top_p=0.9, top_k=40, min_p=0.0)),
     (r"mistral|devstral|magistral|ministral", dict(temperature=0.15, top_p=0.95, top_k=40, min_p=0.0), dict(temperature=0.7, top_p=0.95, top_k=40, min_p=0.0)),
     # gpt-oss: lo de OpenAI (1.0, 1.0, sin top-k) más min-p 0.05 (lo de llama.cpp por defecto). Sin ningún recorte, al
@@ -247,6 +249,112 @@ def sampling_for(title, thinking):
         if re.search(pat, t):
             return dict(think if thinking else normal)
     return None
+
+
+# ---------------------------------------------------------------- bucles: el modelo escribe y escribe lo mismo
+_CLOSERS = " \n\r\t\\{}[]()<>\"'`,;"
+_WORD = re.compile(r"[^\W_]")
+
+
+def loop_start(t):
+    """Dónde empieza lo que se repite sin fin al final de un texto; None si el texto avanza. Solo da por bucle lo que ningún
+    texto normal tiene: decenas de cierres sin su apertura, una página de espacios o de signos sin una sola letra, o lo
+    mismo al pie de la letra durante miles de caracteres (sesenta filas iguales, cuatro páginas iguales)."""
+    core = len(t.rstrip(_CLOSERS))
+    end = t[core:]
+    if sum(end.count(c) for c in "}])") - sum(end.count(c) for c in "{[(") >= 60:
+        return core
+    blank = len(t.rstrip())
+    if len(t) - blank >= 1200:
+        return blank
+    if len(t) < 3000:
+        return None
+    m = _WORD.search(t[:-3001:-1])                       # (al revés: la última letra)
+    if m is None:
+        m = _WORD.search(t[::-1])
+        return len(t) - m.start() if m else 0
+    w, long = t[-8000:], False
+    if "\n" in w[-400:] and not _WORD.search(re.sub(r"\d", "", w[-400:])):      # filas de solo cifras: puede ser una tabla de ceros escrita a mano, que se acaba
+        w, long = t[-16000:], True
+    i = w.rfind(w[-200:], 0, len(w) - 1)
+    p = len(w) - 200 - i if i >= 0 else 0
+    if not 0 < p <= 2000:
+        return None
+    need = max(3000, min(8000, 60 * p)) if not long else 14000
+    if len(w) < need or w[-need:-p] != w[p - need:]:
+        return None
+    k = len(t) - p
+    while k and t[k - 1] == t[k - 1 + p]:
+        k -= 1
+    return k + p                                        # una vez se queda
+
+
+_TASK = re.compile(r'"content"\s*:\s*"((?:[^"\\]|\\.)*)"(?:\s*,\s*"status"\s*:\s*"(\w*)")?')
+
+
+def _alike(a, b):
+    """La misma tarea con alguna letra cambiada («Inventaio.xlsx»). «Capítulo 1» y «Capítulo 2» son dos."""
+    return re.findall(r"\d+", a) == re.findall(r"\d+", b) and difflib.SequenceMatcher(None, a, b).ratio() >= 0.93
+
+
+def _plain(s):
+    return " ".join(re.findall(r"[^\W_]+[+#]*", str(s or "").lower()))         # («en C», «en C++» y «en C#» son tres)
+
+
+def plan_loop(t):
+    """¿La lista de tareas que está escribiendo repite la misma una y otra vez? (Cambiando una letra de vez en cuando: loop_start no lo ve.)"""
+    got = _TASK.findall(t)[-5:]                              # (con su estado: otros datos también se llaman content)
+    last = [_plain(c) for c, _ in got]
+    top = max(set(last), key=last.count) if len(got) == 5 and all(s for _, s in got[:-1]) else ""
+    return bool(top) and last.count(top) >= 3 and all(x == top or _alike(x, top) for x in last)
+
+
+def tidy_plan(items):
+    """La lista de tareas sin las repetidas: cada una, una vez, y en curso si alguna de las iguales lo estaba."""
+    out, seen = [], {}
+    keys = [_plain(i.get("content")) for i in items]
+    many = {k for k in keys if k and keys.count(k) > 2}          # (dos veces «ejecutar las pruebas» puede ser a propósito)
+    for i, k in zip(items, keys):
+        k = next((m for m in many if k != m and _alike(k, m)), k)
+        if k in many and k in seen:
+            if str(i.get("status")) == "in_progress" and seen[k].get("status") != "completed":
+                seen[k]["status"] = "in_progress"
+            continue
+        out.append(dict(i, content=next((x["content"] for x, y in zip(items, keys) if y == k), i.get("content"))) if k in many else i)      # (la bien escrita)
+        seen[k] = out[-1]
+    return out
+
+
+def tidy_plan_args(args):
+    """Los datos de update_plan ya limpios, o None si no hay nada que limpiar. Vale también si se cortó a mitad."""
+    try:
+        items, whole = (json.loads(args) or {}).get("items") or [], True
+    except (ValueError, AttributeError):
+        items, whole = [{"content": c.replace('\\"', '"').replace("\\n", " "), "status": s or "pending"} for c, s in _TASK.findall(args)], False
+    if not isinstance(items, list) or not items or not all(isinstance(i, dict) and i.get("content") for i in items):
+        return None                                         # (le falta algo: que lo diga la propia herramienta)
+    good = tidy_plan(items)
+    return None if whole and len(good) == len(items) else json.dumps({"items": good}, ensure_ascii=False)
+
+
+class LoopGuard:
+    """Mira lo que va llegando del modelo (texto, razonamiento y datos de cada acción, cada cosa por su lado) y avisa cuando
+    entra en bucle. Sin esto, una acción con unas comillas mal cerradas siguió escribiendo «}» hasta agotar el límite de
+    salida: casi cuatro horas en un equipo sin gráfica."""
+    EVERY = 160                 # caracteres nuevos entre miradas
+
+    def __init__(self):
+        self._t, self._n = {}, {}
+
+    def feed(self, key, text, escaped=False, plan=False):
+        t = self._t[key] = (self._t.get(key, "") + text)[-8200:]
+        self._n[key] = self._n.get(key, 0) + len(text)
+        if self._n[key] < self.EVERY:
+            return False
+        self._n[key] = 0
+        if escaped:                                      # los datos de una acción vienen en JSON: un salto de línea es «\\n»
+            t = t.replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
+        return loop_start(t) is not None or plan and plan_loop(t)
 
 
 # ---------------------------------------------------------------- puntos de restauracion (deshacer cambios del agente)
