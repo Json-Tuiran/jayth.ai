@@ -5080,6 +5080,8 @@ def main():
     from .widgets import install_screen_fit
     install_screen_fit(app)                  # ningún diálogo más grande que la pantalla
     cfg = core.SET.snapshot()
+    if not core.not_ready(cfg):              # (sin modelo todavía, lo mira el asistente cuando el equipo ya está tranquilo)
+        core.look_at_hardware()
     theme.apply(app, cfg["theme"], cfg["font_scale"])
     app.setWindowIcon(make_icon())
     app.setQuitOnLastWindowClosed(False)

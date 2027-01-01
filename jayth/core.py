@@ -959,17 +959,25 @@ CAPS_V = 7                      # sube al cambiar lo que se lee del modelo: las 
 CTX_FLOOR = 16384               # lo que se usaba antes por defecto: el automático nunca baja de aquí (si el modelo llega)
 CTX_GPU = 24576                 # conversación con la que ya se trabaja bien: si cabe en la gráfica junto al modelo, no se saca de ella
 _KV_BYTES = {"f16": 2.0, "q8_0": 34 / 32, "q4_0": 18 / 32}
-_HW = []
+_HW, _HW_LOCK = [], threading.Lock()
 
 
 def _hardware():
+    """Lo que tiene este equipo. Se mira una vez y tarda cerca de un segundo (preguntar por las gráficas y, la primera vez, medir la memoria)."""
     if not _HW:
-        from . import hardware as HW
-        try:
-            _HW.append(HW.detect())
-        except Exception:
-            _HW.append({"ram": 8 << 30, "vram": 0})
+        with _HW_LOCK:                                      # quien llega mientras se mira espera a que acabe, no lo mira otra vez
+            if not _HW:
+                from . import hardware as HW
+                try:
+                    _HW.append(HW.detect())
+                except Exception:
+                    _HW.append({"ram": 8 << 30, "vram": 0})
     return _HW[0]
+
+
+def look_at_hardware():
+    """Lo mira ya y en segundo plano: lo pedía la ventana al pintarse, y se quedaba congelada más de un segundo."""
+    threading.Thread(target=_hardware, daemon=True).start()
 
 
 def kv_type(cfg, m=None):

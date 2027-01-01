@@ -236,5 +236,23 @@ class ElVigilante(unittest.TestCase):
         self.assertEqual((None, None, 0, []), self.mira(0, 60))
 
 
+class ElEquipo(unittest.TestCase):
+    def test_se_mira_una_sola_vez_aunque_lo_pidan_a_la_vez(self):
+        """Lo pedía la ventana al pintarse y se congelaba; ahora lo mira un hilo al abrir, y quien llega antes espera."""
+        from jayth import hardware
+        veces = []
+        def mira():
+            veces.append(1); time.sleep(0.2)
+            return {"ram": 5, "vram": 0}
+        with unittest.mock.patch.object(core, "_HW", []), unittest.mock.patch.object(hardware, "detect", mira):
+            t = time.perf_counter()
+            core.look_at_hardware()
+            self.assertLess(time.perf_counter() - t, 0.1)
+            out = []
+            ts = [threading.Thread(target=lambda: out.append(core._hardware()["ram"])) for _ in range(4)]
+            [x.start() for x in ts]; [x.join() for x in ts]
+            self.assertEqual(([5] * 4, [1]), (out, veces))
+
+
 if __name__ == "__main__":
     unittest.main()
