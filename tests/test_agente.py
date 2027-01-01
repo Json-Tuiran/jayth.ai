@@ -121,6 +121,9 @@ class Guion(BaseHTTPRequestHandler):
             if paso.get("corta"):                       # la conexión se cae sin haber dicho que terminaba
                 return
             if paso.get("revienta"):                    # el motor se cierra de golpe: ni siquiera se despide
+                fin = time.time() + 15                  # (al cortar así se pierde lo que aún no se hubiera leído)
+                while not srv.leido() and time.time() < fin:
+                    time.sleep(0.005)
                 self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii" if os.name != "nt" else "hh", 1, 0))
                 self.close_connection = True
                 os.close(self.connection.detach()) if os.name != "nt" else socket.close(self.connection.detach())
@@ -137,7 +140,7 @@ class Servidor:
         self.s = ThreadingHTTPServer(("127.0.0.1", 0), Guion)
         self.s.daemon_threads = True
         self.s.guion, self.s.pedidos, self.s.gets, self.s.rutas, self.s.cierra = list(guion), [], [], dict(rutas or {}), threading.Event()
-        self.s.claves, self.s.goteo = [], 0
+        self.s.claves, self.s.goteo, self.s.leido = [], 0, lambda: True
         threading.Thread(target=self.s.serve_forever, args=(0.02,), daemon=True).start()
         self.puerto = self.s.server_address[1]
         self.url = "http://127.0.0.1:%d/v1" % self.puerto
@@ -214,13 +217,21 @@ class ElMotorSeCae(ConModelo):
         return srv
 
     def test_quien_usa_el_modelo_de_otro_espera_y_sigue(self):
-        srv = self.cae({"acciones": [("list_dir", {"path": "."})]}, self.ROTO, {"texto": "Terminado."})
-        s, avisos = self.corre("Mira la carpeta")
+        srv, s = self.cae({"acciones": [("list_dir", {"path": "."})]}, self.ROTO, {"texto": "Terminado."}), core.new_session(temp=True)
+        srv.s.leido = lambda: s.run is not None and s.run._deltas >= len(self.ROTO["goteo"])      # (si se corta antes de leerlo no hay trozo que quitar: la de abajo)
+        s, avisos = self.corre("Mira la carpeta", sesion=s)
         self.assertEqual("Terminado.", s.data["messages"][-1]["content"])
         self.assertEqual([], [e for e in avisos if e["t"] == "error"])
         self.assertNotIn("a med", json.dumps(s.data["messages"]))                       # lo que llevaba escrito lo vuelve a escribir entero
         self.assertEqual([True], [e["drop"] for e in avisos if e.get("drop")])            # …y en el chat no queda el trozo de antes
         self.assertEqual(srv.pedidos[1]["messages"], srv.pedidos[2]["messages"])        # la misma petición: no se rehace nada de lo hecho
+
+    def test_si_se_cae_antes_de_decir_nada_tambien_sigue(self):
+        srv = self.cae({"acciones": [("list_dir", {"path": "."})]}, dict(self.ROTO, goteo=[]), {"texto": "Terminado."})
+        s, avisos = self.corre("Mira la carpeta")
+        self.assertEqual("Terminado.", s.data["messages"][-1]["content"])
+        self.assertEqual([], [e for e in avisos if e["t"] == "error" or e.get("drop")])
+        self.assertEqual(srv.pedidos[1]["messages"], srv.pedidos[2]["messages"])
 
     def test_se_espera_a_que_cargue(self):
         """Un modelo grande tarda en cargar más que todos los reintentos juntos (99 s): se espera a que esté."""
