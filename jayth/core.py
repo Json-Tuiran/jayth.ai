@@ -827,12 +827,14 @@ def read_caps(m):
     instalado su proyector (mmproj). Tarda ~1-2 s por el vocabulario: el resultado se guarda en el modelo."""
     from . import gguf, provision as P
     path = m.get("path", "")
-    caps = {"sig": _file_sig(path), "v": CAPS_V, "vision": bool(m.get("mmproj") and os.path.isfile(m["mmproj"]))}
+    caps = {"lazy": 0, "sig": _file_sig(path), "v": CAPS_V, "vision": bool(m.get("mmproj") and os.path.isfile(m["mmproj"]))}
     try:
-        meta = gguf.read_meta(path)      # completo: los datos de capas compartidas o por ventana pueden ir tras la plantilla
+        tensors = {}
+        meta = gguf.read_meta(path, tensors=tensors)      # completo: los datos de capas compartidas o por ventana pueden ir tras la plantilla
         tpl = str(meta.get("tokenizer.chat_template") or "")
         think = bool(P._THINK_TPL.search(tpl)) if tpl else False
         caps["params_b"], caps["active_b"] = model_size(meta, path)
+        caps["lazy"] = lazy_bytes(path, tensors)
         caps.update(tools=bool(P._TOOLS_TPL.search(tpl)) if tpl else bool(P._TOOLS_NAME.search(m.get("repo") or path)),
                     think=think, think_style=think_style(tpl, think), efforts=A.API.template_levels(tpl) if think else [], arch=str(meta.get("general.architecture") or ""),
                     ctx=next((int(v) for k, v in meta.items() if k.endswith(".context_length") and isinstance(v, int)), 0),
@@ -841,6 +843,25 @@ def read_caps(m):
         name = m.get("repo") or path                      # archivo ilegible o ausente: se deduce del nombre
         caps.update(tools=bool(P._TOOLS_NAME.search(name)), think=False, think_style="none", arch="", ctx=0, kv=0, source="nombre")
     return caps
+
+
+def lazy_sum(tensors):
+    return sum(size for name, size in tensors.items() if name.startswith("per_layer_token_embd.") and size > 4 << 30)
+
+
+def lazy_bytes(path, first):
+    """Lo que ocupa la tabla de vectores por capa (Qwen4, Gemma 3n/4…) si pasa de 4 GB: a partir de ahí el motor no la carga en
+    memoria, lee del disco las filas que necesita. En Qwen4 35B son 11,5 de sus 23 GB. first: los tensores del primer archivo, ya leídos; aquí se miran los de las demás partes."""
+    from . import gguf
+    found = [first]
+    for p in model_files(path)[1:]:
+        t = {}
+        try:
+            gguf.read_meta(p, {"general.alignment"}, tensors=t)
+        except (OSError, ValueError):
+            continue
+        found.append(t)
+    return sum(map(lazy_sum, found))
 
 
 def model_size(meta, path=""):
@@ -953,7 +974,7 @@ def _win_elems(meta):
     return int(sum(h for h, s in zip(per[:own], swa) if s) * (int(k) + int(v)) * win)
 
 
-CAPS_V = 7                      # sube al cambiar lo que se lee del modelo: las capacidades guardadas se vuelven a leer
+CAPS_V = 8                      # sube al cambiar lo que se lee del modelo: las capacidades guardadas se vuelven a leer
 
 
 CTX_FLOOR = 16384               # lo que se usaba antes por defecto: el automático nunca baja de aquí (si el modelo llega)
@@ -1106,10 +1127,20 @@ def batch(cfg, m=None, lanes=1):
     return 2048, 2048 if free >= 4 * GB else 1024 if free >= 2.5 * GB else 512
 
 
+def _on_disk(cfg, m):
+    """De lo que pesa el modelo, lo que este motor lee del disco según lo necesita, sin cargarlo en memoria."""
+    n = int((model_caps(m, compute=False) or {}).get("lazy") or 0)
+    args = str(cfg.get("llama_extra_args") or "")
+    if not n or not cfg.get("mmap", True) or re.search(r"no-mmap|(-lzm|--lazy-mode)[ =]+off|(-lm|--load-mode)[ =]+(none|dio|mlock)\b", args):
+        return 0
+    from . import ajuste
+    return n if ajuste.engine_caps(cfg.get("llama_exe") or "").get("lazy") else 0
+
+
 def _model_weight(cfg, m):
-    """Lo que pesan el modelo y su proyector de visión (si se usa)."""
+    """Lo que ocupan en memoria el modelo y su proyector de visión (si se usa)."""
     m = m or {}
-    return _weight(m.get("path")) + (_weight(m.get("mmproj")) if cfg.get("vision", True) else 0)
+    return max(0, _weight(m.get("path")) - _on_disk(cfg, m)) + (_weight(m.get("mmproj")) if cfg.get("vision", True) else 0)
 
 
 def rpc_memory(cfg):

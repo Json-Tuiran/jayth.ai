@@ -374,7 +374,7 @@ fonctionne pareil dans les deux cas ; s'il manque quelque chose, Jayth indique q
   des fichiers…**.
 - **Ajouter un modèle** (assistant) : catalogue de modèles ouverts de Hugging Face, marqués selon qu'ils tiennent ou non
   sur l'ordinateur (Agent = utilise des outils ; Vision = comprend les images ; Raisonnement = réfléchit avant de
-  répondre), un dépôt saisi à la main (utilisateur/Modèle-GGUF), votre propre fichier .gguf ou un dossier avec le modèle
+  répondre) et, en tapant dans la recherche, ceux de n'importe quel auteur, un dépôt saisi à la main (utilisateur/Modèle-GGUF), votre propre fichier .gguf ou un dossier avec le modèle
   original (config.json + .safetensors), que Jayth convertit en GGUF sur l'ordinateur. On choisit la quantification
   (celle recommandée est marquée) et, si elle existe, « Lui permettre de voir les images » (vision), pour que le modèle
   voie les images et les captures.
@@ -490,24 +490,25 @@ options (avec leur nom exact) :
   chaque point d'une liste comme une phrase ; abréviations, unités et dates en entier ; les noms de fichier avec leur
   extension ; ce qui est dans une autre langue (une commande, une phrase en anglais entre guillemets) sonne dans cette
   langue avec la même voix ; et il marque des pauses mesurées entre les phrases et les paragraphes.
-  - **Modèles vocaux** (llama.cpp, le même moteur que les modèles de texte) : « Modèle vocal » (ZONOS3 Mini, de Zyphra,
-    2 Go : femme et homme dans la plupart des langues —Ximena et Rodrigo en espagnol, Leonor et Thiago en portugais,
-    Ginevra et Lorenzo en italien, Liesel et Wolfgang en allemand, Gaspard en français, plusieurs en anglais— et clonage
-    ; VoxCPM2, d'OpenBMB, 3,6 Go : conçoit aussi des voix à partir d'une description), **Télécharger le modèle vocal**,
-    **Installer le moteur** s'il manque, **Supprimer le modèle vocal** et « Voix en <langue> » (pour la langue du test :
-    une voix du modèle ou l'une de Mes voix ; Automatique choisit selon le type de voix). Tout fonctionne sans internet
-    ; sans carte graphique, ZONOS3 est un peu plus lent que le temps réel.
-  - **Mes voix** : **Créer ma voix…** (l'enregistrer en lisant un texte de 20 à 30 s, ou choisir un fichier audio ou
-    vidéo ; avec un nom, une langue, un type, **Écouter** pour vérifier l'enregistrement et la confirmation que c'est
-    votre voix ou que vous avez l'autorisation), **Concevoir une voix…** (avec VoxCPM2, en la décrivant, p. ex. « A
-    young woman, warm and calm ») et **Supprimer cette voix**. Lors de l'enregistrement ou du choix du fichier, Jayth
+  - **Modèles vocaux** (llama.cpp, le même moteur que les modèles de texte) : « Modèle vocal » (ZONOS3 Mini, de
+    Zyphra, 2 Go : femme et homme dans la plupart des langues —Ximena et Rodrigo en espagnol, Leonor et Thiago en
+    portugais, Ginevra et Lorenzo en italien, Liesel et Wolfgang en allemand, Gaspard en français, plusieurs en
+    anglais— et clonage ; VoxCPM2, d'OpenBMB, 3,6 Go : conçoit aussi des voix à partir d'une description ; Qwen3-TTS,
+    d'Alibaba, 2,5 Go : clonage uniquement, en 10 langues, et plus lent), **Télécharger le modèle vocal**, **Installer
+    le moteur** s'il manque, **Supprimer le modèle vocal** et « Voix en <langue> » (pour la langue du test : une voix
+    du modèle ou l'une de Mes voix ; Automatique choisit selon le type de voix). Tout fonctionne sans internet ; sans
+    carte graphique, ZONOS3 est un peu plus lent que le temps réel.
+  - **Mes voix** : **Créer ma voix…** (l'enregistrer en lisant un texte court, ou choisir un fichier audio ou vidéo ;
+    avec un nom, une langue, un type, **Écouter** pour vérifier l'enregistrement et la confirmation que c'est votre
+    voix ou que vous avez l'autorisation), **Concevoir une voix…** (avec VoxCPM2, en la décrivant, p. ex. « A young
+    woman, warm and calm ») et **Supprimer cette voix**. Lors de l'enregistrement ou du choix du fichier, Jayth
     vérifie l'enregistrement (quantité de voix utile, son faible, saturé ou bruit de fond) et donne des conseils
     concrets avant de la sauvegarder ; à la sauvegarde, il prépare une copie propre pour les modèles qui clonent (sans
     longs silences ni bourdonnement, à un volume normal), et à la lecture il l'ajuste au volume des autres voix. Avec
     une voix sélectionnée dans la liste : **Écouter l'enregistrement**, **Tester la lecture** (une phrase avec cette
-    voix) et **L'utiliser pour lire**. Une fois créée, elle est choisie pour lire dans sa langue : le bouton d'écoute de
-    chaque réponse lit avec elle et l'agent peut créer des audios avec votre voix. Elles sont stockées dans le dossier
-    de données (voces/) et utilisées avec les modèles qui clonent ou avec un serveur par API qui le permet.
+    voix) et **L'utiliser pour lire**. Une fois créée, elle est choisie pour lire dans sa langue : le bouton d'écoute
+    de chaque réponse lit avec elle et l'agent peut créer des audios avec votre voix. Elles sont stockées dans le
+    dossier de données (voces/) et utilisées avec les modèles qui clonent ou avec un serveur par API qui le permet.
   - **Serveur vocal par API** : « Adresse du serveur vocal » (p. ex. http://192.168.1.20:8080/v1 : OpenAI, ou un
     llama-server avec un modèle vocal sur un autre ordinateur du réseau, qui clone aussi Mes voix), « Clé du serveur
     vocal », « Modèle sur le serveur » et « Voix sur le serveur ».

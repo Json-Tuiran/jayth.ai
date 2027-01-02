@@ -1,6 +1,7 @@
 # Vídeo y voz clonada: montar un MP4 con la parte multimedia de Qt (sin pantalla ni sonido), validar la herramienta del
 # agente y lo que se pide al motor de voz con una voz propia.
 import os, sys, json, tempfile, threading, unittest, wave, array
+from unittest import mock
 os.environ.setdefault("JAYTH_HOME", tempfile.mkdtemp(prefix="jayth_video_"))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -110,13 +111,13 @@ class VozPropia(unittest.TestCase):
         self.assertLessEqual(max(a), 30000)
         self.assertFalse(VS.level_wav(p))                   # ya nivelada: no se vuelve a tocar
 
-    def _habla(self, amp, secs=14, ruido=40, rate=24000):
-        """Algo parecido a hablar: ráfagas de 0,4 s con pausas de 0,25 s y un ruido de fondo bajo."""
+    def _habla(self, amp, secs=14, ruido=40, rate=24000, pausa=0.25):
+        """Algo parecido a hablar: ráfagas de 0,4 s con pausas (de 0,25 s) y un ruido de fondo bajo."""
         import random
         random.seed(3)
         a = array.array("h")
         for i in range(int(secs * rate)):
-            on = (i % int(0.65 * rate)) < int(0.4 * rate)
+            on = (i % int((0.4 + pausa) * rate)) < int(0.4 * rate)
             v = (amp if (i // 20) % 2 else -amp) if on else 0
             a.append(int(max(-32767, min(32767, v + random.gauss(0, ruido)))))
         p = os.path.join(tempfile.mkdtemp(), "voz.wav")
@@ -138,7 +139,7 @@ class VozPropia(unittest.TestCase):
         self.assertTrue(any("poca voz" in n.lower() for n in q["notes"]), q)
 
     def test_copia_limpia_para_clonar(self):
-        src = self._habla(1200)                             # baja y con pausas
+        src = self._habla(1200, pausa=0.8)                  # baja y con pausas largas
         ref = VS.prepare_ref(src, os.path.join(tempfile.mkdtemp(), "ref.wav"))
         self.assertLess(VS.audio_seconds(ref), VS.audio_seconds(src))      # pausas recortadas
         with wave.open(ref) as w:
@@ -159,8 +160,73 @@ class VozPropia(unittest.TestCase):
         self.assertLess(VS.clone_overhead(rapido), 3)
         v = {"path": self._habla(5000, secs=20)}
         ref = VS.clone_ref(v, 8)
-        self.assertTrue(ref.endswith("voz_clon_08.wav"))
+        self.assertTrue(ref.endswith("voz_ref_08.wav"))
         self.assertLessEqual(VS.audio_seconds(ref), 8.1)
+
+    def test_la_copia_para_clonar_es_el_trozo_con_mas_entonacion(self):
+        """Antes se quedaba con los primeros segundos: si empezabas leyendo plano, la voz clonada leía plano."""
+        import math
+        rate, pcm, fase = 16000, array.array("h"), 0.0
+        for i in range(30 * rate):
+            t = i / rate
+            tono = 130.0 if t < 16 else 130.0 * 2 ** (0.5 * math.sin(2 * math.pi * t / 1.7))     # plana y, después, viva
+            fase += 2 * math.pi * tono / rate
+            habla = (t % 3.0) < 2.5                                                              # una pausa cada 3 s
+            pcm.append(int((5000 * math.sin(fase) + 2500 * math.sin(2 * fase)) if habla else 12 * math.sin(i)))
+        src = os.path.join(tempfile.mkdtemp(), "voz.wav")
+        with wave.open(src, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(pcm.tobytes())
+        ref = VS.prepare_ref(src, src + ".ref.wav", 8)
+        self.assertAlmostEqual(VS.audio_seconds(ref), 8.0, delta=0.1)
+        a, r = VS._read_mono(ref)
+        f0 = sorted(x for x in VS._pitch(a, r) if x)
+        self.assertGreater(f0[int(len(f0) * 0.92)] / f0[int(len(f0) * 0.08)], 1.5)
+
+    def test_los_archivos_llevan_la_grabacion_entera(self):
+        """Leer al momento manda pocos segundos (tarda menos); un audio o un vídeo, todos los que admite el modelo."""
+        pedidos = []
+        with mock.patch.object(VS, "user_voice", lambda i: {"name": "Yo", "path": "x.wav"}), \
+                mock.patch.object(VS, "clone_ref", lambda v, s=8: pedidos.append(s) or "ref.wav"):
+            cfg = {"backend": "cpu", "tts_llama_model": "zonos3", "tts_voices": {"es": "mia:yo"}}
+            V.voice_for(cfg, "es", "f")
+            V.voice_for(cfg, "es", "f", best=True)
+        self.assertEqual(pedidos, [8, VS.CLONE_MAX])
+
+    def _tono(self, path, hz, secs=1.6, rate=24000):
+        import math
+        with wave.open(path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(array.array("h", [int(6000 * math.sin(2 * math.pi * hz * i / rate) + 2500 * math.sin(4 * math.pi * hz * i / rate))
+                                            for i in range(int(secs * rate))]).tobytes())
+        return path
+
+    def test_una_frase_que_se_va_de_tono_se_repite(self):
+        """Con una voz propia, la toma demasiado aguda se repite y se queda la más parecida; si la primera va bien, o la
+        voz es del modelo, no se gasta ni una toma de más."""
+        d = tempfile.mkdtemp()
+        ref, out = self._tono(os.path.join(d, "ref.wav"), 140), os.path.join(d, "f.wav")
+        tonos, semillas = [], []
+
+        def toma(p, part, o, speed, cfg, cut=None, seed=None):
+            semillas.append(seed)
+            return self._tono(o, tonos.pop(0))
+        with mock.patch.object(V, "synth_runs", toma):
+            clon = {"kind": "llama", "ref": ref, "lang": "es"}
+            for prueba, hechas, queda in (([143], 1, 143), ([180, 146, 999], 2, 146), ([180, 200, 170], 3, 170)):
+                tonos[:], semillas[:] = prueba, []
+                V.synth_takes(clon, "Hola", out, 1.0, {})
+                self.assertEqual(len(semillas), hechas)
+                self.assertEqual(len(set(semillas)), hechas)            # cada toma, con otra semilla
+                self.assertLess(abs(VS.voice_tone(out) - queda), 4)
+            tonos[:], semillas[:] = [220], []
+            V.synth_takes({"kind": "llama", "ref": "", "voice": "Ximena_es_F_1", "lang": "es"}, "Hola", out, 1.0, {})
+            self.assertEqual(len(semillas), 1)
+        self.assertEqual(sorted(os.listdir(d)), ["f.wav", "ref.wav"])   # no deja tomas sueltas
 
     def test_trozos_grandes_con_voz_clonada(self):
         units = [("Frase número %d con algo de texto para leer." % i, False) for i in range(60)]

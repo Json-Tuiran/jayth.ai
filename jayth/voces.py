@@ -8,8 +8,9 @@ aparte, en su propio puerto, cuando hace falta leer, y lo deja cargado mientras 
 - Modelos (VOICE_MODELS), de licencia libre y descargados de Hugging Face con su huella SHA-256:
   - ZONOS3 Mini (Zyphra, Apache-2.0): voces predefinidas (mujer y hombre en la mayoría de idiomas) y clonación desde un
     audio. Rápido también sin tarjeta gráfica (100 millones de parámetros activos).
+  - Qwen3-TTS (Alibaba, Apache-2.0): solo clona, en 10 idiomas; mantiene bien el tono de una frase a otra, pero es lento.
   - VoxCPM2 (OpenBMB, Apache-2.0): además diseña una voz nueva a partir de una descripción («una mujer joven, cálida»).
-- Mis voces: un audio de 10 a 60 s (grabado en Jayth o de un archivo) que los modelos con clonación imitan; o una voz
+- Mis voces: un audio de 10 s a 3 min (grabado en Jayth o de un archivo) que los modelos con clonación imitan; o una voz
   diseñada con VoxCPM2, guardada como su propio audio. Están en data/voces/<id>/ (voz.wav + voz.json).
 - Servidor por API: cualquier servicio compatible con la API de voz de OpenAI (/v1/audio/speech), por ejemplo un
   llama-server en otro equipo de la oficina. Si admite clonación (llama-server la admite), también lee con Mis voces.
@@ -32,6 +33,13 @@ VOICE_MODELS = {
                "clone": True, "design": False, "speed": True, "loudness": True, "voices": _ZV,
                "about": tr("Voces naturales en 23 idiomas (mujer y hombre en la mayoría) y clonación desde un audio. Va "
                            "bien también sin tarjeta gráfica.")},
+    "qwen3tts": {"name": "Qwen3-TTS (Alibaba)", "repo": "ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF", "license": "Apache-2.0",
+                 "files": (("Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf", 1847874400, "ac7931aeb2e7aad1a6ed6602d353a5679c9d096b18ce8204ac730a8408d572e1"),
+                           ("mmproj-Qwen3-TTS-12Hz-1.7B-Base-bf16.gguf", 669081472, "b9503e95e44705739cf82c15ce909b040b96a31ad79d02cf4dc5e1484399265d")),
+                 "clone": True, "design": False, "speed": False, "voices": (),
+                 "ctx": 4096,                   # da para 5 min por petición; con el suyo (32768) reserva 3 GB de más
+                 "about": tr("Solo clona: necesita una voz de Mis voces, y la lee en 10 idiomas. Sin tarjeta gráfica tarda "
+                             "varias veces lo que dura el audio: mejor para crear audios y vídeos.")},
     "voxcpm2": {"name": "VoxCPM2 (OpenBMB)", "repo": "ggml-org/VoxCPM2-GGUF", "license": "Apache-2.0",
                 "files": (("VoxCPM2-Q8_0.gguf", 1565764064, "b09cd3afab454f23922632fd474aa0d5d667e128e8bf36e81e77ec7e71fac64b"),
                           ("mmproj-VoxCPM2-BF16.gguf", 2007741504, "2d0be367461d11e12a8544487491936a8f1d61d70d5313bb25dd50a4693be2ee")),
@@ -183,38 +191,133 @@ def analyze_voice(path):
             "snr_db": round(speech - noise, 1), "clipped": round(clipped, 4), "good": good, "notes": notes}
 
 
+def _pitch(a, rate, hop=0.04):
+    """El tono de la voz (Hz; 0 donde no hay) cada `hop` segundos, por autocorrelación: sin numpy, que Jayth no lleva."""
+    from operator import mul
+    from itertools import accumulate
+    d = max(1, int(rate // 5000))                            # a unos 5 kHz sobra para medir entre 70 y 400 Hz
+    s, fs = [sum(a[i:i + d]) / d for i in range(0, len(a) - d + 1, d)], rate / float(d)
+    win, lo, hi, step = int(fs * 0.035), int(fs / 400), int(fs / 70), max(1, int(fs * hop))
+    e = list(accumulate(map(mul, s, s), initial=0.0))        # energía acumulada: la de cada ventana es una resta
+    out = []
+    for i in range(0, max(1, len(s) - win - hi), step):
+        w, e0 = s[i:i + win], e[min(len(s), i + win)] - e[i]
+        if e0 < win * 120.0 ** 2:                            # casi en silencio
+            out.append(0.0)
+            continue
+        r = [sum(map(mul, w, s[i + lag:i + lag + win])) / ((e0 * (e[i + lag + win] - e[i + lag] + 1.0)) ** 0.5)
+             for lag in range(lo, hi + 1)]
+        top = max(r)
+        # el primer máximo casi tan alto como el mayor: así no se confunde con la octava de abajo
+        out.append(0.0 if top < 0.6 else fs / (lo + next(
+            j for j in range(len(r)) if r[j] > 0.9 * top and (j + 1 == len(r) or r[j] >= r[j + 1]))))
+    return out
+
+
+_TONE = {}                                 # {(audio, fecha, tamaño): tono medio en Hz}
+
+
+def voice_tone(path):
+    """El tono medio (Hz) de quien habla en un WAV de 16 bits; 0 si no se puede medir."""
+    import array, sys, wave
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+        if key in _TONE:
+            return _TONE[key]
+        with wave.open(path, "rb") as w:
+            if w.getsampwidth() != 2:
+                return 0.0
+            a, ch, rate = array.array("h", w.readframes(w.getnframes())), w.getnchannels(), w.getframerate()
+        if sys.byteorder == "big":
+            a.byteswap()
+        a = a[::ch] if ch > 1 else a
+        sel = sorted(x for x in _pitch(a, rate, 0.04 if len(a) < 12 * rate else 0.12) if x)
+    except Exception:
+        return 0.0
+    if len(_TONE) > 200:
+        _TONE.clear()
+    _TONE[key] = sel[len(sel) // 2] if len(sel) >= 8 else 0.0
+    return _TONE[key]
+
+
+def tone_off(path, ref):
+    """Cuántos semitonos se aparta el tono de una frase clonada del de la grabación (None si no se puede medir)."""
+    import math
+    a, b = voice_tone(path), voice_tone(ref)
+    return abs(12 * math.log2(a / b)) if a and b else None
+
+
+def _lively(a, rate, starts, seconds):
+    """De los arranques `starts` (muestras), el del trozo de `seconds` con más entonación: el que más recorre el tono de
+    la voz, sin huecos ni golpes de micrófono. Un modelo que clona imita el trozo que oye: si es plano, lee plano."""
+    import math
+    hop, n = (0.04 if len(a) < 60 * rate else 0.08), int(seconds * rate)
+    f0 = _pitch(a, rate, hop)
+    sel = sorted(x for x in f0 if x)
+    if len(sel) < 25 or len(a) <= n * 1.15:
+        return 0
+    med = sel[len(sel) // 2]
+    best = (-1.0, 0)
+    for st in starts:
+        if st + n * 0.95 > len(a):
+            break
+        v = f0[int(st / rate / hop):int((st + n) / rate / hop)]
+        t = sorted(12 * math.log(x / med, 2) for x in v if x and abs(12 * math.log(x / med, 2)) < 14)
+        if len(t) < 0.3 * len(v):
+            continue
+        rng = t[int(len(t) * 0.92)] - t[int(len(t) * 0.08)]
+        hot = sum(1 for x in a[st:st + n:7] if abs(x) >= 32000) / (n / 7.0)
+        sc = min(rng, 14.0) * (0.5 + len(t) / float(len(v))) - 400 * hot
+        if sc > best[0]:
+            best = (sc, st)
+    return best[1]
+
+
+REC_MAX = 180              # segundos de grabación que se guardan: de ahí sale el trozo con más entonación
+REF_PAUSE = 0.3            # las pausas de la copia para clonar, como mucho: cortas (cada segundo cuesta), pero de hablar
+
+
 def prepare_ref(src, dest, max_s=25.0):
-    """Copia limpia de la grabación para los modelos que clonan: sin zumbido grave (paso alto ~70 Hz), sin silencios
-    largos (cada pausa, como mucho 0,15 s), con la voz a un volumen normal (unos -20 dBFS, sin pasar de -1 dBFS) y
-    como mucho `max_s` segundos de voz."""
+    """Copia limpia de la grabación para los modelos que clonan: sin zumbido grave ni soplidos del micrófono (dos pasos
+    altos, por debajo del tono de esa voz), con pausas de REF_PAUSE como mucho, a un volumen normal (unos -20 dBFS, sin
+    pasar de -1 dBFS) y, si la grabación da para más de `max_s` segundos, el trozo con más entonación y no el primero."""
     import array as _array, math
     a, rate = _read_mono(src)
-    k = math.exp(-2 * math.pi * 70.0 / rate)
-    y, px, py = [0.0] * len(a), 0.0, 0.0
+    sel = sorted(x for x in _pitch(a[:int(20 * rate)], rate) if x)
+    cut = min(110.0, max(70.0, 0.75 * sel[len(sel) // 10])) if sel else 70.0
+    k = math.exp(-2 * math.pi * cut / rate)
+    y, px, py, qx, qy = [0.0] * len(a), 0.0, 0.0, 0.0, 0.0
     for i, x in enumerate(a):
         py = k * (py + x - px)
         px = x
-        y[i] = py
+        qy = k * (qy + py - qx)
+        qx = py
+        y[i] = qy
     fr, win = _frames_db(_array.array("h", (int(max(-32767, min(32767, v))) for v in y)), rate)
     if not fr:
         raise RuntimeError(tr("No se oye nada en la grabación: revisa el micrófono."))
     srt = sorted(fr)
     noise = srt[len(srt) // 10]
     thr = max(noise + 8, -60)
-    keep, quiet = [], 0
+    keep, quiet, starts = [], 0, [0]
     for j, e in enumerate(fr):
         if e >= thr:
+            if quiet * win >= 0.2 * rate:                    # empieza a hablar después de una pausa: buen sitio para cortar
+                starts.append(max(0, len(keep) - 2) * win)
             quiet = 0
             keep.append(j)
         else:
             quiet += 1
-            if quiet <= int(0.15 * rate / win):
+            if quiet <= int(REF_PAUSE * rate / win):
                 keep.append(j)
     out = []
     for j in keep:
         out.extend(y[j * win:(j + 1) * win])
-        if len(out) >= max_s * rate:
-            break
+    n = int(max_s * rate)
+    if len(out) > n:
+        st = _lively(out, rate, starts, max_s)
+        out = out[st:st + n]
     voiced = [v for v in out[::3] if abs(v) > 300] or out[::3] or [1.0]
     rms = (sum(v * v for v in voiced) / len(voiced)) ** 0.5
     peak = max(abs(v) for v in out) if out else 1.0
@@ -258,18 +361,23 @@ def clone_overhead(cfg, mid="zonos3"):
     return secs * (c if c is not None else (0.9 if (cfg.get("backend") or "cpu") == "cpu" else 0.1))
 
 
+_REF_LOCK = threading.Lock()
+
+
 def clone_ref(v, seconds=8):
     """El audio que se manda al modelo para clonar una voz propia: `seconds` de su copia limpia (se prepara la primera
     vez, también para las voces creadas antes) o, si no se puede, la grabación tal cual."""
     if not v:
         return ""
     seconds = int(seconds)
-    ref = os.path.join(os.path.dirname(v["path"]), "voz_clon_%02d.wav" % seconds)
-    if not os.path.isfile(ref) or os.path.getmtime(ref) < os.path.getmtime(v["path"]):
-        try:
-            prepare_ref(v["path"], ref, seconds)
-        except Exception:
-            return v["path"]
+    ref = os.path.join(os.path.dirname(v["path"]), "voz_ref_%02d.wav" % seconds)     # (voz_clon_*: las de antes de la 0.16)
+    with _REF_LOCK:                                  # (al crear la voz se prepara en otro hilo: quien la use espera a que esté)
+        if not os.path.isfile(ref) or os.path.getmtime(ref) < os.path.getmtime(v["path"]):
+            try:
+                prepare_ref(v["path"], ref + ".tmp", seconds)
+                os.replace(ref + ".tmp", ref)
+            except Exception:
+                return v["path"]
     return ref
 
 
@@ -287,7 +395,7 @@ def audio_seconds(path):
 
 
 def add_user_voice(name, audio, source="audio", lang="", gender="", description=""):
-    """Guarda una voz propia a partir de un audio (WAV de 10 a 60 s; otros formatos se convierten con FFmpeg si está)."""
+    """Guarda una voz propia a partir de un audio (de 10 s a 3 min; otros formatos se convierten con FFmpeg si está)."""
     vid = _slug(name)
     d = os.path.join(VOICE_DIR, vid)
     os.makedirs(d, exist_ok=True)
@@ -312,7 +420,9 @@ def add_user_voice(name, audio, source="audio", lang="", gender="", description=
     try:
         from . import core
         cfg = core.SET.snapshot()
-        clone_ref({"path": dest}, clone_seconds(cfg, cfg.get("tts_llama_model") or "zonos3"))
+        secs_ref = clone_seconds(cfg, cfg.get("tts_llama_model") or "zonos3")
+        # elegir el trozo de una grabación larga cuesta unos segundos: aparte, para no congelar la ventana
+        threading.Thread(target=clone_ref, args=({"path": dest}, secs_ref), daemon=True).start()
     except Exception:
         pass                                     # se preparará al usarla
     with open(os.path.join(d, "voz.json"), "w", encoding="utf-8") as f:
@@ -387,13 +497,13 @@ def _to_wav(src, dest):
     """MP3, M4A, el vídeo MP4 de un teléfono… → WAV mono de 24 kHz: con el decodificador de Qt (va dentro de Jayth) o,
     si ese no puede, con el FFmpeg del sistema."""
     try:
-        return _decode_qt(src, dest)
+        return _decode_qt(src, dest, max_s=REC_MAX)
     except Exception as e:
         why = str(e)
     ff = shutil.which("ffmpeg")
     if not ff:
         raise RuntimeError(tr("No se pudo sacar el audio de ese archivo (%s). Prueba con otro formato, por ejemplo WAV o MP3.") % why)
-    r = subprocess.run([ff, "-y", "-loglevel", "error", "-i", src, "-ac", "1", "-ar", "24000", "-t", "60", dest],
+    r = subprocess.run([ff, "-y", "-loglevel", "error", "-i", src, "-ac", "1", "-ar", "24000", "-t", str(REC_MAX), dest],
                        capture_output=True, timeout=120, **osys.popen_kwargs())
     if r.returncode != 0 or not os.path.isfile(dest):
         raise RuntimeError(tr("No se pudo convertir el audio: %s") % r.stderr.decode("utf-8", "replace")[-200:])
@@ -471,7 +581,8 @@ class LlamaVoice:
             self.port = _free_port()
             cmd = [exe, "-m", fs[0]] + (["-mm", fs[1]] if len(fs) > 1 else []) + \
                   ["--host", "127.0.0.1", "--port", str(self.port),
-                   "-t", str(int(cfg.get("threads") or os.cpu_count() or 4)), "-np", "1"]
+                   "-t", str(int(cfg.get("threads") or os.cpu_count() or 4)), "-np", "1"] + \
+                  (["-c", str(VOICE_MODELS[mid]["ctx"])] if VOICE_MODELS[mid].get("ctx") else [])
             os.makedirs(os.path.dirname(LOG), exist_ok=True)
             log = open(LOG, "w", encoding="utf-8", errors="replace")
             try:
@@ -550,13 +661,14 @@ class LlamaVoice:
         except Exception:
             return []
 
-    def synth(self, text, lang, out, voice="", ref="", speed=1.0, mid="zonos3", cfg=None, cut=None):
+    def synth(self, text, lang, out, voice="", ref="", speed=1.0, mid="zonos3", cfg=None, cut=None, seed=None):
         """Un trozo de texto → WAV en `out`, con una voz predefinida o clonando `ref` (un WAV). `cut`: voice.Cut."""
         with self.using():
             port = self.start(mid, cfg)
             return tts_request("http://127.0.0.1:%d/tts" % port, text, lang, out, voice=voice, ref=ref,
                                speed=speed if VOICE_MODELS[mid].get("speed") else 1.0,
-                               loudness=CLONE_LOUDNESS if ref and VOICE_MODELS[mid].get("loudness") else 0.0, cut=cut)
+                               loudness=CLONE_LOUDNESS if ref and VOICE_MODELS[mid].get("loudness") else 0.0, cut=cut,
+                               seed=seed)
 
     @contextlib.contextmanager
     def using(self):

@@ -777,6 +777,60 @@ class Asistente(unittest.TestCase):
         z.back()
         self.assertIs(z.stack.currentWidget(), z.p_model)
 
+    def test_el_buscador_encuentra_modelos_de_cualquier_autor(self):
+        P, entrada = self.P, lambda r, n, **k: dict(self.P._entry(r, n, pipeline="text-generation"), **k)
+        cat = [entrada("unsloth/Qwen3.5-2B-GGUF", 2e9), entrada("unsloth/Gemma-4-4B-GGUF", 4e9)]
+        hub = [entrada("AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF", 56e9, author="AtomicChat"), entrada("otro/Qwen4-2B-Uncensored-GGUF", 2e9, author="otro"),
+               entrada("unsloth/Qwen3.5-2B-GGUF", 2e9, author="unsloth")]
+        for x in (mock.patch.object(P, "catalog", return_value=cat), mock.patch.object(P, "hf_files", side_effect=OSError("sin internet"))):
+            x.start()
+            self.addCleanup(x.stop)
+        z = self._z()
+        z.hub_t.setInterval(0)
+        z.go(z.p_model)
+        filas = lambda: [" · ".join(z.cat_table.item(i, c).text() for c in (0, 2)) for i in range(z.cat_table.rowCount())]
+        vueltas(hasta=lambda: len(filas()) == 2)
+        with mock.patch.object(P, "search_models", return_value=hub) as busca:
+            z.cat_search.setText("qw")
+            vueltas(20)
+            busca.assert_not_called()                                            # con dos letras aún no se pregunta a internet
+            z.cat_search.setText("Qwen uncensored")
+            vueltas(hasta=lambda: any("AtomicChat" in t for t in filas()))
+            self.assertIn("Qwen4 35B A3B Uncensored · AtomicChat", filas())
+            self.assertEqual(sum("Qwen3.5" in t for t in filas()), 0, "lo del catálogo no se repite")
+            self.assertEqual(z.hub_lbl.text(), "Hugging Face: 2 de otros autores.")
+            z.cat_filter.setCurrentIndex(z.cat_filter.findData("fit"))            # en 8 GB no cabe: se dice que está, pero oculto
+            self.assertNotIn("Qwen4 35B A3B Uncensored · AtomicChat", filas())
+            self.assertEqual(z.hub_lbl.text(), "Hugging Face: 1 de otros autores. Los filtros ocultan 1.")
+            z.cat_filter.setCurrentIndex(0)
+            z.cat_search.setText("https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF")
+            vueltas(hasta=lambda: bool(filas()) and "AtomicChat" in filas()[0])
+            self.assertIn("AtomicChat", filas()[0], "el que se pide por su nombre, el primero")
+            z.cat_search.clear()
+            self.assertEqual(len(filas()), 2)
+        with mock.patch.object(P, "search_models", side_effect=OSError("sin internet")):
+            z.cat_search.setText("gemma")
+            vueltas(hasta=lambda: "sin internet" in z.hub_lbl.text())
+            self.assertEqual(len(filas()), 1)
+            self.assertTrue(filas()[0].startswith("Gemma 4 4B"))
+
+    def test_intro_en_una_casilla_no_cierra_el_asistente(self):
+        from PySide6.QtTest import QTest
+        z = self._z()
+        z.go(z.p_model)
+        z.cat_search.setText("qwen")
+        with mock.patch.object(self.P, "search_models", return_value=[]) as busca:
+            z.show()                                     # (fuera de la pantalla) Qt solo elige el botón que se pulsa solo al mostrarla
+            z.activateWindow()
+            for casilla in (z.cat_search, z.dest):
+                casilla.setFocus()
+                vueltas(3)
+                QTest.keyClick(casilla, Qt.Key_Return)
+                self.assertTrue(z.isVisible(), "Intro cerraba el asistente")
+                self.assertIs(z.stack.currentWidget(), z.p_model)
+            vueltas(hasta=lambda: busca.called)
+            self.assertTrue(busca.called)
+
     def test_propuestas_segun_el_equipo(self):
         from jayth import sugerencias as S
         cfg = dict(core.SET.snapshot(), llm_mode="external", image_gen=True)

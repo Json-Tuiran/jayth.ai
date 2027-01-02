@@ -1400,6 +1400,30 @@ class Modelos(Ajustes):
             escribe(os.path.join(d, "g-0000%d-of-00003.gguf" % i), b"\0" * 1000)
         self.assertEqual(core._weight(os.path.join(d, "g-00001-of-00003.gguf")), 3000)
 
+    def test_lo_que_el_motor_lee_del_disco_no_cuenta_como_memoria(self):
+        # Qwen4 35B en dos partes: la segunda es solo la tabla de vectores por capa, que el motor no carga en memoria
+        s = lambda t: struct.pack("<Q", len(t)) + t
+        gguf_con = lambda tensores: b"GGUF" + struct.pack("<IQQ", 3, len(tensores), 1) + s(b"general.architecture") + struct.pack("<I", 8) + s(b"qwen4exp") + \
+            b"".join(s(n) + struct.pack("<IQIQ", 1, 32, 0, en) for n, en in tensores) + b"\0" * 96
+        d = carpeta()
+        p = escribe(os.path.join(d, "q-00001-of-00002.gguf"), gguf_con([(b"token_embd.weight", 0), (b"output.weight", 9 * GB)]))
+        escribe(os.path.join(d, "q-00002-of-00002.gguf"), gguf_con([(b"per_layer_token_embd.weight", 0), (b"fin", 11 * GB)]))
+        t = {}
+        gguf.read_meta(p, tensors=t)
+        self.assertEqual(t["token_embd.weight"], 9 * GB)
+        self.assertEqual(core.read_caps({"path": p})["lazy"], 11 * GB)
+        escribe(os.path.join(d, "q-00002-of-00002.gguf"), gguf_con([(b"per_layer_token_embd.weight", 0), (b"fin", 3 * GB)]))
+        self.assertEqual(core.read_caps({"path": p})["lazy"], 0, "con menos de 4 GB el motor sí la carga")
+        caps, eq = {"ctx": 65536, "kv": 1000, "lazy": 11 * GB}, {"ram": 20 * GB, "vram": 0}
+        with mock.patch.object(ajuste, "engine_caps", lambda exe: {"lazy": True}):
+            cfg = self.local(caps, 22 * GB, eq, vision=False)
+            self.assertIn(core.memory_plan(cfg)["level"], ("ok", "busy"))
+            self.assertLess(core.memory_plan(cfg)["need"], 13 * GB)
+            self.assertEqual(core.memory_plan(dict(cfg, mmap=False))["level"], "no")
+            self.assertEqual(core.memory_plan(dict(cfg, llama_extra_args="--lazy-mode off"))["level"], "no")
+        with mock.patch.object(ajuste, "engine_caps", lambda exe: {}):                  # un motor de antes la carga entera
+            self.assertEqual(core.memory_plan(cfg)["level"], "no")
+
     def test_listas_por_capa_de_modelos_de_mas_de_64_capas(self):
         p = gguf_de({"general.architecture": "x", "x.attention.head_count_kv": [0, 4] * 44})
         self.assertEqual(gguf.read_meta(p)["x.attention.head_count_kv"], [0, 4] * 44)
@@ -1678,6 +1702,68 @@ class Modelos(Ajustes):
         with mock.patch.dict(sys.modules, falsos), mock.patch.object(core.LLM_MGR, "stop"), mock.patch.object(core.RPC_HOST, "stop"):
             core.shutdown()
         self.assertEqual(sorted(cerrados), sorted(["voz", "dictado", "voces", "música", "buscador"]))
+
+
+class BuscarModelos(unittest.TestCase):
+    """El catálogo lleva los modelos de dos publicadores; al buscar salen los de cualquiera."""
+    TPL = "{% if tools %}{{ tools }}{% endif %}{% if enable_thinking %}<think>{% endif %}"
+
+    def busca(self, texto, hits):
+        with mock.patch.object(P, "get_json", return_value=hits) as g:
+            return {e["repo"]: e for e in P.search_models(texto)}, g
+
+    def test_la_ficha_de_un_archivo_suelto_no_esconde_el_modelo(self):
+        ficha = lambda total, **k: {"total": total, "architecture": "qwen4exp", **k}
+        r, g = self.busca("qwen4 uncensored", [
+            {"id": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF", "pipeline_tag": "image-text-to-text", "downloads": 9, "gguf": ficha(26817024)},      # los datos son de su LoRA
+            {"id": "otro/Qwen4-35B-A3B-Uncensored-GGUF", "pipeline_tag": "text-generation", "gguf": ficha(55.5e9, context_length=1048576, chat_template=self.TPL)},
+            {"id": "x/Raro-GGUF", "gguf": {}}, {"id": "x/Algo-70B-GGUF"},
+            {"id": "x/bge-embedding-GGUF", "gguf": ficha(6e8)}, {"id": "x/Dibujos-GGUF", "pipeline_tag": "text-to-image", "gguf": ficha(6e9)}])
+        self.assertIn("search=qwen4%20uncensored&", g.call_args[0][0])
+        e = r["AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"]
+        self.assertEqual((e["params"], e["active"], e["ctx"], e["author"]), (55.5e9, 3e9, 1048576, "AtomicChat"))
+        self.assertTrue(e["tools"] and e["vision"] and "razonamiento" in e["tags"])
+        self.assertEqual(r["x/Algo-70B-GGUF"]["params"], 70e9)
+        self.assertEqual(r["x/Raro-GGUF"]["params"], 0)
+        self.assertEqual(len(r), 4, "ni buscadores ni generadores de imágenes")
+        raro = HW.rate_models([r["x/Raro-GGUF"]], {"ram": 16 * GB, "vram": 0})[0]
+        self.assertEqual((raro["fit"], raro["size"]), ("?", 0))                             # no se promete que quepa
+
+    def test_lo_que_falta_en_la_ficha_lo_dice_el_catalogo(self):
+        cat = [P._entry("unsloth/Qwen4-35B-A3B-GGUF", 56.4e9, template=self.TPL, ctx=1048576), P._entry("unsloth/Qwen3.5-35B-A3B-GGUF", 35e9)]
+        with mock.patch.object(P, "get_json", return_value=[{"id": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF", "gguf": {"total": 26817024}}]):
+            e = P.search_models("AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF", known=cat)[0]
+        self.assertEqual((e["params"], e["active"], e["ctx"], e["repo"]), (56.4e9, 3e9, 1048576, "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"))
+        self.assertTrue(e["tools"] and "razonamiento" in e["tags"])
+
+    def test_antes_de_descargar_ya_se_sabe_lo_que_ira_al_disco(self):
+        s = lambda t: struct.pack("<Q", len(t)) + t
+        cabeza = b"GGUF" + struct.pack("<IQQ", 3, 1, 0) + s(b"per_layer_token_embd.weight") + struct.pack("<IQIQ", 1, 32, 0, 0) + b"\0" * 99
+        pedidas = []
+
+        def abre(req, timeout=0):
+            pedidas.append(req)
+            if "IQ3" in req.full_url:
+                raise OSError("sin internet")
+            return __import__("io").BytesIO(cabeza)
+        arbol = [{"type": "file", "path": "Q-35B-%s-0000%d-of-00002.gguf" % (q, i), "size": n * GB} for q, a in (("IQ2_XXS", 11), ("IQ3_S", 18)) for i, n in ((1, a), (2, 11))]
+        arbol.append({"type": "file", "path": "Q-35B-IQ1_S.gguf", "size": 19 * GB})
+        with mock.patch.object(P, "get_json", return_value=arbol), mock.patch.object(P.urllib.request, "urlopen", abre):
+            qs = P.hf_files("x/Q-35B-GGUF")["quants"]
+        self.assertEqual(len(pedidas), 2, "solo la segunda parte de los que vienen partidos")
+        self.assertEqual(pedidas[0].headers["Range"], "bytes=0-65535")
+        por = {P.quant_label(q["file"]): q for q in qs}
+        self.assertAlmostEqual(por["IQ2_XXS"]["lazy"] / GB, 11, places=3)
+        self.assertNotIn("lazy", por["IQ3_S"])                                             # no se pudo mirar: se cuenta entero
+        self.assertIs(HW.recommend_quant(qs, {"ram": 20 * GB, "vram": 0}), por["IQ2_XXS"])   # pesa más que el de 19 GB, pero es el que cabe
+
+    def test_vale_la_direccion_de_la_pagina(self):
+        for t in ("AtomicChat/Modelo-GGUF", " https://huggingface.co/AtomicChat/Modelo-GGUF ", "huggingface.co/AtomicChat/Modelo-GGUF/tree/main?x=1",
+                  "https://hf.co/AtomicChat/Modelo-GGUF/blob/main/a.gguf"):
+            self.assertEqual(P.repo_of(t), "AtomicChat/Modelo-GGUF")
+        self.assertEqual(P.repo_of("qwen 4/5"), "qwen 4/5")
+        self.assertEqual([P.named_params(n) for n in ("a/Qwen4-35B-A3B-GGUF", "a/gemma-4-E4B-it", "a/TinyLlama-1.1B-Chat", "a/Kimi-K3", "b/Otro_Qwen3.8-27B")],
+                         [35e9, 0, 1.1e9, 0, 27e9])
 
 
 class Recomendacion(unittest.TestCase):

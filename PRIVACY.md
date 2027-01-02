@@ -10,6 +10,7 @@ estadísticas de uso.** Tus conversaciones, archivos, memoria y ajustes se queda
 | Cuándo | A dónde | Qué se envía |
 |---|---|---|
 | Al buscar una versión nueva de Jayth, de los motores o de los modelos (se puede desactivar en Ajustes) | GitHub y Hugging Face | La petición de la lista publicada. Nada tuyo. |
+| Al buscar un modelo por su nombre (Añadir modelo…) | Hugging Face | Lo que escribes en ese buscador, a partir de tres letras. |
 | Al descargar un motor, un modelo o un componente | GitHub, Hugging Face y, para convertir modelos o analizar datos, los repositorios de Python (PyPI, PyTorch) | La petición del archivo. Nada tuyo. |
 | Cuando algo de internet falla, para saber si es la conexión | Cloudflare, Google, OpenDNS y Hugging Face | Solo se intenta abrir una conexión; no se envía ningún dato. |
 | Si usas un **modelo por API** (Claude, OpenAI, Gemini…) | Ese servicio | La conversación, los archivos que el agente lea para responder y las capturas que haga. Se rige por la política de privacidad de ese servicio. |
@@ -56,7 +57,8 @@ when the agent searches or browses the web, when you connect a service, when you
 reading aloud (the text read goes to Azure Speech with your key; the local Kokoro and system voices send nothing), when you share
 this computer's model (the other computers on your network send it their conversations, protected by a key but not encrypted), when a
 canvas page loads a library or font from a well-known CDN (any other site only if you click *Allow*), when it checks for updates
-or downloads engines, models or components (GitHub, Hugging Face, PyPI, PyTorch; nothing personal), when something online fails
+or downloads engines, models or components (GitHub, Hugging Face, PyPI, PyTorch; nothing personal), when you search for a
+model by name (what you type in that box goes to Hugging Face), when something online fails
 and it checks whether the connection works (it opens a connection to Cloudflare, Google, OpenDNS or Hugging Face and sends
 nothing), or when you send feedback or a bug report (only the text you see, to the
 author's private repository, never without your click). With a local model and no web searches, nothing about your

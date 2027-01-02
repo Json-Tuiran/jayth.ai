@@ -1072,7 +1072,7 @@ class Herramientas(Base):
         self.assertIn("0:10", r)
 
     def test_el_audio_largo_se_une_sin_cargarlo_entero_y_se_cancela(self):
-        self.put(voice, "plan", lambda c, lang: {"kind": "kokoro", "lang": lang, "voice": "ef_dora"})
+        self.put(voice, "plan", lambda c, lang, best=False: {"kind": "kokoro", "lang": lang, "voice": "ef_dora"})
         n = []
 
         def synth(p, part, out, speed, cfg, cut=None):

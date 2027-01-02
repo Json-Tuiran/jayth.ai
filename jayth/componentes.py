@@ -266,6 +266,8 @@ def _voice_entry(e):
     m.update(repo=e["repo"], files=tuple((f["file"], f["size"], f["sha256"]) for f in fs), clone=bool(e.get("clone")),
              design=bool(e.get("design")), speed=bool(e.get("speed")), loudness=bool(e.get("loudness")), voices=tuple(voices),
              about=_text(e.get("about")))
+    if isinstance(e.get("ctx"), int) and 1024 <= e["ctx"] <= 131072:
+        m["ctx"] = e["ctx"]
     return m
 
 

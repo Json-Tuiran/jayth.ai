@@ -15,30 +15,38 @@ from .widgets import ElideCombo, FlowLayout, SettingRow, buttons, name_with_help
 JOB = {"running": False, "text": "", "error": "", "what": ""}
 
 # texto para leer al grabar una voz (~25 s): frases variadas, con preguntas y números
+# con preguntas, sorpresa y una parte en voz baja: la voz clonada suena tan viva como la grabación que se le da
 READ_TEXT = {
-    "es": "Hola, esta es mi voz. Me gusta leer en voz alta, con calma y claridad. ¿Sabías que el café se cultiva en más de "
-          "setenta países? Hoy es un buen día para aprender algo nuevo, escribir una idea o empezar un proyecto. Uno, dos, "
-          "tres: gracias por escucharme.",
-    "en": "Hello, this is my voice. I like reading aloud, calmly and clearly. Did you know that coffee grows in more than "
-          "seventy countries? Today is a good day to learn something new, write down an idea or start a project. One, two, "
-          "three: thanks for listening.",
-    "pt": "Olá, esta é a minha voz. Gosto de ler em voz alta, com calma e clareza. Você sabia que o café é cultivado em mais "
-          "de setenta países? Hoje é um bom dia para aprender algo novo, anotar uma ideia ou começar um projeto. Um, dois, "
-          "três: obrigado por me ouvir.",
-    "fr": "Bonjour, voici ma voix. J'aime lire à voix haute, calmement et clairement. Saviez-vous que le café est cultivé "
-          "dans plus de soixante-dix pays ? C'est une bonne journée pour apprendre quelque chose, noter une idée ou "
-          "commencer un projet. Un, deux, trois : merci de m'écouter.",
-    "de": "Hallo, das ist meine Stimme. Ich lese gern laut vor, ruhig und deutlich. Wusstest du, dass Kaffee in mehr als "
-          "siebzig Ländern angebaut wird? Heute ist ein guter Tag, um etwas Neues zu lernen, eine Idee aufzuschreiben oder "
-          "ein Projekt zu beginnen. Eins, zwei, drei: danke fürs Zuhören.",
-    "it": "Ciao, questa è la mia voce. Mi piace leggere ad alta voce, con calma e chiarezza. Sapevi che il caffè si "
-          "coltiva in più di settanta paesi? Oggi è un buon giorno per imparare qualcosa di nuovo, scrivere un'idea o "
-          "iniziare un progetto. Uno, due, tre: grazie per l'ascolto.",
-    "ja": "こんにちは、これは私の声です。落ち着いて、はっきりと音読するのが好きです。コーヒーが七十か国以上で栽培されていることを"
-          "知っていましたか。今日は新しいことを学んだり、アイデアを書き留めたり、プロジェクトを始めたりするのにいい日です。"
-          "いち、に、さん。聞いてくれてありがとう。",
-    "zh": "你好，这是我的声音。我喜欢平静而清晰地朗读。你知道咖啡在七十多个国家种植吗？今天是学习新东西、记下一个想法或开始"
-          "一个项目的好日子。一、二、三，谢谢你的收听。",
+    "es": "¡Hola! ¿Me oyes bien? Esta es mi voz, la de todos los días. Ayer me pasó una cosa rarísima: salí a comprar pan y "
+          "volví… ¡con un gato! ¿Y qué iba a hacer? Estaba lloviendo. Ahora duerme encima del teclado, así que hablo bajito. "
+          "Lo peor es que ya tiene nombre, comida y mi silla favorita. ¿Quién adoptó a quién? Bueno, te dejo, que se despertó.",
+    "en": "Hi! Can you hear me? This is my voice, the everyday one. Something really strange happened yesterday: I went out to "
+          "buy bread and came back… with a cat! What was I supposed to do? It was raining. Now it's asleep on the keyboard, so "
+          "I'm keeping my voice down. The worst part? It already has a name, food and my favourite chair. So who adopted whom? "
+          "Well, I have to go: it just woke up.",
+    "pt": "Oi! Dá para me ouvir? Esta é a minha voz, a de todos os dias. Ontem me aconteceu uma coisa estranhíssima: saí para "
+          "comprar pão e voltei… com um gato! E o que eu ia fazer? Estava chovendo. Agora ele dorme em cima do teclado, então "
+          "falo baixinho. O pior é que ele já tem nome, comida e a minha cadeira favorita. Quem adotou quem? Bom, vou indo, que "
+          "ele acordou.",
+    "fr": "Salut ! Tu m'entends bien ? C'est ma voix, celle de tous les jours. Hier, il m'est arrivé une chose très étrange : je "
+          "suis sorti acheter du pain et je suis revenu… avec un chat ! Et qu'est-ce que je pouvais faire ? Il pleuvait. "
+          "Maintenant, il dort sur le clavier, alors je parle tout bas. Le pire, c'est qu'il a déjà un nom, à manger et ma chaise "
+          "préférée. Qui a adopté qui ? Bon, je te laisse : il vient de se réveiller.",
+    "de": "Hallo! Hörst du mich gut? Das ist meine Stimme, die ganz normale. Gestern ist mir etwas sehr Seltsames passiert: Ich "
+          "ging Brot kaufen und kam zurück… mit einer Katze! Was hätte ich denn tun sollen? Es hat geregnet. Jetzt schläft sie "
+          "auf der Tastatur, also rede ich leise. Das Schlimmste: Sie hat schon einen Namen, Futter und meinen Lieblingsstuhl. "
+          "Wer hat hier wen adoptiert? Gut, ich muss los: Sie ist aufgewacht.",
+    "it": "Ciao! Mi senti bene? Questa è la mia voce, quella di tutti i giorni. Ieri mi è successa una cosa stranissima: sono "
+          "uscito a comprare il pane e sono tornato… con un gatto! E che cosa dovevo fare? Pioveva. Adesso dorme sulla tastiera, "
+          "quindi parlo piano. Il peggio è che ha già un nome, il cibo e la mia sedia preferita. Chi ha adottato chi? Va bene, ti "
+          "lascio: si è svegliato.",
+    "ja": "こんにちは！聞こえますか？これが私のふだんの声です。きのう、とても不思議なことがありました。パンを買いに出かけたら、"
+          "なんと……猫を連れて帰ってきたんです！だって、どうすればよかったんでしょう？雨が降っていたんですよ。今はキーボードの上で"
+          "寝ているので、小さな声で話しています。困ったことに、もう名前もごはんも、私のお気に入りの椅子まであるんです。飼われたのは"
+          "どっちでしょう？おっと、起きたみたいです。",
+    "zh": "你好！听得清楚吗？这就是我平时的声音。昨天发生了一件特别奇怪的事：我出门去买面包，回来的时候……居然带了一只猫！"
+          "我能怎么办呢？外面在下雨啊。现在它睡在键盘上，所以我小声说话。最糟糕的是，它已经有了名字、猫粮，还有我最喜欢的椅子。"
+          "到底是谁收养了谁？好了，不说了，它醒了。",
 }
 
 
@@ -127,7 +135,7 @@ class VoicesPanel:
         self.r_voice = _row(v, tr("Voz para este idioma"), "", self.v_combo)
         # mis voces: la lista y sus botones, solo cuando hay alguna
         dlg._section(v, tr("Mis voces"),
-                     tr("Cómo funciona: crea tu voz con 10 a 60 segundos de audio claro (grábala aquí leyendo el texto "
+                     tr("Cómo funciona: crea tu voz con 10 segundos a 3 minutos de audio claro (grábala aquí leyendo el texto "
                         "que te propone, o elige un archivo de audio o de vídeo). Al guardarla queda elegida para leer "
                         "en su idioma: Jayth leerá las respuestas con ella, y el agente puede crear audios con tu voz "
                         "(«convierte este texto en un audio con mi voz»). Hace falta el modelo de voz (ZONOS3 o VoxCPM2) "
@@ -461,9 +469,10 @@ class CreateVoiceDialog(QDialog):
         lr.addWidget(self.gender)
         lr.addStretch(1)
         v.addLayout(lr)
-        v.addWidget(lbl(tr("Pulsa «Grabar» y lee este texto con calma, en un sitio sin ruido (20 a 30 segundos):"), "muted"))
+        v.addWidget(lbl(tr("Pulsa «Grabar» y léelo como si se lo contaras a alguien, en un sitio sin ruido: Jayth copia también tu "
+                           "entonación (unos 30 segundos):"), "muted"))
         self.text = QPlainTextEdit(READ_TEXT.get(lang, READ_TEXT["en"]))
-        self.text.setFixedHeight(110)
+        self.text.setFixedHeight(150)                # el texto entero a la vista: leyendo no se puede mover la barra
         v.addWidget(self.text)
         br = FlowLayout(spacing=8)                   # si no caben en una fila (otro idioma, letra grande), bajan
         self.b_rec = btn(tr("Grabar"), "primary", self._toggle, "voz_microfono")
@@ -512,7 +521,7 @@ class CreateVoiceDialog(QDialog):
     def _tick(self):
         s = time.time() - self.t0
         self.state.setText(tr("Grabando… %.0f s") % s)
-        if s >= 60:
+        if s >= VS.REC_MAX:
             self._toggle()
 
     def _file(self):

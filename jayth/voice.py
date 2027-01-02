@@ -1352,7 +1352,33 @@ class Cut:
                 pass
 
 
-def synth_runs(p, part, out, speed, cfg, cut=None):
+TONE_MAX, TAKES = 1.8, 3      # semitonos: una persona varía su tono menos de uno de una frase a otra
+
+
+def synth_takes(p, part, out, speed, cfg, cut=None):
+    """Como synth_runs, para archivos de audio y vídeos. Con una voz propia, el modelo a veces dice una frase mucho más
+    aguda o más grave que la persona: esa se repite y se queda la toma que menos se aparta de su grabación."""
+    synth_runs(p, part, out, speed, cfg, cut=cut)
+    if p.get("kind") != "llama" or not p.get("ref"):
+        return out
+    from . import voces as VS
+    best, other = VS.tone_off(out, p["ref"]), out + ".toma.wav"
+    try:
+        for n in range(1, TAKES):
+            if best is None or best <= TONE_MAX:
+                break
+            synth_runs(p, part, other, speed, cfg, cut=cut, seed=100 + n)
+            off = VS.tone_off(other, p["ref"])
+            if off is not None and off < best:
+                os.replace(other, out)
+                best = off
+    finally:
+        if os.path.exists(other):
+            os.remove(other)
+    return out
+
+
+def synth_runs(p, part, out, speed, cfg, cut=None, seed=None):
     """Un trozo (quizá con tramos en otros idiomas) → WAV con la voz de `p` (kokoro o llama). Kokoro lo convierte a
     fonemas tramo a tramo y lo dice de un tirón; los modelos de voz dicen cada tramo en su idioma y se unen. Con `cut`
     (Cut) se puede cortar a medias."""
@@ -1376,10 +1402,11 @@ def synth_runs(p, part, out, speed, cfg, cut=None):
     for i, (t, l) in enumerate(rs):
         f = out if len(rs) == 1 else "%s.%d.wav" % (out[:-4], i)
         if p.get("url"):                                  # el propio modelo del chat sabe hablar
-            VS.tts_request(p["url"], t, l, f, voice=p.get("voice", ""), ref=p.get("ref", ""), speed=speed, cut=cut)
+            VS.tts_request(p["url"], t, l, f, voice=p.get("voice", ""), ref=p.get("ref", ""), speed=speed, cut=cut,
+                           seed=seed)
         else:
             VS.LLAMA.synth(t, l, f, voice=p.get("voice", ""), ref=p.get("ref", ""), speed=speed,
-                           mid=p.get("model") or "zonos3", cfg=cfg, cut=cut)
+                           mid=p.get("model") or "zonos3", cfg=cfg, cut=cut, seed=seed)
         files.append(f)
     return join_wavs(files, out)                         # ms de silencio entre trozos (más el natural de la voz)
 
@@ -1475,17 +1502,19 @@ def prior_lang(cfg=None):
     return rl if rl in TTS_LANGS else (i18n.LANG if i18n.LANG in TTS_LANGS else "en")
 
 
-def voice_for(cfg, lang, gender):
+def voice_for(cfg, lang, gender, best=False):
     """La voz elegida para ese idioma (Ajustes guarda una por idioma en tts_voices): una propia («mia:<id>») o una
     predefinida del modelo de voz; si no hay elección, la predefinida del tipo pedido (o cualquiera del idioma).
+    `best`: para un archivo de audio o un vídeo, donde importa más el parecido que empezar a sonar pronto.
     Devuelve {voice, ref, name} o None si el modelo no tiene voz en ese idioma y no hay voces propias."""
     from . import voces as VS
     mid = cfg.get("tts_llama_model") or "zonos3"
+    secs = VS.CLONE_MAX if best else VS.clone_seconds(cfg, mid)
     sel = str((cfg.get("tts_voices") or {}).get(lang) or "")
     if sel.startswith("mia:"):
         v = VS.user_voice(sel[4:])
         if v is not None and VS.VOICE_MODELS.get(mid, {}).get("clone"):
-            return {"voice": "", "ref": VS.clone_ref(v, VS.clone_seconds(cfg, mid)), "name": v["name"]}
+            return {"voice": "", "ref": VS.clone_ref(v, secs), "name": v["name"]}
     pre = VS.model_voices(mid, lang)
     pick = next((v for v in pre if v["id"] == sel), None) or next((v for v in pre if v["gender"] == gender), None) or \
         (pre[0] if pre else None)
@@ -1494,13 +1523,14 @@ def voice_for(cfg, lang, gender):
     mine = VS.user_voices() if VS.VOICE_MODELS.get(mid, {}).get("clone") else []
     mine = [v for v in mine if not v.get("lang") or v.get("lang") == lang] or mine    # mejor una del mismo idioma
     if mine:                                           # sin voz del modelo en ese idioma: una propia, si la hay
-        return {"voice": "", "ref": VS.clone_ref(mine[0], VS.clone_seconds(cfg, mid)), "name": mine[0]["name"]}
+        return {"voice": "", "ref": VS.clone_ref(mine[0], secs), "name": mine[0]["name"]}
     return None
 
 
-def plan(cfg, lang):
+def plan(cfg, lang, best=False):
     """Qué voz sonará para un texto en `lang`: {kind: llama|kokoro|azure|api|system, voice, ref, name, code, lang, note}.
-    Si la voz elegida no puede (sin descargar, sin clave o sin ese idioma), la del sistema, y `note` explica por qué."""
+    Si la voz elegida no puede (sin descargar, sin clave o sin ese idioma), la del sistema, y `note` explica por qué.
+    `best`: con una voz propia, la grabación entera que admite el modelo (para archivos, no para leer al momento)."""
     from . import voces as VS
     eng, g = choice(cfg)
     k = 1 if g == "f" else 2
@@ -1533,7 +1563,7 @@ def plan(cfg, lang):
         elif not VS.engine_exe(cfg):
             eng, note = "system", tr("Jayth aún no tiene su motor (llama.cpp): se usa la voz del sistema.")
         else:
-            v = voice_for(cfg, lang, g)
+            v = voice_for(cfg, lang, g, best)
             if v is None:
                 eng, note = "system", tr("Este modelo de voz no tiene una voz en %s: crea la tuya en Mis voces o elige otra "
                                          "voz. Mientras tanto, la del sistema.") % lang_name(lang)

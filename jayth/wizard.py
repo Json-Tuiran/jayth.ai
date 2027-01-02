@@ -159,8 +159,8 @@ def browse_row(edit, folder=False, filt=tr("Modelos GGUF (*.gguf);;Todos (*.*)")
     return row
 
 
-FIT_TXT = {"ok": tr("✓ cabe"), "tight": tr("⚠ muy justo"), "no": tr("✗ no cabe")}
-FIT_COL = {"ok": "ok", "tight": "warn", "no": "bad"}         # papel del color en el tema (C[...] al pintar: el tema puede cambiar)
+FIT_TXT = {"ok": tr("✓ cabe"), "tight": tr("⚠ muy justo"), "no": tr("✗ no cabe"), "?": "—"}
+FIT_COL = {"ok": "ok", "tight": "warn", "no": "bad", "?": "mut"}         # papel del color en el tema (C[...] al pintar: el tema puede cambiar)
 _BACKEND_NAMES = {"cpu": tr("Solo CPU (funciona en cualquier equipo)"), "cuda": tr("GPU NVIDIA (CUDA)"),
                   "vulkan": tr("GPU AMD / Intel Arc (Vulkan)"), "metal": tr("GPU de Apple (Metal)")}
 BACKENDS = [(k, _BACKEND_NAMES[k]) for k in ("metal", "cuda", "vulkan", "cpu") if k in P.LLAMA_PATTERNS]
@@ -371,9 +371,12 @@ class SetupWizard(QDialog):
         # catalogo: modelos abiertos de todos los laboratorios, marcados segun este equipo
         frow = QHBoxLayout()
         self.cat_search = QLineEdit()
-        self.cat_search.setPlaceholderText(tr("Buscar modelo o laboratorio (Gemma, DeepSeek, Mistral, Llama…)"))
+        self.cat_search.setPlaceholderText(tr("Buscar modelo, autor o laboratorio (Gemma, DeepSeek, Mistral, Llama…)"))
         self.cat_search.setClearButtonEnabled(True)
-        self.cat_search.textChanged.connect(self._fill_catalog)
+        self.hub, self.hub_raw, self.hub_q, self.hub_rows = {}, [], "", []      # lo encontrado en Hugging Face, de cualquier autor
+        self.hub_t = QTimer(self, interval=600, singleShot=True, timeout=self._hub_search)
+        self.cat_search.textChanged.connect(self._search_typed)
+        self.cat_search.returnPressed.connect(self._hub_search)
         hv.addWidget(self.cat_search)                    # los filtros, en su propia fila: juntos no cabían con letra grande
         # tipo de modelo (qué sabe hacer) y si va bien en este equipo: dos filtros independientes
         self.cat_kind = narrow(ElideCombo())
@@ -417,6 +420,9 @@ class SetupWizard(QDialog):
         self.cat_table.itemSelectionChanged.connect(self._cat_selected)
         self._fit_catalog_columns()                      # (sin internet se queda vacía: que se lean los títulos)
         hv.addWidget(self.cat_table, 2)
+        self.hub_lbl = lbl("", "faint")
+        self.hub_lbl.hide()
+        hv.addWidget(self.hub_lbl)
         orow = QHBoxLayout()
         orow.addWidget(lbl(tr("¿Otro? Repositorio de Hugging Face:"), "muted", wrap=False))
         self.repo_edit = QLineEdit()
@@ -710,6 +716,12 @@ class SetupWizard(QDialog):
             return self.job.cancel()
         super().reject()
 
+    def keyPressEvent(self, e):
+        """Intro en una casilla hace lo de esa casilla (buscar, ver…) y nada más: Qt pulsaba además el primer botón, «Cancelar»."""
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter) and isinstance(self.focusWidget(), (QLineEdit, QSpinBox)):
+            return e.accept()
+        super().keyPressEvent(e)
+
     def reject(self):
         """La × y Esc no tiran una descarga de varios GB: sigue en segundo plano."""
         if self.job and not self.job.finished:
@@ -792,6 +804,7 @@ class SetupWizard(QDialog):
         hw = self.hw or {"ram": 16 * HW.GB, "vram": 0, "unified": False}
         self.rated = HW.rate_models(self.catalog, hw, vision=True)
         self.rec_model = HW.recommend_model(self.rated) if self.hw else None
+        self.hub_rows = HW.rate_models(self.hub_raw, hw, vision=True)
         self._fill_catalog()
         if select or not self.cur_repo:
             want = self.preset_repo or (self.rec_model["repo"] if self.rec_model else None)
@@ -808,23 +821,76 @@ class SetupWizard(QDialog):
                 return True
         return False
 
-    def _fill_catalog(self):
-        if not getattr(self, "rated", None):
+    # --- buscar en Hugging Face, también lo que no está en el catálogo
+    def _query(self):
+        return P.repo_of(self.cat_search.text()).lower()
+
+    def _search_typed(self):
+        """Al escribir sale al momento lo del catálogo; al parar, lo que haya de cualquier autor en Hugging Face."""
+        self._fill_catalog()
+        self.hub_lbl.hide()
+        if len(self._query()) >= 3:
+            self.hub_t.start()
+        else:
+            self.hub_t.stop()
+
+    def _hub_search(self):
+        q = self._query()
+        self.hub_t.stop()
+        if len(q) < 3:
             return
-        q = self.cat_search.text().strip().lower()
+        if q in self.hub:
+            return self._got_hub(q, self.hub[q])
+        self._hub_note(tr("Buscando también en Hugging Face…"))
+        run_bg(lambda known=getattr(self, "rated", None) or (): P.search_models(q, known=known), lambda r: self._got_hub(q, r))
+
+    def _hub_note(self, text, tip=""):
+        self.hub_lbl.setText(text)
+        self.hub_lbl.setToolTip(tip)
+        self.hub_lbl.setVisible(bool(text))
+
+    def _got_hub(self, q, r):
+        ok = not isinstance(r, Exception)
+        if ok:
+            self.hub[q] = r
+        if q != self._query():                       # ya se está buscando otra cosa
+            return
+        if not ok:
+            return self._hub_note(tr("No pude buscar en Hugging Face (¿sin internet?): solo sale lo del catálogo."))
+        self.hub_raw, self.hub_q = r, q
+        self.hub_rows = HW.rate_models(r, self.hw or {"ram": 16 * HW.GB, "vram": 0, "unified": False}, vision=True)
+        self._fill_catalog()
+
+    def _fill_catalog(self):
+        rated = getattr(self, "rated", None) or []
+        if not rated and not self.hub_rows:
+            return
+        q = self._query()
+        words = q.split()
         flt, lab, kind = self.cat_filter.currentData(), self.cat_lab.currentData(), self.cat_kind.currentData()
-        rec = self.rec_model
-        order = {"ok": 0, "tight": 1, "no": 2}
-        rows = []
-        for e in self.rated:
-            if q and q not in (e["name"] + " " + e["lab"] + " " + e["repo"]).lower():
+        rec = getattr(self, "rec_model", None)
+        order = {"ok": 0, "tight": 1, "no": 2, "?": 3}
+        known = {e["repo"].lower() for e in rated}
+        others = [e for e in self.hub_rows if e["repo"].lower() not in known] if len(q) >= 3 else []
+        rows, n_hub = [], 0
+        for e in rated + others:
+            new = e.get("author") and self.hub_q == q            # lo que acaba de encontrar Hugging Face ya responde al texto
+            n_hub += bool(new)
+            if not new and not all(w in (e["name"] + " " + e["lab"] + " " + e["repo"]).lower() for w in words):
                 continue
             if lab and e["lab"] != lab:
                 continue
-            if (flt == "fit" and e["fit"] == "no") or (flt == "fast" and (e["fit"] == "no" or e["speed"] < 3)) or not P.matches_kind(e, kind):
+            if (flt == "fit" and e["fit"] in ("no", "?")) or (flt == "fast" and (e["fit"] in ("no", "?") or e["speed"] < 3)) or not P.matches_kind(e, kind):
                 continue
             rows.append(e)
-        rows.sort(key=lambda e: (e is not rec, order[e["fit"]], -HW.capability(e)))
+        # el que se pide por su nombre, el primero; los de otros autores, tras los del catálogo y por descargas
+        rows.sort(key=lambda e: (e["repo"].lower() != q, e is not rec, order[e["fit"]], bool(e.get("author")),
+                                 -(e["downloads"] if e.get("author") else HW.capability(e))))
+        if q and self.hub_q == q:
+            shown = sum(bool(e.get("author")) for e in rows)
+            self._hub_note(tr("Hugging Face: %d de otros autores.") % shown + (" " + tr("Los filtros ocultan %d.") % (n_hub - shown) if n_hub > shown else "")
+                           if n_hub else tr("Hugging Face no tiene otros con ese nombre."),
+                           tr("Son los más descargados de cualquier autor. Jayth no los ha comprobado.") if n_hub else "")
         from PySide6.QtGui import QColor
         have = {}                                   # repositorio -> modelos de tu lista que salen de él (con sus archivos)
         for m in self._installed():
@@ -838,7 +904,7 @@ class SetupWizard(QDialog):
             name = e["name"] + (("   ★ " + tr("recomendado")) if e is rec else "") + (("   ✓ " + tr("descargado")) if mine else "")
             it = QTableWidgetItem(name)
             it.setData(Qt.UserRole, e["repo"])
-            tip = ["%s · %s" % (e["repo"], _lab_txt(e["lab"])), tr("%s mil millones de parámetros") % i18n.number(e["params"] / 1e9)]
+            tip = ["%s · %s" % (e["repo"], _lab_txt(e["lab"]))] + ([tr("%s mil millones de parámetros") % i18n.number(e["params"] / 1e9)] if e["params"] else [])
             if mine:
                 it.setForeground(QColor(C["ok"]))
                 tip.insert(0, tr("Ya lo tienes descargado: %s") % ", ".join(core.model_quant(m) or os.path.basename(m["path"]) for m in mine))
@@ -858,8 +924,8 @@ class SetupWizard(QDialog):
             ki.setForeground(QColor(C["acc"] if e.get("tools") else C["mut"]))
             ki.setToolTip(tr("Agente = usa herramientas · Visión = entiende imágenes · Razona = piensa antes de responder"))
             self.cat_table.setItem(i, 1, ki)
-            self.cat_table.setItem(i, 2, QTableWidgetItem(_lab_txt(e["lab"])))
-            self.cat_table.setItem(i, 3, QTableWidgetItem(HW.human(e["size"])))
+            self.cat_table.setItem(i, 2, QTableWidgetItem(e.get("author") or _lab_txt(e["lab"])))     # muchos se llaman igual: los distingue quién los publica
+            self.cat_table.setItem(i, 3, QTableWidgetItem(HW.human(e["size"]) if e["size"] else "—"))
             sp = e["speed"]
             st = QTableWidgetItem(("~%.0f tok/s" % sp) if sp >= 10 else ("~%.1f tok/s" % sp) if sp >= 0.1 else "—")
             st.setToolTip(tr("Velocidad aproximada al escribir la respuesta en este equipo (estimación)."))
@@ -869,15 +935,20 @@ class SetupWizard(QDialog):
                 fi.setForeground(QColor(C[FIT_COL[e["fit"]]]))
                 self.cat_table.setItem(i, 5, fi)
         self._fit_catalog_columns()
+        one = self.cat_table.verticalHeader().defaultSectionSize()
+        for i, e in enumerate(rows):                 # los de otros autores tienen nombres largos que solo cambian al final: en dos líneas
+            if e.get("author"):
+                self.cat_table.resizeRowToContents(i)
+            self.cat_table.setRowHeight(i, max(one, self.cat_table.rowHeight(i)) if e.get("author") else one)
         self.cat_table.setUpdatesEnabled(True)
         self.cat_table.blockSignals(False)
         if self.cur_repo:
             self.cat_table.blockSignals(True)
             self._select_repo(self.cur_repo)
             self.cat_table.blockSignals(False)
-        n_ok = sum(e["fit"] == "ok" for e in self.rated)
-        if not self.cur_repo:
-            self.repo_desc.setText(tr("%d modelos de %d laboratorios · %d caben en tu equipo.") % (len(self.rated), len({e["lab"] for e in self.rated}), n_ok))
+        if rated and not self.cur_repo:
+            self.repo_desc.setText(tr("%d modelos de %d laboratorios · %d caben en tu equipo.") % (
+                len(rated), len({e["lab"] for e in rated}), sum(e["fit"] == "ok" for e in rated)))
 
     def _fit_catalog_columns(self):
         """Ancho de las columnas según su contenido, medido una sola vez (con un texto por valor distinto, no por fila)."""
@@ -889,7 +960,8 @@ class SetupWizard(QDialog):
                 it = self.cat_table.item(i, c)
                 if it:
                     texts.add(it.text())
-            hh.resizeSection(c, max(fm.horizontalAdvance(t) for t in texts) + 26)
+            w = max(fm.horizontalAdvance(t) for t in texts) + 26
+            hh.resizeSection(c, min(w, fm.horizontalAdvance("n") * 20) if c == 2 else w)      # un autor de nombre muy largo no le quita sitio al modelo
 
     def _cat_selected(self):
         rows = self.cat_table.selectionModel().selectedRows()
@@ -900,11 +972,9 @@ class SetupWizard(QDialog):
 
     # --- Hugging Face
     def load_repo(self, repo=None, keep_choice=False):
-        repo = (repo or self.cur_repo or "").strip()
+        repo = P.repo_of(repo or self.cur_repo)
         if not repo:
             return
-        if repo.startswith("https://huggingface.co/"):
-            repo = "/".join(repo.split("/")[3:5])
         if not keep_choice:                       # otro modelo: se vuelve al GGUF preparado
             self.base_repo = None
             self.chk_orig.hide()
@@ -915,7 +985,7 @@ class SetupWizard(QDialog):
         self.info = None
         self.repo_desc.setText(tr("Consultando las variantes de %s…") % repo)
         self.table.setRowCount(0)
-        cat = next((e for e in (getattr(self, "rated", None) or []) if e["repo"] == repo), None)
+        cat = next((e for e in (getattr(self, "rated", None) or []) + self.hub_rows if e["repo"] == repo and e["params"]), None)
         run_bg(lambda: P.hf_files(repo), lambda r: repo == self.cur_repo and self._got_repo(r, cat))
 
     def _got_repo(self, r, cat):
@@ -986,8 +1056,11 @@ class SetupWizard(QDialog):
             self.table.setItem(i, 0, it)
             self.table.setItem(i, 1, QTableWidgetItem(HW.human(q["size"])))
             if self.hw:
-                fit = HW.classify(q["size"], self.hw, self.chk_mm.isChecked())
+                lazy = q.get("lazy", 0)
+                fit = HW.classify(q["size"] - lazy, self.hw, self.chk_mm.isChecked())
                 fi = QTableWidgetItem(FIT_TXT[fit])
+                if lazy:
+                    fi.setToolTip(tr("En memoria ocupa %s: los otros %s se leen del disco según hacen falta.") % (HW.human(q["size"] - lazy), HW.human(lazy)))
                 fi.setForeground(QColor(C[FIT_COL[fit]]))
                 self.table.setItem(i, 2, fi)
             if rec is q:

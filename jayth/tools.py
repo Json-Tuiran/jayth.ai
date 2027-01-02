@@ -5509,7 +5509,7 @@ def _speech_file(text, out, cfg, voice=None, lang=None, speed=None, ctx=None, la
     voice = str(voice or "").strip()
     if voice:
         c["tts_voices"] = dict(cfg.get("tts_voices") or {}, **{lang: voice})
-    p = V.plan(c, lang)
+    p = V.plan(c, lang, best=True)
     if p["kind"] not in ("llama", "kokoro"):
         raise ToolError("No hay ninguna voz natural instalada en este equipo para crear audios. El usuario puede descargar "
                         "un modelo de voz en Ajustes › Voz («Descargar el modelo de voz») o preparar las "
@@ -5528,7 +5528,7 @@ def _speech_file(text, out, cfg, voice=None, lang=None, speed=None, ctx=None, la
         with V.Cut(ctx.stop if ctx is not None else None) as cut:
             for n, (part, pause) in enumerate(trozos):
                 f = os.path.join(tmp, "%03d.wav" % n)
-                V.synth_runs(p, part, f, speed, cfg, cut=cut)      # cancelar corta también el trozo a medias
+                V.synth_takes(p, part, f, speed, cfg, cut=cut)     # cancelar corta también el trozo a medias
                 V._tidy_wav(f, pause)
                 with wave.open(f, "rb") as r:
                     if w is None:
@@ -5786,7 +5786,7 @@ def create_video(a, ctx):
 
 @tool("create_voice", "write",
       "Crea una voz nueva en «Mis voces» del usuario: con description la diseña (modelo VoxCPM2); con audio clona la de una "
-      "grabación de 10 a 60 s, solo la del propio usuario o la de alguien que lo autorice (el usuario lo confirma). Después "
+      "grabación de 10 s a 3 min, solo la del propio usuario o la de alguien que lo autorice (el usuario lo confirma). Después "
       "se usa como voice=mia:<id>.",
       {"name": S("Nombre para la voz"), "description": S("Cómo es, mejor en inglés (p. ej. 'A young woman, warm and calm')"),
        "audio": S("Grabación con la voz que se clonará"), "lang": S("Idioma principal de la voz (es, en, pt…)"),

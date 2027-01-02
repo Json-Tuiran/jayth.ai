@@ -499,7 +499,7 @@ def recommend_quant(quants, hw, vision=True):
         return None
     lab = lambda q: q.get("label") or q.get("file") or ""
     base = [q for q in quants if bits_per_weight(lab(q)) < 16] or quants
-    fit = [q for q in base if classify(q["size"], hw, vision) == "ok"]
+    fit = [q for q in base if classify(q["size"] - q.get("lazy", 0), hw, vision) == "ok"]
     good = [q for q in fit if bits_per_weight(lab(q)) >= 3.4]          # evitar 1-2 bits si hay otra
     pool = good or fit
     if not pool:
@@ -571,6 +571,9 @@ def rate_models(entries, hw, vision=False):
     out = []
     for e in entries:
         e = dict(e)
+        if not e.get("params"):                      # ni la ficha ni el nombre dicen su tamaño: se sabrá al abrirlo
+            out.append(dict(e, size=0, fit="?", snug=True, speed=0.0))
+            continue
         e["size"] = e.get("q4") or model_size(e["params"])
         e["fit"] = classify(e["size"], hw, vision and e.get("vision"))
         e["snug"] = e["size"] > 0.9 * memory_budget(hw, vision and e.get("vision"))      # cabe, pero llenando el equipo

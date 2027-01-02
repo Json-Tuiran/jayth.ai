@@ -339,7 +339,7 @@ what to install.
   variant and size. **Use this one**, **Add model…**, **Locate…** (if you moved the file), **Search in a folder…**,
   **Open folder**, **Remove from list** and **Delete files…**.
 - **Add a model** (wizard): catalog of open models from Hugging Face marked according to whether they fit on the
-  computer (Agent = uses tools; Vision = understands images; Reasoning = thinks before answering), a repository typed
+  computer (Agent = uses tools; Vision = understands images; Reasoning = thinks before answering) and, when you type in the search box, models from any author, a repository typed
   by hand (user/Model-GGUF), your own .gguf file, or a folder with the original model (config.json + .safetensors),
   which Jayth converts to GGUF on the computer. You pick the quantization (the recommended one is marked) and, if
   available, “Let it see images” (vision), so the model can see images and screenshots.
@@ -445,21 +445,21 @@ names):
   - **Voice models** (llama.cpp, the same engine as the text models): “Voice model” (ZONOS3 Mini, by Zyphra, 2 GB:
     female and male in most languages —Ximena and Rodrigo in Spanish, Leonor and Thiago in Portuguese, Ginevra and
     Lorenzo in Italian, Liesel and Wolfgang in German, Gaspard in French, several in English— and cloning; VoxCPM2, by
-    OpenBMB, 3.6 GB: also designs voices from a description), **Download the voice model**, **Install the engine** if
-    it's missing, **Remove the voice model** and “Voice in <language>” (for the test language: one of the model's voices
-    or one of My voices; Automatic picks by voice type). Everything works offline; without a graphics card ZONOS3 runs a
-    bit slower than real time.
-  - **My voices**: **Create my voice…** (record it by reading a 20–30 s text, or choose an audio or video file; with a
+    OpenBMB, 3.6 GB: also designs voices from a description; Qwen3-TTS, by Alibaba, 2.5 GB: cloning only, in 10
+    languages, and slower), **Download the voice model**, **Install the engine** if it's missing, **Remove the voice
+    model** and “Voice in <language>” (for the test language: one of the model's voices or one of My voices; Automatic
+    picks by voice type). Everything works offline; without a graphics card ZONOS3 runs a bit slower than real time.
+  - **My voices**: **Create my voice…** (record it by reading a short text, or choose an audio or video file; with a
     name, language, type, **Listen** to check the recording and confirmation that it's your voice or you have
-    permission), **Design a voice…** (with VoxCPM2, by describing it, e.g. “A young woman, warm and calm”) and **Remove
-    this voice**. When you record or choose the file, Jayth checks the recording (how much usable speech it has, whether
-    it sounds quiet, clipped or has background noise) and gives specific tips before you save it; when you save it, it
-    prepares a clean copy for the models that clone (without long silences or hum, at a normal volume), and when reading
-    it brings it to the volume of the other voices. With a voice selected in the list: **Listen to the recording**,
-    **Test how it reads** (a sentence with that voice) and **Use it for reading**. When you create it, it's chosen for
-    reading in its language: the listen button on each answer reads with it and the agent can create audio with your
-    voice. They're saved in the data folder (voces/) and used with the models that clone or with an API server that
-    supports it.
+    permission), **Design a voice…** (with VoxCPM2, by describing it, e.g. “A young woman, warm and calm”) and
+    **Remove this voice**. When you record or choose the file, Jayth checks the recording (how much usable speech it
+    has, whether it sounds quiet, clipped or has background noise) and gives specific tips before you save it; when
+    you save it, it prepares a clean copy for the models that clone (without long silences or hum, at a normal
+    volume), and when reading it brings it to the volume of the other voices. With a voice selected in the list:
+    **Listen to the recording**, **Test how it reads** (a sentence with that voice) and **Use it for reading**. When
+    you create it, it's chosen for reading in its language: the listen button on each answer reads with it and the
+    agent can create audio with your voice. They're saved in the data folder (voces/) and used with the models that
+    clone or with an API server that supports it.
   - **Voice server via API**: “Voice server address” (e.g. http://192.168.1.20:8080/v1: OpenAI, or a llama-server with a
     voice model on another computer on the network, which can also clone My voices), “Voice server key”, “Model on the
     server” and “Voice on the server”.

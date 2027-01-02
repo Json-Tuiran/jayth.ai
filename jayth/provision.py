@@ -21,7 +21,7 @@ def get_json(url, timeout=30):
 
 # ---------------------------------------------------------------- catalogo de modelos abiertos (todos los laboratorios)
 # Se construye solo a partir de Hugging Face (repositorios GGUF publicados) y se guarda en cache para usarlo sin internet.
-# Cualquier otro repositorio GGUF tambien sirve escribiendolo a mano.
+# El resto de los autores sale al buscar (search_models); tambien sirve escribir el repositorio a mano.
 CATALOG_SOURCES = ("unsloth", "ggml-org")
 LABS = [(r"^(qwen|qwq)", "Alibaba (Qwen)"), (r"^(gemma|medgemma|codegemma|shieldgemma|t5gemma)", "Google"),
         (r"nemotron|^nvidia", "NVIDIA"), (r"(^|-)llama|^codellama", "Meta"),
@@ -154,7 +154,7 @@ def active_params(name, total):
 _TOOLS_TPL = re.compile(r"\btools\b|tool_calls?|\[AVAILABLE_TOOLS\]|<tools>|<\|tool")
 _THINK_TPL = re.compile(r"enable_thinking|<think>|reasoning_content|reasoning_effort|<\|channel\|>|thinking")
 # sin plantilla (catálogo sin conexión): familias conocidas por usar herramientas
-_TOOLS_NAME = re.compile(r"(?i)qwen[23]|qwq|gpt-oss|gemma-?4|llama-?3\.[1-9]|llama-?4|mistral|ministral|devstral|magistral|granite|glm-?4|"
+_TOOLS_NAME = re.compile(r"(?i)qwen[2-9]|qwq|gpt-oss|gemma-?4|llama-?3\.[1-9]|llama-?4|mistral|ministral|devstral|magistral|granite|glm-?4|"
                          r"glm-?5|kimi|hermes|nemotron|command-r|deepseek-v3|deepseek-r1|minimax|phi-?4|lfm2|seed-oss|hunyuan")
 _CODE_ONLY = re.compile(r"(?i)coder|codestral|devstral|codegemma|codellama|starcoder|deepseek-coder")
 
@@ -206,14 +206,21 @@ def matches_kind(e, kind):
             "general": "código" not in tags, "code": "código" in tags, "reason": "razonamiento" in tags}.get(kind, True)
 
 
+_HF_FIELDS = "&expand[]=gguf&expand[]=downloads&expand[]=createdAt&expand[]=pipeline_tag"
+
+
+def _chat_repo(rid, pipe, arch):
+    """¿Parece un modelo para conversar? (no un generador de imágenes, una voz, un buscador…)"""
+    return bool(rid) and pipe not in _NOT_CHAT_PIPE and not _NOT_CHAT_ARCH.search(arch) and not _NOT_CHAT_NAME.search(rid)
+
+
 def discover_models(limit=150):
     """Modelos de chat GGUF publicados en Hugging Face (los mas descargados y los mas nuevos), sin generadores de
     imagen/video ni embeddings. Devuelve [{repo, name, lab, params, active, vision, ctx, downloads, created, tags}]."""
     seen, out = set(), []
-    fields = "&expand[]=gguf&expand[]=downloads&expand[]=createdAt&expand[]=pipeline_tag"
     for author in CATALOG_SOURCES:
         for sort in ("downloads", "createdAt"):
-            url = "https://huggingface.co/api/models?author=%s&filter=gguf&sort=%s&direction=-1&limit=%d%s" % (author, sort, limit, fields)
+            url = "https://huggingface.co/api/models?author=%s&filter=gguf&sort=%s&direction=-1&limit=%d%s" % (author, sort, limit, _HF_FIELDS)
             try:
                 items = get_json(url, timeout=20)
             except Exception:
@@ -224,8 +231,7 @@ def discover_models(limit=150):
                 total = g.get("total") or 0
                 pipe = it.get("pipeline_tag") or ""
                 arch = g.get("architecture") or ""
-                if (not total or total < 2.5e8 or rid.lower() in seen or pipe in _NOT_CHAT_PIPE or _NOT_CHAT_ARCH.search(arch)
-                        or _NOT_CHAT_NAME.search(rid) or _JUNK_REPO.search(rid.split("/")[-1])):
+                if total < _MIN_PARAMS or rid.lower() in seen or not _chat_repo(rid, pipe, arch) or _JUNK_REPO.search(rid.split("/")[-1]):
                     continue
                 key = pretty_name(rid).lower()
                 if key in seen:                # el mismo modelo publicado por dos fuentes: se queda el primero (unsloth)
@@ -234,6 +240,62 @@ def discover_models(limit=150):
                 out.append(_entry(rid, float(total), vision=pipe in ("image-text-to-text", "any-to-any"), ctx=g.get("context_length") or 0,
                                   downloads=it.get("downloads") or 0, created=str(it.get("createdAt") or "")[:10], pipeline=pipe,
                                   template=str(g.get("chat_template") or "") or None, arch=arch))
+    return out
+
+
+_MIN_PARAMS = 2.5e8
+_HF_PAGE = re.compile(r"(?i)^(?:https?://)?(?:www\.)?(?:huggingface\.co|hf\.co)/(?:models/)?")
+
+
+def repo_of(text):
+    """«autor/Modelo» de lo que se escribe o se pega: el nombre o la dirección de su página, aunque sea la de un archivo."""
+    t = str(text or "").strip()
+    page = _HF_PAGE.sub("", t)
+    return "/".join(re.split(r"[?#]", page)[0].split("/")[:2]).strip("/ ") if page != t else t.strip("/ ")
+
+
+def named_params(name):
+    """Parámetros que dice el nombre («Qwen4-35B-A3B» -> 35e9); 0 si no los dice. Los activos («A3B», «E4B») no cuentan."""
+    found = re.findall(r"(?i)(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)B(?![A-Za-z0-9])", str(name or "").split("/")[-1].replace("_", "-"))
+    return max(map(float, found)) * 1e9 if found else 0.0
+
+
+def _bare(repo):
+    return re.sub(r"(?i)-gguf$", "", repo.split("/")[-1]).lower()
+
+
+def search_models(text, limit=40, known=()):
+    """Modelos de chat GGUF de cualquier autor que Hugging Face encuentra con ese texto, los más descargados primero. El
+    catálogo solo lleva los de dos publicadores: así aparecen también los demás. Mismo formato, con «author».
+    known: los del catálogo, para completar lo que no diga la ficha de una versión suya."""
+    q = repo_of(text)
+    if not q:
+        return []
+    hits = []
+    for it in get_json("https://huggingface.co/api/models?search=%s&filter=gguf&sort=downloads&direction=-1&limit=%d%s" % (
+            urllib.parse.quote(q, safe=""), limit, _HF_FIELDS), timeout=20):
+        rid, g, pipe = it.get("id") or "", it.get("gguf") or {}, it.get("pipeline_tag") or ""
+        arch = str(g.get("architecture") or "")
+        if not _REPO_OK.match(rid) or not _chat_repo(rid, pipe, arch):
+            continue
+        said, total = named_params(rid), float(g.get("total") or 0)
+        # Hugging Face publica los datos de un solo archivo, que puede ser un LoRA, el proyector de visión o una parte suelta:
+        # «Qwen4-35B» salía con 0,03 mil millones de parámetros. Si no cuadra con el nombre, no se usa
+        hits.append({"it": it, "id": rid, "pipe": pipe, "arch": arch, "said": said, "ctx": int(g.get("context_length") or 0),
+                     "total": total if total >= max(_MIN_PARAMS, 0.6 * said) else 0.0, "tpl": str(g.get("chat_template") or "")})
+    out = []
+    for h in hits:
+        kin = h
+        if not h["total"] and h["said"]:             # lo que le falta lo dice otra copia del mismo modelo, si la hay
+            kin = next((x for x in hits if x["total"] and x["said"] == h["said"] and h["arch"] in ("", x["arch"])), h)
+        e = _entry(h["id"], h["total"] or kin["total"] or h["said"], vision=h["pipe"] in ("image-text-to-text", "any-to-any"),
+                   ctx=h["ctx"] or kin["ctx"], downloads=h["it"].get("downloads") or 0, created=str(h["it"].get("createdAt") or "")[:10],
+                   pipeline=h["pipe"], template=h["tpl"] or kin["tpl"] or None, arch=h["arch"])
+        if not h["total"] and kin is h:
+            base = max((k for k in known if k.get("params") and _bare(k["repo"]) in _bare(h["id"])), key=lambda k: len(_bare(k["repo"])), default=None)
+            if base:
+                e.update({k: base[k] for k in ("params", "active", "tools", "tags", "q4") if k in base}, ctx=h["ctx"] or base.get("ctx") or 0)
+        out.append(dict(e, author=h["id"].split("/")[0]))
     return out
 
 
@@ -312,9 +374,7 @@ def quant_label(fname):
 def hf_files(repo):
     """Lista los GGUF de un repo. Agrupa los archivos divididos (-00001-of-0000N) en una sola entrada. Los borradores que
     algunos traen para ir más rápido («mtp-…», «dspark-…») van aparte, en «drafts»: no son el modelo y no se pueden elegir."""
-    repo = repo.strip().strip("/")
-    if repo.startswith("https://huggingface.co/"):
-        repo = "/".join(repo.split("/")[3:5])
+    repo = repo_of(repo)
     tree = get_json("https://huggingface.co/api/models/%s/tree/main?recursive=true" % repo)
     groups, mmproj, orig = {}, [], []
     for t in tree:
@@ -349,6 +409,7 @@ def hf_files(repo):
         g["label"] = (folder + "/" if g["aux"] else "") + quant_label(g["file"]) + (" (%d partes)" % len(g["parts"]) if len(g["parts"]) > 1 else "")
         quants.append(g)
     drafts = _drafts(repo, quants)
+    _lazy_parts(repo, [q for q in quants if q not in drafts])
     quants = sorted((q for q in quants if q not in drafts), key=lambda q: q["size"])
     mmproj.sort(key=lambda f: (0 if "f16" in f["file"].lower() and "bf16" not in f["file"].lower() else 1, f["size"]))
     # formato original (safetensors o PyTorch): se puede descargar y convertir a GGUF en el propio equipo
@@ -362,6 +423,35 @@ def hf_files(repo):
         except Exception:
             pass
     return {"repo": repo, "quants": quants, "mmproj": mmproj, "original": original, "drafts": drafts}
+
+
+def _lazy_parts(repo, quants):
+    """Apunta en «lazy» lo que el motor leerá del disco sin cargarlo en memoria (core.lazy_bytes), cuando el modelo viene partido y
+    esa tabla es una parte suelta. Se sabe antes de descargar: basta el principio de la segunda parte (64 KB)."""
+    import tempfile
+    from concurrent.futures import ThreadPoolExecutor
+    from . import core, gguf
+    want = [q for q in quants if len(q["parts"]) > 1 and q["parts"][1]["size"] > 4 << 30][:12]
+
+    def look(q):
+        part, tmp, t = q["parts"][1], "", {}
+        try:
+            req = urllib.request.Request(hf_url(repo, part["file"]), headers=dict(UA, Range="bytes=0-65535"))
+            with urllib.request.urlopen(req, timeout=10) as r:
+                head = r.read(65536)
+            fd, tmp = tempfile.mkstemp(prefix="jayth_gguf_")
+            with os.fdopen(fd, "wb") as f:
+                f.write(head)
+            gguf.read_meta(tmp, {"general.alignment"}, tensors=t, size=part["size"])
+            q["lazy"] = core.lazy_sum(t)
+        except Exception:
+            pass                                     # sin ese dato se cuenta entero, como antes
+        finally:
+            if tmp:
+                os.unlink(tmp)
+    if want:
+        with ThreadPoolExecutor(6) as ex:
+            list(ex.map(look, want))
 
 
 _DRAFT = re.compile(r"(?i)^(mtp|dspark|dflash|eagle\d?|medusa|draft|drafter|ngram|spec)[-_.]|[-_.](draft|drafter|dflash|dspark|eagle\d?|medusa)([-_.]|$)")
